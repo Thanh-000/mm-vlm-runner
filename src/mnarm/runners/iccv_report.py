@@ -9,14 +9,16 @@ from mnarm.core import write_json_atomic
 from mnarm.eval import generate_iccv_suite_figures
 from mnarm.methods import ALL_MERGE_METHODS
 
-SEQ_ORACLE_ARMS = ("seq_ft", "seq_magmax", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle")
+SEQ_ORACLE_ARMS = ("theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle")
 ARM_REGIME_TAG = {
     **{m: "Weight-Only -> Merge" for m in ALL_MERGE_METHODS},
     "magmax": "MaxAbs-Ind (s=0.5) -> Merge",
-    "seq_ft": "Sequential (0 Replay)",
+    "theta0_frozen": "Frozen Pretrained theta_0 + Bank (0-Epoch)",
+    "seq_ft": "Sequential Mean-CE (0 Replay)",
     "seq_magmax": "Continual Merging SOTA (ECCV'24)",
+    "seq_tower_ce": "Sequential Per-Tower CE (Control)",
     "seq_lmnar": "Sequential L_MNAR (0 Replay)",
-    "seq_replay256": "Sequential (Buffer<=256)",
+    "seq_replay256": "Sequential (Online Buffer<=256)",
     "mg_clip": "VLM-CL SOTA (ICCV'25)",
     "pal_rls": "PAL-RLS (Analytic Head, 2025)",
     "joint_oracle": "Offline Joint Oracle",
@@ -33,10 +35,19 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
     cfg = results["config"]
     ds_name = str(cfg.get("dataset", "crisismmd"))
     split_name = str(results.get("split", "dev"))
-    split_tag = "Confirmatory Test, Frozen CSS-CT v3" if split_name == "test" else "dev-Only, Strict Layer Isolation"
+    split_tag = "Confirmatory Test, Frozen CSS-CT v4" if split_name == "test" else "dev-Only, Strict Cluster-Disjoint Split"
+    ps = results.get("protocol_stats")
+    ps_line = (
+        f"- **Schedule & Exposure:** `new_classes_per_stage = {ps['new_classes_per_stage']}`, `unique_fit_uids = {ps['unique_fit_uids']}`, "
+        f"`total_fit_observations = {ps['total_fit_observations']}` (`stage_fit_counts = {ps['stage_fit_counts']}`), `cal_count = {ps['cal_count']}`."
+        if isinstance(ps, dict)
+        else ""
+    )
     lines = [
         f"# ICCV Same-Bank Report — {ds_name} {cfg['backbone']} {cfg['protocol']} ({split_tag})\n",
-        "- **Regimes:** `raw` · `gr_clip` (NeurIPS'25, 0-label) · `unlab_center` (0-label) · `ncm` / `oas_lda` (0 D_cal fair head) · `zero_mnar` (**CSS-CT Ours: 0 D_cal labels, 0 exemplars**) · `cal_bias` (100% D_cal labels)\n",
+        "- **Regimes:** `raw` · `gr_clip` (NeurIPS'25, `U_cal`) · `unlab_center` (`U_cal`) · `ncm` / `oas_lda` (0 `D_cal` labels) · `zero_mnar` (**CSS-CT v4: 0 `D_cal` labels, `U_cal` reanchor, O(|Y|d+d^2) bank**) · `cal_bias` (100% `D_cal` labels)",
+        "- **Privilege Disclosure:** `cal_bias` uses cluster-disjoint labeled `D_cal`; `gr_clip`/`unlab_center`/`zero_mnar` use unlabeled `U_cal` (in `P1/P2` `U_cal` completes Stage-1 views at Stage 2 alongside `D_fit`); `seq_replay256` keeps strict online buffer `<=256` with zero evicted sample resurrection; `joint_oracle` accesses all cumulative `D_fit`."
+        + (f"\n{ps_line}" if ps_line else "") + "\n",
         "| Arm | Track / Privilege | Raw (P) | +GR-CLIP (P) | +unlab (P) | +NCM (P) | +OAS-LDA (P) | +cal (P) | **+CSS-CT (P)** | +CSS-CT 3-View | Early Rec (Raw->CSS) | ECE (CSS) | Prompt-Transfer F1 (Raw->Re) | I->T R@1 (Raw->Re) | thT/thI |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---|---:|",
     ]
@@ -95,7 +106,8 @@ def write_same_bank_suite_outputs(
     sep_cols = " | ".join("---:" for _ in protos)
     lines = [
         f"# ICCV Same-Bank Summary — {ds_name} {backbone} ({split_hdr})\n",
-        f"- **Protocols:** `{', '.join(protos)}` | **Zero `D_cal` labels & O(|Y|d + d^2) moments** in `CSS-CT` (`zero_mnar`)\n",
+        f"- **Protocols:** `{', '.join(protos)}` | **Zero `D_cal` labels & O(|Y|d + d^2) moments** in `CSS-CT` (`zero_mnar`)",
+        "- **Protocol Schedule & Exposure Note:** `P1/P2` (Delayed Completion) use class schedule `[3,0,3,2]` with Stage-1 UIDs re-observed paired at Stage 2 (`21,569` fit observations on `11,986` unique CrisisMMD UIDs; bank deduplicated via `bank_new_mod`), whereas `P3/P4` (Persistent Zero-Support MNAR) use `[2,2,2,2]` with `11,986` single-pass fit observations. Missingness-rate causal attribution at fixed `[2,2,2,2]` schedule and fixed `1x` observations is isolated by Piece 3 (`P3/P4` `rho` sweep `0%..100%`).\n",
         f"| Arm | {hdr_cols} | Mean (Raw / +NCM / +cal / **CSS-CT**) |",
         f"|---|{sep_cols}|---:|",
     ]
@@ -104,6 +116,8 @@ def write_same_bank_suite_outputs(
         p: {arm: {reg: float(arec["regimes"][reg]["paired"]["macro_f1"]) for reg in arec["regimes"]} for arm, arec in per_proto[p]["arms"].items()}
         for p in protos
     }
+    proto_stats_map = {p: per_proto[p]["protocol_stats"] for p in protos if isinstance(per_proto[p].get("protocol_stats"), dict)}
+    p12_p34_means: dict[str, Any] = {}
 
     for arm in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS):
         cells, raw_vals, ncm_vals, cal_vals, our_vals, tex_cells = [], [], [], [], [], []
@@ -130,6 +144,13 @@ def write_same_bank_suite_outputs(
         m_cal = f"{sum(cal_vals)/len(cal_vals):.2f}" if cal_vals else "--"
         m_our = f"**{sum(our_vals)/len(our_vals):.2f}**" if our_vals else "--"
         lines.append(f"| `{arm}` | {' | '.join(cells)} | {m_raw} / {m_ncm} / {m_cal} / {m_our} |")
+        p12_css = [compact_protocols[p][arm]["zero_mnar"] * 100.0 for p in ("P1", "P2") if p in compact_protocols and arm in compact_protocols[p] and "zero_mnar" in compact_protocols[p][arm]]
+        p34_css = [compact_protocols[p][arm]["zero_mnar"] * 100.0 for p in ("P3", "P4") if p in compact_protocols and arm in compact_protocols[p] and "zero_mnar" in compact_protocols[p][arm]]
+        if p12_css or p34_css:
+            p12_p34_means[arm] = {
+                "p12_css": round(sum(p12_css) / len(p12_css), 4) if p12_css else None,
+                "p34_css": round(sum(p34_css) / len(p34_css), 4) if p34_css else None,
+            }
         tex_label = arm.replace("_", "\\_")
         m_our_tex = f"\\textbf{{{sum(our_vals)/len(our_vals):.2f}}}" if our_vals else "--"
         tex_rows.append(f"\\texttt{{{tex_label}}} & {' & '.join(tex_cells)} & {m_raw} & {m_ncm} & {m_cal} & {m_our_tex} \\\\")
@@ -160,11 +181,13 @@ def write_same_bank_suite_outputs(
 
     fig_paths = generate_iccv_suite_figures(config, per_proto, out_dir / ("figures_test" if is_test else "figures"))
     payload = {
-        "schema": "mnarm-iccv-same-bank-v2",
+        "schema": "mnarm-iccv-same-bank-v4",
         "backbone": backbone,
         "split": str(split_name),
         "allow_test": bool(is_test),
         "protocols": compact_protocols,
+        "protocol_stats": proto_stats_map,
+        "p12_vs_p34_means": p12_p34_means,
         "figures": [p.name for p in fig_paths],
     }
     write_json_atomic(out_dir / f"ICCV_SAME_BANK_{backbone}{suf}_RESULTS.json", payload)
@@ -224,7 +247,7 @@ def write_ecosystem_master_summary(out_root: Path) -> Path:
                     "wins": wins, **{k: avg(v) for k, v in refs.items()},
                 })
 
-    md_lines = ["# ICCV 4-Benchmark Multi-Altitude Ecosystem Master Summary (`CSS-CT` v2.2-fair)\n"]
+    md_lines = ["# ICCV 4-Benchmark Multi-Altitude Ecosystem Master Summary (`CSS-CT` v4)\n"]
     tex_lines = ["% Auto-generated 4-benchmark ICCV Master Booktabs Table", "\\begin{tabular}{llrrrrrrrrrrrr}", "\\toprule", "Split / Dataset & Backbone & Raw & +GR & +NCM & +OAS & +cal & **CSS-CT** & TSV+CSS & SeqMM+NCM & MG-CLIP & PAL-RLS & Joint+NCM \\\\", "\\midrule"]
     for sp in ("test", "dev"):
         rows = master_data[sp]

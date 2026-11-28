@@ -133,12 +133,24 @@ def evaluate_protocol_splits(
     joint_state: dict[str, torch.Tensor], joint_recs: list[dict[str, Any]], joint_bank: StreamingClassBank, pal: PALRLSClassifier,
     cal0_fx: dict[str, torch.Tensor], vlm: MultimodalVLM, protos_full: torch.Tensor, unseen_protos_full: torch.Tensor,
     store: PreprocessedTensorStore, eff_eval_bs: int, use_amp: bool,
+    theta0_bank: StreamingClassBank | None = None,
+    seq_tce_state: dict[str, torch.Tensor] | None = None,
+    seq_tce_bank: StreamingClassBank | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Merge & fit once per arm, then score identically across all requested splits (dev and/or test)."""
     del joint_recs
     cal_recs = ds["stages"][-1]["calibration_latest_views"]
     base_cfg = splits[0][2]
     lora_rank_eff = int(getattr(vlm, "rank", base_cfg.get("lora_rank", 8)))
+    fit_uids_all = [str(r["uid"]) for st in ds["stages"] for r in st.get("fit", ())]
+    proto_stats = {
+        "unique_fit_uids": len(set(fit_uids_all)),
+        "total_fit_observations": len(fit_uids_all),
+        "stage_fit_counts": [len(st.get("fit", ())) for st in ds["stages"]],
+        "new_classes_per_stage": [len(st.get("new_classes", ())) for st in ds["stages"]],
+        "bank_unique_mod_updates": sum(len(st.get("bank_new_mod", st.get("fit", ()))) for st in ds["stages"]),
+        "cal_count": len(cal_recs),
+    }
     cal_cache: dict[tuple[str, ...], torch.Tensor] = {}
 
     sp_state: dict[str, dict[str, Any]] = {}
@@ -155,12 +167,20 @@ def evaluate_protocol_splits(
     fit_prof = sp_state[splits[0][0]]["prof"]
 
     def _run_arm(aname: str, akind: str, apayload: dict[str, torch.Tensor], bnk: StreamingClassBank | None, mgh: dict[str, Any] | None) -> None:
+        sigs_pair = (vlm.tower_digest("text", akind, apayload), vlm.tower_digest("image", akind, apayload))
+        if akind == "lora":
+            vlm.restore_base_weights()
+            vlm.load_lora_state(apayload)
+        else:
+            vlm.apply_dense_delta(apayload)
+        has_cur_p = callable(getattr(vlm, "encode_prompts_current", None))
         fitted = fit_arm_bundle(
             arm_name=aname, kind=akind, payload=apayload, vlm=vlm, orig_prompts=ds["orig_prompts"],
             protos_full=protos_full, seen_classes=seen, cal_recs=cal_recs, train_recs=[],
             streaming_bank=bnk, cal0_fx=cal0_fx, store=store, eval_batch_size=eff_eval_bs, use_amp=use_amp,
             shrinkage=base_cfg.get("shrinkage"), profiler=fit_prof, mg_heads=mgh, cal_cache=cal_cache,
-            include_ablations=(aname == "tsvm"),
+            include_ablations=(aname == "tsvm"), theta0_bank=theta0_bank if aname == "tsvm" else None,
+            precomputed_sigs=sigs_pair, already_loaded=has_cur_p,
         )
         fit_rec = fit_prof.records.get(f"fit_zero_mnar:{aname}")
         for sp_name, st in sp_state.items():
@@ -171,12 +191,14 @@ def evaluate_protocol_splits(
                 seen_classes=seen, early_classes=ds["early_classes"], late_classes=ds["late_classes"],
                 eval_rows=st["rows"], eval_cache=st["cache"], eval0_t=st["e0_t"], eval0_i=st["e0_i"],
                 store=store, eval_batch_size=eff_eval_bs, use_amp=use_amp, profiler=st["prof"], mg_heads=mgh,
+                precomputed_sigs=sigs_pair, already_loaded=has_cur_p,
             )
             st["arms"][aname], st["boot"][aname] = arec, blogits
             if aname == "tsvm":
                 tsvm_t, tsvm_i, _ = extract_paired_features_cached(
                     vlm=vlm, kind="delta", payload=apayload, records=st["rows"], tensor_store=store,
                     batch_size=eff_eval_bs, cache=st["cache"], use_amp=use_amp,
+                    precomputed_sigs=sigs_pair, already_loaded=has_cur_p,
                 )
                 for ab_name, (ab_h, use_re) in fitted["ablation_heads"].items():
                     tx_ab, ix_ab = (apply_reanchor(tsvm_t, fitted["re_t"]), apply_reanchor(tsvm_i, fitted["re_i"])) if use_re else (tsvm_t, tsvm_i)
@@ -193,8 +215,10 @@ def evaluate_protocol_splits(
 
     seq_mm_merged = merge_task_deltas(seq_mm_deltas, "magmax", rank_per_task=lora_rank_eff)
     traj_specs: list[tuple[str, str, dict[str, torch.Tensor], StreamingClassBank | None, dict[str, Any] | None]] = [
+        *([("theta0_frozen", "lora", {}, theta0_bank, None)] if theta0_bank is not None else []),
         ("seq_ft", "lora", seq_ft_state or {}, seq_bank, None),
         ("seq_magmax", "delta", seq_mm_merged, seq_mm_bank, None),
+        *([("seq_tower_ce", "lora", seq_tce_state or {}, seq_tce_bank, None)] if seq_tce_bank is not None else []),
         ("seq_lmnar", "lora", seq_lmnar_state or {}, seq_lmnar_bank, None),
         ("seq_replay256", "lora", seq_rep_state or {}, seq_rep_bank, None),
         *([("mg_clip", "lora", mg_state, mg_bank, mg_heads)] if bool(base_cfg.get("include_mg_clip", True)) and mg_state is not None else []),
@@ -219,12 +243,15 @@ def evaluate_protocol_splits(
             ("tsvm:zero_mnar_vs_iso_c:cal_bias", boot_map["iso_c"].get("cal_bias")), ("tsvm:zero_mnar_vs_iso_cts:cal_bias", boot_map["iso_cts"].get("cal_bias")),
             ("tsvm:zero_mnar_vs_wudi:cal_bias", boot_map["wudi"].get("cal_bias")), ("tsvm:zero_mnar_vs_dop:cal_bias", boot_map["dop"].get("cal_bias")),
             ("tsvm:zero_mnar_vs_dc_lora:cal_bias", boot_map["dc_lora"].get("cal_bias")), ("tsvm:zero_mnar_vs_tsvm:ncm", boot_map["tsvm"].get("ncm")),
-            ("tsvm:zero_mnar_vs_seq_magmax:ncm", boot_map.get("seq_magmax", {}).get("ncm")), ("tsvm:zero_mnar_vs_seq_lmnar:raw", boot_map["seq_lmnar"].get("raw")),
+            ("tsvm:zero_mnar_vs_seq_magmax:ncm", boot_map.get("seq_magmax", {}).get("ncm")),
+            ("tsvm:zero_mnar_vs_seq_tower_ce:raw", boot_map.get("seq_tower_ce", {}).get("raw")),
+            ("tsvm:zero_mnar_vs_seq_lmnar:raw", boot_map["seq_lmnar"].get("raw")),
+            ("tsvm:zero_mnar_vs_theta0_frozen:zero_mnar", boot_map.get("theta0_frozen", {}).get("zero_mnar")),
             ("tsvm:zero_mnar_vs_mg_clip:raw", boot_map.get("mg_clip", {}).get("raw")), ("tsvm:zero_mnar_vs_pal_rls:raw", boot_map["pal_rls"].get("raw")),
         ]
         bootstrap = holm_bonferroni_adjust({lbl: paired_bootstrap_diff(anchor, ref, st["y"], seen, seed=int(cfg["seed"])) for lbl, ref in boot_refs if ref is not None})
         out_by_split[sp_name] = {
-            "schema": "mnarm-iccv-protocol-v3", "split": sp_name, "config": cfg, "arms": st["arms"],
+            "schema": "mnarm-iccv-protocol-v4", "split": sp_name, "config": cfg, "protocol_stats": proto_stats, "arms": st["arms"],
             "ablation_tsvm": st["ablation"], "bootstrap": bootstrap, "theta0_preservation": dict(pal_rec["encoder_preservation"]), "profiling": st["prof"].records,
         }
     return out_by_split

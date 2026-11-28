@@ -204,36 +204,34 @@ def run_pilot_f1(
         exp_deltas: list[dict[str, torch.Tensor]] = []
         bank = StreamingClassBank()
         rep_state: dict[str, torch.Tensor] | None = None
+        obj_seed_off = 0 if obj == "std_ce" else (2500 if obj == "tower_ce" else 5000)
         for st in ds["stages"]:
             t = int(st["stage"])
+            fit_cls = st["new_classes"] if st["new_classes"] else st["seen_classes"]
+            mod_recs, pair_recs = st.get("bank_new_mod", st["fit"]), st.get("bank_new_pair", st["fit"])
             exp_s, _ = train_lora_stage(
                 vlm=vlm, init_lora=None, records=st["fit"], protos_full=protos_full,
-                seen_classes=st["new_classes"], objective=obj, stage_idx=t,
+                seen_classes=fit_cls, objective=obj, stage_idx=t,
                 epochs=int(config["epochs"]), effective_batch_size=int(config["effective_batch_size"]),
                 micro_batch_size=int(config["micro_batch_size"]), lr=float(config["lr"]),
-                weight_decay=float(config["weight_decay"]), seed=seed + (0 if obj == "std_ce" else 5000),
+                weight_decay=float(config["weight_decay"]), seed=seed + obj_seed_off,
                 use_amp=use_amp, tensor_store=store,
             )
             exp_deltas.append(vlm.extract_lora_delta(exp_s))
-            tf_st = collect_train_features_by_modality(
-                vlm=vlm, kind="lora", payload=exp_s, records=st["fit"],
-                tensor_store=store, batch_size=int(config["eval_batch_size"]), use_amp=use_amp,
-            )
-            tf_b0 = collect_train_features_by_modality(
-                vlm=vlm, kind="lora", payload={}, records=st["fit"],
-                tensor_store=store, batch_size=int(config["eval_batch_size"]), use_amp=use_amp,
-            )
+            tf_st = collect_train_features_by_modality(vlm=vlm, kind="lora", payload=exp_s, records=mod_recs, tensor_store=store, batch_size=int(config["eval_batch_size"]), use_amp=use_amp)
+            tf_b0 = collect_train_features_by_modality(vlm=vlm, kind="lora", payload={}, records=mod_recs, tensor_store=store, batch_size=int(config["eval_batch_size"]), use_amp=use_amp)
+            tf_p = tf_b0 if pair_recs is mod_recs else collect_train_features_by_modality(vlm=vlm, kind="lora", payload={}, records=pair_recs, tensor_store=store, batch_size=int(config["eval_batch_size"]), use_amp=use_amp)
             bank.update_stage(
                 u_expert_t=tf_st["text_x"], u_base_t=tf_b0["text_x"], y_t=tf_st["text_y"],
                 u_expert_i=tf_st["image_x"], u_base_i=tf_b0["image_x"], y_i=tf_st["image_y"],
-                paired_base_t=tf_b0["paired_t"], paired_base_i=tf_b0["paired_i"],
+                paired_base_t=tf_p["paired_t"], paired_base_i=tf_p["paired_i"],
             )
             rep_state, _ = train_lora_stage(
                 vlm=vlm, init_lora=rep_state, records=st["fit"] + st["buffer_before"], protos_full=protos_full,
                 seen_classes=st["seen_classes"], objective=obj, stage_idx=t,
                 epochs=int(config["epochs"]), effective_batch_size=int(config["effective_batch_size"]),
                 micro_batch_size=int(config["micro_batch_size"]), lr=float(config["lr"]),
-                weight_decay=float(config["weight_decay"]), seed=seed + 2000 + (0 if obj == "std_ce" else 5000),
+                weight_decay=float(config["weight_decay"]), seed=seed + 2000 + obj_seed_off,
                 use_amp=use_amp, tensor_store=store,
             )
             seen_set = set(st["seen_classes"])
@@ -248,15 +246,15 @@ def run_pilot_f1(
             st_f1 = eval_view_suite(st_z, dy_s, st["seen_classes"])["paired"]["macro_f1"]
             st_th = measure_cone_drift(dt_s, dev0_t.index_select(0, keep_idx))["theta_deg"]
             traj[f"{obj}_seq_replay"].append({"stage": t, "raw_paired_f1": st_f1, "theta_t_deg": st_th})
-            print(f"[{obj} stage {t}/4] seq_replay raw_paired={st_f1*100:.2f}% | theta_T={st_th:.2f} deg ({time.perf_counter() - t0:.1f}s)", flush=True)
+            print(f"[{obj} stage {t}/{len(ds['stages'])}] seq_replay raw_paired={st_f1*100:.2f}% | theta_T={st_th:.2f} deg ({time.perf_counter() - t0:.1f}s)", flush=True)
 
         joint_recs = st4["fit"] + st4["joint_before"]
         joint_state, _ = train_lora_stage(
             vlm=vlm, init_lora=None, records=joint_recs, protos_full=protos_full,
-            seen_classes=seen, objective=obj, stage_idx=4,
+            seen_classes=seen, objective=obj, stage_idx=len(ds["stages"]),
             epochs=int(config["epochs"]), effective_batch_size=int(config["effective_batch_size"]),
             micro_batch_size=int(config["micro_batch_size"]), lr=float(config["lr"]),
-            weight_decay=float(config["weight_decay"]), seed=seed + 4000 + (0 if obj == "std_ce" else 5000),
+            weight_decay=float(config["weight_decay"]), seed=seed + 4000 + obj_seed_off,
             use_amp=use_amp, tensor_store=store,
         )
         print(f"[{obj} joint] finished ({time.perf_counter() - t0:.1f}s)", flush=True)
@@ -322,7 +320,7 @@ def run_pilot_f1(
         "best_arm": best_arm, "best_variant": best_var, "best_paired_f1": float(best_p),
         "best_view3_mean_f1": float(best_3m), "best_lmnar_paired_f1": best_lmnar_p,
     }
-    payload_out = {"schema": "mnarm-pilot-f1-v1", "config": config, "verdict": verdict, "arms": arms_out, "stage_trajectory": traj, "bootstrap_vs_std_ce": boot_vs_ce, "profiling": profiler.records}
+    payload_out = {"schema": "mnarm-pilot-f1-v4", "config": config, "verdict": verdict, "arms": arms_out, "stage_trajectory": traj, "bootstrap_vs_std_ce": boot_vs_ce, "profiling": profiler.records}
     write_json_atomic(out_dir / "PILOT_F1_DEV_RESULTS.json", payload_out)
     _render_report(payload_out, out_dir / "PILOT_F1_REPORT.md")
     return payload_out

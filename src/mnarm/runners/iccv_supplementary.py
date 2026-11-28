@@ -1,107 +1,88 @@
-"""Aggregation, LaTeX tables, and severity-sweep plots for the 3-piece ICCV supplementary suite."""
+"""Split-pure aggregation, LaTeX tables, and severity-sweep plots for the 3-piece ICCV supplementary suite."""
 
 from __future__ import annotations
 
 import argparse
-import json
-import math
 import re
 import shutil
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-
 from mnarm.core import write_json_atomic
 from mnarm.data.archive_ops import extract_archive_safe
-from mnarm.eval.iccv_figures import _configure_style, _save_pair
-
-SUPP_ARMS = ("opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax", "seq_ft", "seq_magmax", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle")
-SWEEP_TRACKS = (
-    ("opcm", "zero_mnar", "OPCM + CSS-CT (Ours)", "^", "#0072B2", 2.4),
-    ("tsvm", "zero_mnar", "TSV-M + CSS-CT (Ours)", "s", "#009E73", 2.2),
-    ("tsvm", "ncm", "TSV-M + NCM (0-label)", "o", "#E69F00", 1.9),
-    ("tsvm", "cal_bias", "TSV-M + cal (100% D_cal)", "D", "#56B4E9", 1.7),
-    ("tsvm", "raw", "TSV-M (Raw)", "x", "#777777", 1.6),
-    ("seq_magmax", "ncm", "Seq-MagMax + NCM", "v", "#CC79A7", 1.7),
-    ("seq_replay256", "raw", "Seq-Replay256 (Raw)", "P", "#333333", 1.6),
-    ("mg_clip", "raw", "MG-CLIP (ICCV'25)", "d", "#D55E00", 1.8),
-    ("pal_rls", "raw", "PAL-RLS (Analytic, 2025)", "p", "#8C564B", 1.8),
+from mnarm.runners.iccv_supp_fmt import (
+    SUPP_ARMS,
+    SWEEP_TRACKS,
+    audit_group_method_balance,
+    cell_val,
+    collect_proto_jsons,
+    fmt_f,
+    fmt_ms,
+    matched_group_cells,
+    mean_std,
+    save_mnar_sweep_figure,
+    select_strict_split,
 )
-
-
-def _mean_std(vals: list[float]) -> tuple[float, float]:
-    if not vals:
-        return float("nan"), float("nan")
-    m = sum(vals) / float(len(vals))
-    if len(vals) < 2:
-        return m, 0.0
-    var = sum((v - m) ** 2 for v in vals) / float(len(vals) - 1)
-    return m, math.sqrt(max(0.0, var))
-
-
-def _fmt_ms(m: float, s: float, tex: bool = False) -> str:
-    if m != m:
-        return "--"
-    sep = " \\ensuremath{\\pm} " if tex else " ± "
-    return f"{m:.2f}{sep}{s:.2f}"
-
-
-def _collect_proto_jsons(root: Path, prefer_test: bool = True) -> dict[tuple[str, str, str], dict[str, Any]]:
-    if not root.is_dir():
-        return {}
-    tests_l = sorted(root.rglob("ICCV_PROTOCOL_TEST_RESULTS.json"))
-    files = tests_l if (prefer_test and tests_l) else sorted(root.rglob("ICCV_PROTOCOL_RESULTS.json"))
-    out: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for p in files:
-        d = json.loads(p.read_text(encoding="utf8"))
-        c = d["config"]
-        out[(str(c.get("dataset", "crisismmd")), str(c["backbone"]), str(c["protocol"]))] = d
-    return out
-
-
-def _cell_val(rec: dict[str, Any], arm: str, reg: str, metric: str = "macro_f1") -> float | None:
-    rg = rec.get("arms", {}).get(arm, {}).get("regimes", {}).get(reg)
-    if not rg:
-        return None
-    val = rg["summary"]["view3_mean_f1"] if metric == "view3" else rg["paired"].get(metric)
-    return float(val) * 100.0 if val is not None else None
 
 
 def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
     seed_dirs = sorted(p for p in ms_root.glob("*/seed_*") if p.is_dir()) if ms_root.is_dir() else []
-    by_seed: dict[int, dict[tuple[str, str, str], dict[str, Any]]] = defaultdict(dict)
-    has_test = any(ms_root.rglob("ICCV_PROTOCOL_TEST_RESULTS.json"))
+    if not seed_dirs:
+        return {}
+    by_seed_all: dict[int, list[Path]] = defaultdict(list)
     for sd in seed_dirs:
         m = re.match(r"seed_(\d+)$", sd.name)
         if m:
-            by_seed[int(m.group(1))].update(_collect_proto_jsons(sd, prefer_test=has_test))
-    if not by_seed:
+            by_seed_all[int(m.group(1))].append(sd)
+    if not by_seed_all:
         return {}
-    seeds = sorted(by_seed)
-    common_cells = set.intersection(*(set(by_seed[s].keys()) for s in seeds))
-    is_balanced = bool(common_cells)
-    warn = "" if is_balanced else f"> [UNBALANCED PARTIAL CHECKPOINT] Per-seed counts={ {s: len(by_seed[s]) for s in seeds} }; wait for full matrix convergence.\n\n"
+    seeds = sorted(by_seed_all)
+    seed_groups = [ms_root] if not seeds else []
+    del seed_groups
+    split_mode = select_strict_split([sd for s in seeds for sd in by_seed_all[s]])
+    by_seed: dict[int, dict[tuple[str, str, str], dict[str, Any]]] = {s: {} for s in seeds}
+    for s in seeds:
+        for sd in by_seed_all[s]:
+            by_seed[s].update(collect_proto_jsons(sd, split_name=split_mode))
+
+    is_balanced, common_cells, all_cells, unbal_methods = audit_group_method_balance(by_seed)
+    per_seed_counts = {str(s): len(by_seed[s]) for s in seeds}
+    warn = ""
+    if not is_balanced:
+        u_tag = f", unbalanced_methods={unbal_methods[:6]}" if unbal_methods else ""
+        warn = (
+            f"> [UNBALANCED PARTIAL CHECKPOINT | split={split_mode}] common={len(common_cells)}/{len(all_cells)} cells, "
+            f"per_seed_counts={per_seed_counts}{u_tag}; restricted strictly to per-(arm, regime) common matched cells.\n\n"
+        )
+    exp_note = (
+        "> Note: `P1/P2` follow Delayed Completion (schedule `[3,0,3,2]`, Stage-1 UIDs re-observed paired at Stage 2); "
+        "`P3/P4` follow Persistent Zero-Support MNAR (schedule `[2,2,2,2]`, 1x single-pass fit).\n\n"
+    )
     lines = [
-        f"# Piece 1: Multi-Seed & Class-Order Permutation ({len(seeds)} seeds: {', '.join(map(str, seeds))}; balanced={is_balanced}, n_cells={len(common_cells)})\n",
-        warn + "| Arm | All P1-P4 Raw | All P1-P4 +NCM | All P1-P4 +cal | **All P1-P4 CSS-CT** | P3/P4 Raw | P3/P4 +NCM | **P3/P4 CSS-CT** |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        f"# Piece 1: Multi-Seed & Class-Order Permutation ({len(seeds)} seeds: {', '.join(map(str, seeds))}; split={split_mode}, balanced={is_balanced}, n_common={len(common_cells)}/{len(all_cells)})\n",
+        warn + exp_note + "| Arm | All P1-P4 Raw | All P1-P4 +NCM | All P1-P4 +cal | **All P1-P4 CSS-CT** | P1/P2 CSS-CT | P3/P4 Raw | P3/P4 +NCM | **P3/P4 CSS-CT** |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     tex_rows: list[str] = []
-    summary_json: dict[str, Any] = {"seeds": seeds, "balanced": is_balanced, "n_common_cells": len(common_cells), "per_seed_counts": {str(s): len(by_seed[s]) for s in seeds}, "arms": {}}
+    summary_json: dict[str, Any] = {
+        "seeds": seeds,
+        "split_mode": split_mode,
+        "balanced": is_balanced,
+        "unbalanced_methods": unbal_methods,
+        "n_common_cells": len(common_cells),
+        "n_union_cells": len(all_cells),
+        "per_seed_counts": per_seed_counts,
+        "arms": {},
+    }
     for arm in SUPP_ARMS:
         def _agg(protos: tuple[str, ...], reg: str) -> tuple[float, float]:
-            per_s = []
-            for s in seeds:
-                vs = [_cell_val(r, arm, reg) for k_cell, r in by_seed[s].items() if k_cell[2] in protos and (not is_balanced or k_cell in common_cells)]
-                vs_c = [v for v in vs if v is not None]
-                if vs_c:
-                    per_s.append(sum(vs_c) / float(len(vs_c)))
-            return _mean_std(per_s)
+            valid_k = matched_group_cells(by_seed, common_cells, arm, reg, protos)
+            if not valid_k:
+                return float("nan"), float("nan")
+            per_s = [sum(float(cell_val(by_seed[s][k], arm, reg)) for k in valid_k) / float(len(valid_k)) for s in seeds]
+            return mean_std(per_s)
+
         stats = {
             k: _agg(prs, rg)
             for k, prs, rg in (
@@ -109,6 +90,9 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
                 ("all_ncm", ("P1", "P2", "P3", "P4"), "ncm"),
                 ("all_cal", ("P1", "P2", "P3", "P4"), "cal_bias"),
                 ("all_css", ("P1", "P2", "P3", "P4"), "zero_mnar"),
+                ("p12_raw", ("P1", "P2"), "raw"),
+                ("p12_ncm", ("P1", "P2"), "ncm"),
+                ("p12_css", ("P1", "P2"), "zero_mnar"),
                 ("p34_raw", ("P3", "P4"), "raw"),
                 ("p34_ncm", ("P3", "P4"), "ncm"),
                 ("p34_css", ("P3", "P4"), "zero_mnar"),
@@ -116,13 +100,13 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
         }
         summary_json["arms"][arm] = {k: {"mean": round(v[0], 3), "std": round(v[1], 3)} for k, v in stats.items() if v[0] == v[0]}
         lines.append(
-            f"| `{arm}` | {_fmt_ms(*stats['all_raw'])} | {_fmt_ms(*stats['all_ncm'])} | {_fmt_ms(*stats['all_cal'])} | "
-            f"**{_fmt_ms(*stats['all_css'])}** | {_fmt_ms(*stats['p34_raw'])} | {_fmt_ms(*stats['p34_ncm'])} | **{_fmt_ms(*stats['p34_css'])}** |"
+            f"| `{arm}` | {fmt_ms(*stats['all_raw'])} | {fmt_ms(*stats['all_ncm'])} | {fmt_ms(*stats['all_cal'])} | "
+            f"**{fmt_ms(*stats['all_css'])}** | **{fmt_ms(*stats['p12_css'])}** | {fmt_ms(*stats['p34_raw'])} | {fmt_ms(*stats['p34_ncm'])} | **{fmt_ms(*stats['p34_css'])}** |"
         )
         arm_tex = arm.replace("_", "\\_")
         tex_rows.append(
-            f"\\texttt{{{arm_tex}}} & {_fmt_ms(*stats['all_raw'], True)} & {_fmt_ms(*stats['all_ncm'], True)} & "
-            f"\\textbf{{{_fmt_ms(*stats['all_css'], True)}}} & {_fmt_ms(*stats['p34_ncm'], True)} & \\textbf{{{_fmt_ms(*stats['p34_css'], True)}}} \\\\"
+            f"\\texttt{{{arm_tex}}} & {fmt_ms(*stats['all_raw'], True)} & {fmt_ms(*stats['all_ncm'], True)} & "
+            f"\\textbf{{{fmt_ms(*stats['all_css'], True)}}} & {fmt_ms(*stats['p34_ncm'], True)} & \\textbf{{{fmt_ms(*stats['p34_css'], True)}}} \\\\"
         )
     md = "\n".join(lines) + "\n"
     assert "$" not in md
@@ -132,9 +116,8 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
     return summary_json
 
 
-def _collect_seeded_jsons(supp_root: Path) -> dict[tuple[int, str, str, str], dict[str, Any]]:
+def _collect_seeded_jsons(supp_root: Path, split_mode: str) -> dict[tuple[int, str, str, str], dict[str, Any]]:
     seeded: dict[tuple[int, str, str, str], dict[str, Any]] = {}
-    has_test = any(supp_root.rglob("ICCV_PROTOCOL_TEST_RESULTS.json"))
     ms_root = supp_root / "multiseed"
     if ms_root.is_dir():
         for sd in sorted(p for p in ms_root.glob("*/seed_*") if p.is_dir()):
@@ -142,16 +125,18 @@ def _collect_seeded_jsons(supp_root: Path) -> dict[tuple[int, str, str, str], di
             if not m:
                 continue
             s_id = int(m.group(1))
-            for (ds, bb, pr), d in _collect_proto_jsons(sd, prefer_test=has_test).items():
+            for (ds, bb, pr), d in collect_proto_jsons(sd, split_name=split_mode).items():
                 seeded[(s_id, ds, bb, pr)] = d
     for sub in ("scaling_b32", "scaling_l14", "ood_general"):
-        for (ds, bb, pr), d in _collect_proto_jsons(supp_root / sub, prefer_test=has_test).items():
+        for (ds, bb, pr), d in collect_proto_jsons(supp_root / sub, split_name=split_mode).items():
             seeded.setdefault((11, ds, bb, pr), d)
     return seeded
 
 
 def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
-    seeded = _collect_seeded_jsons(supp_root)
+    sub_roots = [p for p in [supp_root / "scaling_b32", supp_root / "scaling_l14", supp_root / "ood_general"] if p.is_dir()]
+    split_mode = select_strict_split(sub_roots or [supp_root])
+    seeded = _collect_seeded_jsons(supp_root, split_mode=split_mode)
     b32_rows = {k: v for k, v in seeded.items() if k[2] == "clip_b32"}
     b16_rows = {k: v for k, v in seeded.items() if k[2] == "clip_b16"}
     l14_rows = {k: v for k, v in seeded.items() if k[2] == "clip_l14"}
@@ -160,56 +145,54 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
     if not b32_rows and not l14_rows and not ood_rows:
         return {}
 
-    lines = ["# Piece 2: Architecture Diversity (`CLIP ViT-B/32`, `ViT-B/16`, `ViT-L/14`, `SigLIP-B/16`) & Out-of-Domain (`ScienceQA-MM8`)\n"]
-    res_json: dict[str, Any] = {"scaling_b32": {}, "scaling_l14": {}, "ood_scienceqa": {}}
+    lines = [f"# Piece 2: Architecture Diversity & Out-of-Domain (`split={split_mode}`)\n"]
+    res_json: dict[str, Any] = {"split_mode": split_mode, "scaling_b32": {}, "scaling_l14": {}, "ood_scienceqa": {}}
     if b32_rows or l14_rows:
-        lines.append("## 2A. Architecture Diversity & Scaling across Matched Datasets (Paired Macro-F1 %)\n")
+        by_bb_2a = {
+            bb_k: {(s, ds, pr): r for (s, ds, _, pr), r in d.items()}
+            for bb_k, d in (("b32", b32_rows), ("b16", b16_rows), ("l14", l14_rows), ("sig", sig_rows))
+            if d
+        }
+        balanced_2a, common_2a, all_2a, unbal_2a = audit_group_method_balance(by_bb_2a)
+        res_json["balanced_2a"], res_json["unbalanced_methods_2a"] = balanced_2a, unbal_2a
+        lines.append(f"## 2A. Architecture Diversity & Scaling across Strict Matched Cells (n_common={len(common_2a)}/{len(all_2a)}, balanced={balanced_2a}, Paired Macro-F1 %)\n")
         lines.append("| Arm | B/32 Raw / +NCM / **CSS-CT** | B/16 Raw / +NCM / **CSS-CT** | L/14 Raw / +NCM / **CSS-CT** | SigLIP CSS-CT | P3/P4 CSS-CT (B/32 / B/16 / L/14 / Sig) |")
         lines.append("|---|---|---|---|---:|---|")
-        active_bbs = [d for d in (b32_rows, b16_rows, l14_rows, sig_rows) if d]
-        common_2a = set.intersection(*({(s, ds, pr) for (s, ds, _, pr) in d} for d in active_bbs)) if active_bbs else set()
-        matched_ds = sorted({ds for (_, ds, _) in common_2a}) if common_2a else sorted(set.intersection(*({k[1] for k in d} for d in active_bbs)) or (set.union(*({k[1] for k in d} for d in active_bbs)) if active_bbs else set()))
         for arm in SUPP_ARMS:
-            def _m(src: dict[tuple[int, str, str, str], dict[str, Any]], prs: tuple[str, ...], rg: str) -> float:
-                vs = [_cell_val(r, arm, rg) for (s, ds, _, pr), r in src.items() if ds in matched_ds and pr in prs and (not common_2a or (s, ds, pr) in common_2a)]
-                vc = [v for v in vs if v is not None]
-                return sum(vc) / float(len(vc)) if vc else float("nan")
-            a_r, a_n, a_c, a34 = _m(b32_rows, ("P1", "P2", "P3", "P4"), "raw"), _m(b32_rows, ("P1", "P2", "P3", "P4"), "ncm"), _m(b32_rows, ("P1", "P2", "P3", "P4"), "zero_mnar"), _m(b32_rows, ("P3", "P4"), "zero_mnar")
-            b_r, b_n, b_c, b34 = _m(b16_rows, ("P1", "P2", "P3", "P4"), "raw"), _m(b16_rows, ("P1", "P2", "P3", "P4"), "ncm"), _m(b16_rows, ("P1", "P2", "P3", "P4"), "zero_mnar"), _m(b16_rows, ("P3", "P4"), "zero_mnar")
-            l_r, l_n, l_c, l34 = _m(l14_rows, ("P1", "P2", "P3", "P4"), "raw"), _m(l14_rows, ("P1", "P2", "P3", "P4"), "ncm"), _m(l14_rows, ("P1", "P2", "P3", "P4"), "zero_mnar"), _m(l14_rows, ("P3", "P4"), "zero_mnar")
-            s_c, s34 = _m(sig_rows, ("P1", "P2", "P3", "P4"), "zero_mnar"), _m(sig_rows, ("P3", "P4"), "zero_mnar")
-            res_json["scaling_b32"][arm] = {
-                k: (round(v, 4) if v == v else None)
-                for k, v in (("b32_raw", a_r), ("b32_ncm", a_n), ("b32_css", a_c), ("b32_p34_css", a34))
-            }
-            res_json["scaling_l14"][arm] = {
-                k: (round(v, 4) if v == v else None)
-                for k, v in (("l14_raw", l_r), ("l14_ncm", l_n), ("l14_css", l_c), ("l14_p34_css", l34))
-            }
-            fmt = lambda x: f"{x:.2f}" if x == x else "--"
+            def _m(bb_k: str, prs: tuple[str, ...], rg: str) -> float:
+                if bb_k not in by_bb_2a:
+                    return float("nan")
+                valid_k = matched_group_cells(by_bb_2a, common_2a, arm, rg, prs)
+                if not valid_k:
+                    return float("nan")
+                return sum(float(cell_val(by_bb_2a[bb_k][k], arm, rg)) for k in valid_k) / float(len(valid_k))
+
+            a_r, a_n, a_c, a34 = _m("b32", ("P1", "P2", "P3", "P4"), "raw"), _m("b32", ("P1", "P2", "P3", "P4"), "ncm"), _m("b32", ("P1", "P2", "P3", "P4"), "zero_mnar"), _m("b32", ("P3", "P4"), "zero_mnar")
+            b_r, b_n, b_c, b34 = _m("b16", ("P1", "P2", "P3", "P4"), "raw"), _m("b16", ("P1", "P2", "P3", "P4"), "ncm"), _m("b16", ("P1", "P2", "P3", "P4"), "zero_mnar"), _m("b16", ("P3", "P4"), "zero_mnar")
+            l_r, l_n, l_c, l34 = _m("l14", ("P1", "P2", "P3", "P4"), "raw"), _m("l14", ("P1", "P2", "P3", "P4"), "ncm"), _m("l14", ("P1", "P2", "P3", "P4"), "zero_mnar"), _m("l14", ("P3", "P4"), "zero_mnar")
+            s_c, s34 = _m("sig", ("P1", "P2", "P3", "P4"), "zero_mnar"), _m("sig", ("P3", "P4"), "zero_mnar")
+            res_json["scaling_b32"][arm] = {k: (round(v, 4) if v == v else None) for k, v in (("b32_raw", a_r), ("b32_ncm", a_n), ("b32_css", a_c), ("b32_p34_css", a34))}
+            res_json["scaling_l14"][arm] = {k: (round(v, 4) if v == v else None) for k, v in (("l14_raw", l_r), ("l14_ncm", l_n), ("l14_css", l_c), ("l14_p34_css", l34))}
             lines.append(
-                f"| `{arm}` | {fmt(a_r)} / {fmt(a_n)} / **{fmt(a_c)}** | {fmt(b_r)} / {fmt(b_n)} / **{fmt(b_c)}** | "
-                f"{fmt(l_r)} / {fmt(l_n)} / **{fmt(l_c)}** | **{fmt(s_c)}** | **{fmt(a34)}** / **{fmt(b34)}** / **{fmt(l34)}** / **{fmt(s34)}** |"
+                f"| `{arm}` | {fmt_f(a_r)} / {fmt_f(a_n)} / **{fmt_f(a_c)}** | {fmt_f(b_r)} / {fmt_f(b_n)} / **{fmt_f(b_c)}** | "
+                f"{fmt_f(l_r)} / {fmt_f(l_n)} / **{fmt_f(l_c)}** | **{fmt_f(s_c)}** | **{fmt_f(a34)}** / **{fmt_f(b34)}** / **{fmt_f(l34)}** / **{fmt_f(s34)}** |"
             )
     if ood_rows:
-        lines.append("\n## 2B. Out-of-Domain Generalization on ScienceQA-MM8 (All Available Backbones & Seeds)\n")
+        lines.append(f"\n## 2B. Out-of-Domain Generalization on ScienceQA-MM8 (`split={split_mode}`, n_cells={len(ood_rows)})\n")
         lines.append("| Arm | All P1-P4 Raw | +GR-CLIP | +NCM | +cal | **CSS-CT** | P3/P4 (+NCM -> **CSS-CT**) | 3-View CSS | P3/P4 ErRec (Raw -> CSS) |")
         lines.append("|---|---:|---:|---:|---:|---:|---|---:|---|")
         for arm in SUPP_ARMS:
             def _mo(prs: tuple[str, ...], rg: str, mt: str = "macro_f1") -> float:
-                vs = [_cell_val(r, arm, rg, mt) for (_, _, _, pr), r in ood_rows.items() if pr in prs]
+                vs = [cell_val(r, arm, rg, mt) for (_, _, _, pr), r in ood_rows.items() if pr in prs]
                 vc = [v for v in vs if v is not None]
                 return sum(vc) / float(len(vc)) if vc else float("nan")
+
             r_all, gr_all, n_all, c_all, z_all = _mo(("P1", "P2", "P3", "P4"), "raw"), _mo(("P1", "P2", "P3", "P4"), "gr_clip"), _mo(("P1", "P2", "P3", "P4"), "ncm"), _mo(("P1", "P2", "P3", "P4"), "cal_bias"), _mo(("P1", "P2", "P3", "P4"), "zero_mnar")
             n34, z34 = _mo(("P3", "P4"), "ncm"), _mo(("P3", "P4"), "zero_mnar")
             v3 = _mo(("P1", "P2", "P3", "P4"), "zero_mnar" if arm != "pal_rls" else "raw", "view3")
             er0, er1 = _mo(("P3", "P4"), "raw", "early_recall"), _mo(("P3", "P4"), "zero_mnar", "early_recall")
-            res_json["ood_scienceqa"][arm] = {
-                k: (round(v, 4) if v == v else None)
-                for k, v in (("raw", r_all), ("ncm", n_all), ("css", z_all), ("p34_css", z34))
-            }
-            fmt = lambda x: f"{x:.2f}" if x == x else "--"
-            lines.append(f"| `{arm}` | {fmt(r_all)} | {fmt(gr_all)} | {fmt(n_all)} | {fmt(c_all)} | **{fmt(z_all)}** | {fmt(n34)} -> **{fmt(z34)}** | {fmt(v3)} | {fmt(er0)} -> **{fmt(er1)}** |")
+            res_json["ood_scienceqa"][arm] = {k: (round(v, 4) if v == v else None) for k, v in (("raw", r_all), ("ncm", n_all), ("css", z_all), ("p34_css", z34))}
+            lines.append(f"| `{arm}` | {fmt_f(r_all)} | {fmt_f(gr_all)} | {fmt_f(n_all)} | {fmt_f(c_all)} | **{fmt_f(z_all)}** | {fmt_f(n34)} -> **{fmt_f(z34)}** | {fmt_f(v3)} | {fmt_f(er0)} -> **{fmt_f(er1)}** |")
     md = "\n".join(lines) + "\n"
     assert "$" not in md
     (out_dir / "ICCV_SUPP_PIECE2_SCALING_OOD.md").write_text(md, encoding="utf8")
@@ -217,18 +200,15 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
     if res_json["scaling_b32"] or res_json["scaling_l14"]:
         tex_p2.extend(["% Piece 2A: CLIP ViT-B/32 & ViT-L/14 Architecture Diversity", "\\begin{tabular}{lrrrrr}", "\\toprule", "Method & B/32 CSS-CT & L/14 Raw & L/14 +NCM & L/14 CSS-CT & P3/P4 (B/32 / L/14) \\\\", "\\midrule"])
         for arm in SUPP_ARMS:
-            rb = res_json["scaling_b32"].get(arm, {})
-            rl = res_json["scaling_l14"].get(arm, {})
-            f = lambda x: f"{x:.2f}" if (x is not None and x == x) else "--"
+            rb, rl = res_json["scaling_b32"].get(arm, {}), res_json["scaling_l14"].get(arm, {})
             arm_tex = arm.replace("_", "\\_")
-            tex_p2.append(f"\\texttt{{{arm_tex}}} & {f(rb.get('b32_css'))} & {f(rl.get('l14_raw'))} & {f(rl.get('l14_ncm'))} & \\textbf{{{f(rl.get('l14_css'))}}} & {f(rb.get('b32_p34_css'))} / \\textbf{{{f(rl.get('l14_p34_css'))}}} \\\\")
+            tex_p2.append(f"\\texttt{{{arm_tex}}} & {fmt_f(rb.get('b32_css'))} & {fmt_f(rl.get('l14_raw'))} & {fmt_f(rl.get('l14_ncm'))} & \\textbf{{{fmt_f(rl.get('l14_css'))}}} & {fmt_f(rb.get('b32_p34_css'))} / \\textbf{{{fmt_f(rl.get('l14_p34_css'))}}} \\\\")
         tex_p2.extend(["\\bottomrule", "\\end{tabular}", ""])
     if res_json["ood_scienceqa"]:
         tex_p2.extend(["% Piece 2B: ScienceQA-MM8 Out-of-Domain", "\\begin{tabular}{lrrrr}", "\\toprule", "Method & Raw & +NCM & CSS-CT & P3/P4 CSS-CT \\\\", "\\midrule"])
         for arm, rv in res_json["ood_scienceqa"].items():
-            f = lambda x: f"{x:.2f}" if (x is not None and x == x) else "--"
             arm_tex = arm.replace("_", "\\_")
-            tex_p2.append(f"\\texttt{{{arm_tex}}} & {f(rv['raw'])} & {f(rv['ncm'])} & \\textbf{{{f(rv['css'])}}} & \\textbf{{{f(rv['p34_css'])}}} \\\\")
+            tex_p2.append(f"\\texttt{{{arm_tex}}} & {fmt_f(rv['raw'])} & {fmt_f(rv['ncm'])} & \\textbf{{{fmt_f(rv['css'])}}} & \\textbf{{{fmt_f(rv['p34_css'])}}} \\\\")
         tex_p2.extend(["\\bottomrule", "\\end{tabular}", ""])
     if tex_p2:
         (out_dir / "ICCV_SUPP_PIECE2_SCALING_OOD.tex").write_text("\n".join(tex_p2), encoding="utf8")
@@ -238,32 +218,42 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
 def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     if not sweep_root.is_dir():
         return {}
-    by_rate: dict[int, dict[tuple[str, str, str], dict[str, Any]]] = defaultdict(dict)
-    has_test = any(sweep_root.rglob("ICCV_PROTOCOL_TEST_RESULTS.json"))
+    rate_dirs: dict[int, list[Path]] = defaultdict(list)
     for rd in sorted(sweep_root.glob("*/rho_*")):
         m = re.match(r"rho_(\d+)$", rd.name)
         if m:
-            by_rate[int(m.group(1))].update(_collect_proto_jsons(rd, prefer_test=has_test))
-    if not by_rate:
+            rate_dirs[int(m.group(1))].append(rd)
+    if not rate_dirs:
         return {}
-    rates = sorted(by_rate)
+    rates = sorted(rate_dirs)
+    split_mode = select_strict_split([rd for r in rates for rd in rate_dirs[r]])
+    by_rate: dict[int, dict[tuple[str, str, str], dict[str, Any]]] = {r: {} for r in rates}
+    for r in rates:
+        for rd in rate_dirs[r]:
+            by_rate[r].update(collect_proto_jsons(rd, split_name=split_mode))
+
+    track_pairs = tuple((a, rg) for a, rg, *_ in SWEEP_TRACKS)
+    is_balanced, common_p34, all_p34, unbal_p34 = audit_group_method_balance(by_rate, proto_filter=("P3", "P4"), arm_reg_pairs=track_pairs)
     lines = [
-        "# Piece 3: MNAR Missingness Severity Sweep (P3/P4 Mean over Backbones)\n",
+        f"# Piece 3: MNAR Missingness Severity Sweep (split={split_mode}, balanced={is_balanced}, n_common_p34={len(common_p34)}/{len(all_p34)})\n",
+        "> Schedule- and Exposure-Matched Causal Control (`P3/P4`): class schedule `[2,2,2,2]` and `1x` fit observations per unique UID stay strictly constant across `rho`.\n",
         "| Method / Regime | " + " | ".join(f"{r}%" for r in rates) + " |",
         "|---|" + "|".join("---:" for _ in rates) + "|",
     ]
     series: dict[str, dict[str, list[float]]] = {}
-    for arm, reg, lbl, mk, col, lw in SWEEP_TRACKS:
-        f1s, ers = [], []
-        for r in rates:
-            recs = [rec for (_, _, pr), rec in by_rate[r].items() if pr in ("P3", "P4")]
-            vf = [v for v in (_cell_val(rc, arm, reg, "macro_f1") for rc in recs) if v is not None]
-            ve = [v for v in (_cell_val(rc, arm, reg, "early_recall") for rc in recs) if v is not None]
-            f1s.append(sum(vf) / float(len(vf)) if vf else float("nan"))
-            ers.append(sum(ve) / float(len(ve)) if ve else float("nan"))
+    for arm, reg, lbl, _, _, _ in SWEEP_TRACKS:
+        valid_f1 = matched_group_cells(by_rate, common_p34, arm, reg, ("P3", "P4"), "macro_f1")
+        valid_er = matched_group_cells(by_rate, common_p34, arm, reg, ("P3", "P4"), "early_recall")
+        f1s = [
+            sum(float(cell_val(by_rate[r][k], arm, reg, "macro_f1")) for k in valid_f1) / float(len(valid_f1)) if valid_f1 else float("nan")
+            for r in rates
+        ]
+        ers = [
+            sum(float(cell_val(by_rate[r][k], arm, reg, "early_recall")) for k in valid_er) / float(len(valid_er)) if valid_er else float("nan")
+            for r in rates
+        ]
         series[lbl] = {"f1": f1s, "early_recall": ers}
-        cells = [f"{v:.2f}" if v == v else "--" for v in f1s]
-        lines.append(f"| {lbl} | " + " | ".join(cells) + " |")
+        lines.append(f"| {lbl} | " + " | ".join(fmt_f(v if v == v else None) for v in f1s) + " |")
     md = "\n".join(lines) + "\n"
     assert "$" not in md
     (out_dir / "ICCV_SUPP_PIECE3_MNAR_SWEEP.md").write_text(md, encoding="utf8")
@@ -272,47 +262,35 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     hdr_tex = " & ".join(f"{r}{pct_sym}" for r in rates)
     rows_tex = []
     for _, _, lbl, _, _, _ in SWEEP_TRACKS:
-        vals = " & ".join(f"{v:.2f}" if v == v else "--" for v in series[lbl]["f1"])
+        vals = " & ".join(fmt_f(v if v == v else None) for v in series[lbl]["f1"])
         lbl_tex = lbl.replace("%", "\\%").replace("_", "\\_")
         rows_tex.append(f"{lbl_tex} & {vals} \\\\")
     tex3 = "\n".join([f"\\begin{{tabular}}{{{col_spec}}}", "\\toprule", f"Method & {hdr_tex} \\\\", "\\midrule", *rows_tex, "\\bottomrule", "\\end{tabular}"]) + "\n"
     (out_dir / "ICCV_SUPP_PIECE3_MNAR_SWEEP.tex").write_text(tex3, encoding="utf8")
-
-    _configure_style()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.6), layout="constrained")
-    for arm, reg, lbl, mk, col, lw in SWEEP_TRACKS:
-        ys_f1, ys_er = series[lbl]["f1"], series[lbl]["early_recall"]
-        ax1.plot(rates, ys_f1, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)
-        ax2.plot(rates, ys_er, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)
-    ax1.set_title("Paired Macro-F1 (%) vs. MNAR Missingness Rate")
-    ax2.set_title("Early-Class Recall (%) vs. MNAR Missingness Rate")
-    for ax, ylab in ((ax1, "Paired Macro-F1 (%)"), (ax2, "Early-Class Recall (%)")):
-        ax.set_xlabel("Early-Class Missing-Modality Rate (%)")
-        ax.set_ylabel(ylab)
-        ax.set_xticks(rates)
-    ax1.legend(loc="lower left", frameon=True, fontsize=7.8)
-    fig_dir = out_dir / "figures"
-    fig_dir.mkdir(parents=True, exist_ok=True)
-    _save_pair(fig, fig_dir / "fig_mnar_severity_sweep")
+    save_mnar_sweep_figure(rates, series, out_dir)
     json_series = {lbl: {k: [round(v, 4) if v == v else None for v in vs] for k, vs in d.items()} for lbl, d in series.items()}
-    return {"rates_pct": rates, "series": json_series}
+    return {"rates_pct": rates, "split_mode": split_mode, "balanced": is_balanced, "unbalanced_methods": unbal_p34, "n_common_p34": len(common_p34), "series": json_series}
 
 
 def write_supplementary_suite(supp_root: Path) -> Path:
-    """Aggregate all 3 supplementary pieces into Markdown, LaTeX, JSON, and sweep figures."""
+    """Aggregate all 3 supplementary pieces with strict single-split purity."""
     supp_root.mkdir(parents=True, exist_ok=True)
+    sync_files = ("ICCV_PROTOCOL_RESULTS.json", "ICCV_PROTOCOL_TEST_RESULTS.json", "ICCV_PROTOCOL_REPORT.md", "ICCV_PROTOCOL_TEST_REPORT.md", "RUN_LOCK.json")
     for bs in ("clip_b16", "siglip_b16"):
         for pr in ("p3", "p4"):
             src_d = supp_root / "multiseed" / "dmd" / "seed_11" / f"{bs}_same_bank" / f"{bs}_{pr}"
             dst_d = supp_root / "mnar_sweep" / "dmd" / "rho_100" / f"{bs}_same_bank" / f"{bs}_{pr}"
-            if src_d.is_dir() and not (dst_d / "ICCV_PROTOCOL_RESULTS.json").is_file():
-                shutil.copytree(src_d, dst_d, dirs_exist_ok=True)
+            if src_d.is_dir():
+                dst_d.mkdir(parents=True, exist_ok=True)
+                for fn in sync_files:
+                    if (src_d / fn).is_file() and not (dst_d / fn).is_file():
+                        shutil.copy2(src_d / fn, dst_d / fn)
     p1 = _summarize_piece1(supp_root / "multiseed", supp_root)
     p2 = _summarize_piece2(supp_root, supp_root)
     p3 = _summarize_piece3(supp_root / "mnar_sweep", supp_root)
-    payload = {"schema": "mnarm-iccv-supplementary-v1", "piece1_multiseed": p1, "piece2_scaling_ood": p2, "piece3_mnar_sweep": p3}
+    payload = {"schema": "mnarm-iccv-supplementary-v4", "piece1_multiseed": p1, "piece2_scaling_ood": p2, "piece3_mnar_sweep": p3}
     write_json_atomic(supp_root / "ICCV_SUPPLEMENTARY_MASTER_RESULTS.json", payload)
-    sections = ["# ICCV 3-Piece Supplementary Suite Summary\n"]
+    sections = ["# ICCV 3-Piece Supplementary Suite Summary (v4 Split-Pure)\n"]
     for fn in ("ICCV_SUPP_PIECE1_MULTISEED.md", "ICCV_SUPP_PIECE2_SCALING_OOD.md", "ICCV_SUPP_PIECE3_MNAR_SWEEP.md"):
         fp = supp_root / fn
         if fp.is_file():
@@ -325,7 +303,7 @@ def write_supplementary_suite(supp_root: Path) -> Path:
 
 
 def merge_supplementary_zips(zip_paths: list[Path], out_dir: Path) -> Path:
-    """Unpack multiple disjoint shard zips (e.g. Part A + Part B) and build unified 5-seed reports."""
+    """Unpack disjoint shard zips and build unified split-pure reports."""
     out_dir.mkdir(parents=True, exist_ok=True)
     for zp in zip_paths:
         extract_archive_safe(zp, out_dir)

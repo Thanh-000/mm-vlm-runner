@@ -87,10 +87,15 @@ def test_crisismmd_multiseed_protocol_equivalence_across_seed11_and_seed22(tmp_p
         fit22 = [r["uid"] for st in c22["stages"] for r in st["fit"]]
         cal11 = [r["uid"] for r in c11["stages"][-1]["calibration_latest_views"]]
         cal22 = [r["uid"] for r in c22["stages"][-1]["calibration_latest_views"]]
-        assert len(fit11) == len(set(fit11)) and len(fit22) == len(set(fit22))
         assert set(fit11) == set(fit22) and set(cal11) == set(cal22)
-        assert [len(st["new_classes"]) for st in c11["stages"]] == [2, 2, 2, 2]
-        assert [len(st["new_classes"]) for st in c22["stages"]] == [2, 2, 2, 2]
+        if pr in ("P3", "P4"):
+            assert len(fit11) == len(set(fit11)) and len(fit22) == len(set(fit22))
+            assert [len(st["new_classes"]) for st in c11["stages"]] == [len(st["new_classes"]) for st in c22["stages"]] == [2, 2, 2, 2]
+        else:
+            assert c11["stages"][1]["is_completion"] is True and c22["stages"][1]["is_completion"] is True
+            assert [r["uid"] for r in c11["stages"][0]["fit"]] == [r["uid"] for r in c11["stages"][1]["fit"]]
+            assert [r["uid"] for r in c22["stages"][0]["fit"]] == [r["uid"] for r in c22["stages"][1]["fit"]]
+            assert [len(st["new_classes"]) for st in c11["stages"]] == [len(st["new_classes"]) for st in c22["stages"]] == [3, 0, 3, 2]
         assert [r["uid"] for r in c11["dev"]] == [r["uid"] for r in c22["dev"]]
         assert [r["uid"] for r in c11["test"]] == [r["uid"] for r in c22["test"]]
 
@@ -246,8 +251,16 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
                 "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}, "zero_mnar": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}}}},
             }), encoding="utf8")
     p1 = _summarize_piece1(ms_root, tmp_path)
-    assert p1["balanced"] is True and p1["n_common_cells"] == 1
+    assert p1["balanced"] is False and p1["n_common_cells"] == 1 and p1["n_union_cells"] == 2
     assert abs(p1["arms"]["tsvm"]["all_css"]["mean"] - 80.0) < 1e-6
+    p22 = ms_root / "crisismmd" / "seed_22" / "clip_b16_p4" / "ICCV_PROTOCOL_TEST_RESULTS.json"
+    p22.parent.mkdir(parents=True, exist_ok=True)
+    p22.write_text(json.dumps({
+        "config": {"dataset": "crisismmd", "backbone": "clip_b16", "protocol": "P4"},
+        "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": 0.10}, "summary": {"view3_mean_f1": 0.10}}, "zero_mnar": {"paired": {"macro_f1": 0.10}, "summary": {"view3_mean_f1": 0.10}}}}},
+    }), encoding="utf8")
+    p1_full = _summarize_piece1(ms_root, tmp_path)
+    assert p1_full["balanced"] is True and p1_full["n_common_cells"] == 2
 
     lk = build_run_lock({"allow_test": False, "deterministic": True})
     assert "turbo_kernels" in lk and "effective_deterministic" in lk

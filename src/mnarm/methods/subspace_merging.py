@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Callable
 
 import torch
@@ -17,6 +18,8 @@ from mnarm.methods.iterative_merging import (
 
 
 def _svd_dev() -> torch.device:
+    if torch.cuda.is_available() and int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2:
+        return torch.device("cuda")
     return torch.device("cpu")
 
 

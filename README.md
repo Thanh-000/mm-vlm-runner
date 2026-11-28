@@ -4,12 +4,12 @@ Official clean-room research repository for **`CSS-CT` (Canonical Spherical Suff
 
 For full mathematical contracts, see [docs/FRAMEWORK_SPECIFICATION.md](docs/FRAMEWORK_SPECIFICATION.md), [docs/METHOD_FREEZE_ICCV.md](docs/METHOD_FREEZE_ICCV.md), and [docs/AUTHOR_CODE_PARITY_ICCV.md](docs/AUTHOR_CODE_PARITY_ICCV.md).
 
-## Core Architecture (`CSS-CT` v3)
+## Core Architecture (`CSS-CT` v4)
 
-1. **Canonical `O(|Y|d + d^2)` Sufficient Bank (`Pillar 1`):** Aligns each stage adapter isometrically (`O(d)`) onto the frozen pretrained reference frame `theta_0` on `S^{d-1}`, maintaining exact Chan-Golub-LeVeque class centroids, pooled scatter, and `O(d^2)` paired cross-moments `(N_TI, s_T, s_I, C_TI)` with **`0` stored exemplars**.
-2. **Single Isometric `O(d)` Frame Re-Anchoring (`Pillar 2`):** Solves one uncentered orthogonal Procrustes map `Q*_{m->0} in O(d)` from unlabeled anchors (`P U U_cal`, `0` labels) to map adapted/merged towers back to `theta_0` with isometric norm preservation (avoiding hubness collapse), zero extra inference weights (`weight folding`), and partial cross-modal `I->T R@1` recovery without retraining.
+1. **Canonical `O(|Y|d + d^2)` Sufficient Bank (`Pillar 1`):** Aligns each stage's newly observed modalities (`bank_new_mod`) and newly paired items (`bank_new_pair`) isometrically (`O(d)`) onto `theta_0` on `S^{d-1}`, maintaining exact Chan-Golub-LeVeque class centroids, pooled scatter, and `O(d^2)` paired cross-moments `(N_TI, s_T, s_I, C_TI)` with **`0` stored exemplars** and zero Stage-2 double-counting.
+2. **Single Isometric `O(d)` Frame Re-Anchoring (`Pillar 2`):** Solves one uncentered orthogonal Procrustes map `Q*_{m->0} in O(d)` from unlabeled anchors (`P U U_cal`, `0` labels) to map adapted/merged towers back to `theta_0` with isometric norm preservation, weight folding (`verify_projection_weight_fold`), and partial cross-modal `I->T R@1` recovery.
 3. **Conjugate Empirical-Bayes Transport & All-`|Y|` Stat-OOF `tau_m` (`Pillar 3`):** Synthesizes missing `(m, y)` centroids from unbiased cone-adjusted prompt and cross-modal moment bridges, applies trace-preserving epistemic covariance shrinkage `alpha_m` on partial towers plus unconditional spherical Mahalanobis norm equalization, and calibrates `tau_m` against all `|Y|` centroids purely from canonical bank sufficient statistics.
-4. **Strict `dev`-Only Falsification Hygiene:** `allow_test=false` is enforced across all configs, runners, and Colab bundles prior to final pre-registered confirmatory evaluation.
+4. **Cluster-Disjoint Hygiene & Decoupled Causal Controls (`v4`):** Enforces exact `0` `uid`/`image`/`text_sha256` overlap across `{fit, cal, dev, test}`, strict online replay (`UID(B_t) subseteq UID(B_{t-1}) union UID(D_t)`), isolated per-stage RNG, decoupled `seq_tower_ce` & `theta0_frozen` controls, unconfounded `css_raw_frame` ablation, and split-pure supplementary aggregation (`mnarm-iccv-protocol-v4`).
 
 ## Quickstart (Local Verification)
 

@@ -10,47 +10,19 @@ from typing import Any
 
 from mnarm.core.io import sha256_bytes
 from mnarm.data.crisismmd import assert_zero_split_overlap, uid_hash
-
-
-def _cluster_by_identity(records: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    n = len(records)
-    parent = list(range(n))
-
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def _union(a: int, b: int) -> None:
-        ra, rb = _find(a), _find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    seen_gid: dict[str, int] = {}
-    seen_img: dict[str, int] = {}
-    seen_txt: dict[str, int] = {}
-    for idx, rec in enumerate(records):
-        gid = str(rec["group_id"])
-        img_k = str(Path(rec["image"]))
-        txt_k = str(rec["text_sha256"])
-        for mp, key in ((seen_gid, gid), (seen_img, img_k), (seen_txt, txt_k)):
-            if key in mp:
-                _union(idx, mp[key])
-            else:
-                mp[key] = idx
-
-    groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    for idx, rec in enumerate(records):
-        groups[_find(idx)].append(rec)
-    return [sorted(g, key=lambda r: str(r["uid"])) for _, g in sorted(groups.items())]
+from mnarm.data.replay_and_hashes import (
+    cluster_by_identity,
+    compute_contract_hashes,
+    split_fit_cal_by_clusters,
+    update_online_replay_buffer,
+)
 
 
 def _group_stratified_split(
     records: list[dict[str, Any]], num_classes: int, seed: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     rng = random.Random(int(seed))
-    clusters = _cluster_by_identity(records)
+    clusters = cluster_by_identity(records)
     by_cls: dict[int, list[list[dict[str, Any]]]] = defaultdict(list)
     for cl in clusters:
         maj = Counter(int(r["label"]) for r in cl).most_common(1)[0][0]
@@ -81,31 +53,6 @@ def _group_stratified_split(
     return split_rows["train"], split_rows["dev"], split_rows["test"]
 
 
-def _reservoir_buffer(records: list[dict[str, Any]], cap: int, seed: int) -> list[dict[str, Any]]:
-    if len(records) <= cap:
-        return [dict(r) for r in records]
-    rng = random.Random(int(seed))
-    by_c: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    for r in records:
-        by_c[int(r["label"])].append(r)
-    for vals in by_c.values():
-        rng.shuffle(vals)
-    out: list[dict[str, Any]] = []
-    pos = 0
-    while len(out) < cap:
-        progressed = False
-        for c in sorted(by_c):
-            if pos < len(by_c[c]):
-                out.append(dict(by_c[c][pos]))
-                progressed = True
-                if len(out) >= cap:
-                    break
-        if not progressed:
-            break
-        pos += 1
-    return out
-
-
 def build_stages_from_splits(
     *,
     dataset_name: str,
@@ -124,7 +71,7 @@ def build_stages_from_splits(
     overlap_audit: dict[str, int] | None = None,
     lookup_override: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build P1-P4 continual stages & MNAR masks from fixed train/dev/test splits."""
+    """Build P1-P4 continual stages & MNAR masks from cluster-disjoint train/fit/cal/dev/test splits."""
     if protocol not in ("P1", "P2", "P3", "P4"):
         raise ValueError(f"Unsupported protocol: {protocol}")
     miss_rate = float(mnar_missing_rate)
@@ -133,106 +80,138 @@ def build_stages_from_splits(
     k_cls = len(class_names)
     if k_cls < 4:
         raise ValueError(f"Expected >= 4 classes, got {k_cls}")
-    ov_audit = overlap_audit if overlap_audit is not None else assert_zero_split_overlap({"train": tr_rows, "dev": dev_rows_raw, "test": test_rows_raw})
+    ov_audit = (
+        overlap_audit
+        if overlap_audit is not None
+        else assert_zero_split_overlap({"train": tr_rows, "dev": dev_rows_raw, "test": test_rows_raw})
+    )
 
     num_stages = max(3, k_cls // 2)
-    n_early_st = 2 if num_stages >= 4 else 1
+    is_delayed = protocol in ("P1", "P2")
+    num_groups = (num_stages - 1) if is_delayed else num_stages
+    n_early_st = 2 if (not is_delayed and num_stages >= 4) else 1
+
     cls_order = list(range(k_cls))
     if class_order_seed is not None and int(class_order_seed) != 11:
         len_early = sum(
             1
             for c in range(k_cls)
-            if min(num_stages - 1, c // 2 if k_cls // 2 == num_stages else (c * num_stages) // k_cls) < n_early_st
+            if min(num_groups - 1, c // 2 if k_cls // 2 == num_groups else (c * num_groups) // k_cls) < n_early_st
         )
         rng_co = random.Random(int(class_order_seed) * 997 + k_cls)
         rng_co.shuffle(cls_order)
         if set(cls_order[:len_early]) == set(range(len_early)):
             rng_co.shuffle(cls_order)
 
-    stage_cls: list[list[int]] = [[] for _ in range(num_stages)]
+    group_cls: list[list[int]] = [[] for _ in range(num_groups)]
     for idx, c in enumerate(cls_order):
-        stage_cls[min(num_stages - 1, idx // 2 if k_cls // 2 == num_stages else (idx * num_stages) // k_cls)].append(c)
-    early_classes = [c for st_i in range(n_early_st) for c in stage_cls[st_i]]
-    late_classes = [c for st_i in range(n_early_st, num_stages) for c in stage_cls[st_i]]
+        group_cls[min(num_groups - 1, idx // 2 if k_cls // 2 == num_groups else (idx * num_groups) // k_cls)].append(c)
+
+    if is_delayed:
+        early_classes = list(group_cls[0])
+        late_classes = [c for g in group_cls[1:] for c in g]
+        stage_specs = [(group_cls[0], False), (group_cls[0], True)] + [(g, False) for g in group_cls[1:]]
+    else:
+        early_classes = [c for st_i in range(n_early_st) for c in group_cls[st_i]]
+        late_classes = [c for st_i in range(n_early_st, num_stages) for c in group_cls[st_i]]
+        stage_specs = [(g, False) for g in group_cls]
 
     cal_seed = int(split_seed if split_seed is not None else seed) + 71
-    rng = random.Random(cal_seed)
-    by_cls_tr: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    for r in tr_rows:
-        by_cls_tr[int(r["label"])].append(r)
-
-    fit_by_cls: dict[int, list[dict[str, Any]]] = {}
-    cal_by_cls: dict[int, list[dict[str, Any]]] = {}
-    for c in range(k_cls):
-        grp = sorted(by_cls_tr[c], key=lambda x: x["uid"])
-        rng.shuffle(grp)
-        n_cal = max(1, round(0.12 * len(grp))) if len(grp) >= 5 else (1 if len(grp) >= 3 else 0)
-        cal_by_cls[c] = grp[:n_cal]
-        fit_by_cls[c] = grp[n_cal:]
+    fit_by_cls, cal_by_cls = split_fit_cal_by_clusters(tr_rows, k_cls=k_cls, cal_ratio=0.12, seed=cal_seed)
+    fit_all_rows = [r for rows in fit_by_cls.values() for r in rows]
+    cal_all_rows = [r for rows in cal_by_cls.values() for r in rows]
+    four_audit = assert_zero_split_overlap(
+        {"fit": fit_all_rows, "cal": cal_all_rows, "dev": dev_rows_raw, "test": test_rows_raw}
+    )
+    ov_audit = {**ov_audit, **{f"four_split_{k}": v for k, v in four_audit.items()}}
 
     stage_plans: list[dict[str, Any]] = []
     seen_so_far: list[int] = []
-    all_fit_hist: list[dict[str, Any]] = []
     cal_hist: list[dict[str, Any]] = []
     joint_so_far: dict[str, dict[str, Any]] = {}
     buf_before: list[dict[str, Any]] = []
+    stage1_fit_recs: list[dict[str, Any]] = []
+    obs_mods: dict[str, set[str]] = defaultdict(set)
+    obs_paired: set[str] = set()
 
-    for s_idx, cls_list in enumerate(stage_cls):
+    for s_idx, (cls_list, is_completion) in enumerate(stage_specs):
         st_num = s_idx + 1
-        seen_so_far.extend(cls_list)
-        is_early = s_idx < n_early_st
         fit_t: list[dict[str, Any]] = []
         cal_t_new: list[dict[str, Any]] = []
 
-        for c in cls_list:
-            c_fit = fit_by_cls[c]
-            c_cal = cal_by_cls[c]
-            if miss_rate >= 1.0 - 1e-9:
-                miss_idx_f = set(range(len(c_fit)))
-                miss_idx_c = set(range(len(c_cal)))
-            else:
-                k_miss_f = int(round(miss_rate * len(c_fit)))
-                k_miss_c = int(round(miss_rate * len(c_cal)))
-                miss_idx_f = set(random.Random(int(seed) * 131 + int(c) * 17 + 1).sample(range(len(c_fit)), k_miss_f)) if k_miss_f > 0 else set()
-                miss_idx_c = set(random.Random(int(seed) * 131 + int(c) * 17 + 2).sample(range(len(c_cal)), k_miss_c)) if k_miss_c > 0 else set()
-            for pos, r in enumerate(c_fit):
-                if protocol == "P3":
-                    msk = ["text"] if (is_early and pos in miss_idx_f) else ["text", "image"]
-                elif protocol == "P4":
-                    msk = ["image"] if (is_early and pos in miss_idx_f) else ["text", "image"]
-                elif protocol == "P1":
-                    msk = ["text"] if (s_idx == 0 and pos % 2 == 0) else ["text", "image"]
+        if is_completion:
+            new_classes: list[int] = []
+            fit_t = [{"uid": r["uid"], "label": int(r["label"]), "mask": ["text", "image"]} for r in stage1_fit_recs]
+            cal_hist = [{"uid": r["uid"], "label": int(r["label"]), "mask": ["text", "image"]} for r in cal_hist]
+        else:
+            new_classes = sorted(cls_list)
+            seen_so_far.extend(cls_list)
+            is_early = s_idx < n_early_st
+            for c in cls_list:
+                c_fit = fit_by_cls[c]
+                c_cal = cal_by_cls[c]
+                if miss_rate >= 1.0 - 1e-9:
+                    miss_idx_f = set(range(len(c_fit)))
+                    miss_idx_c = set(range(len(c_cal)))
                 else:
-                    msk = ["image"] if (s_idx == 0 and pos % 2 == 0) else ["text", "image"]
-                fit_t.append({"uid": r["uid"], "label": int(r["label"]), "mask": msk})
+                    k_miss_f = int(round(miss_rate * len(c_fit)))
+                    k_miss_c = int(round(miss_rate * len(c_cal)))
+                    miss_idx_f = (
+                        set(random.Random(int(seed) * 131 + int(c) * 17 + 1).sample(range(len(c_fit)), k_miss_f))
+                        if k_miss_f > 0
+                        else set()
+                    )
+                    miss_idx_c = (
+                        set(random.Random(int(seed) * 131 + int(c) * 17 + 2).sample(range(len(c_cal)), k_miss_c))
+                        if k_miss_c > 0
+                        else set()
+                    )
 
-            for pos, r in enumerate(c_cal):
-                if protocol == "P3":
-                    cmsk = ["text"] if (is_early and pos in miss_idx_c) else ["text", "image"]
-                elif protocol == "P4":
-                    cmsk = ["image"] if (is_early and pos in miss_idx_c) else ["text", "image"]
-                else:
-                    cmsk = ["text", "image"] if st_num >= 2 else (["text"] if (protocol == "P1" and pos % 2 == 0) else (["image"] if (protocol == "P2" and pos % 2 == 0) else ["text", "image"]))
-                cal_t_new.append({"uid": r["uid"], "label": int(r["label"]), "mask": cmsk})
+                def _stage_mask(pos: int, miss_idx: set[int]) -> list[str]:
+                    if protocol == "P3":
+                        return ["text"] if (is_early and pos in miss_idx) else ["text", "image"]
+                    if protocol == "P4":
+                        return ["image"] if (is_early and pos in miss_idx) else ["text", "image"]
+                    if protocol == "P1":
+                        return ["text"] if (is_early and pos in miss_idx) else ["text", "image"]
+                    return ["image"] if (is_early and pos in miss_idx) else ["text", "image"]
 
-        if protocol in ("P1", "P2") and st_num >= 2:
-            cal_hist = [{"uid": r["uid"], "label": r["label"], "mask": ["text", "image"]} for r in cal_hist]
-        cal_hist.extend(cal_t_new)
-        all_fit_hist.extend(fit_t)
-        buf_after = _reservoir_buffer(all_fit_hist, 256, seed + st_num * 17)
+                for pos, r in enumerate(c_fit):
+                    fit_t.append({"uid": r["uid"], "label": int(r["label"]), "mask": _stage_mask(pos, miss_idx_f)})
+                for pos, r in enumerate(c_cal):
+                    cal_t_new.append({"uid": r["uid"], "label": int(r["label"]), "mask": _stage_mask(pos, miss_idx_c)})
+
+            if is_delayed and s_idx == 0:
+                stage1_fit_recs = [dict(r) for r in fit_t]
+            cal_hist.extend(cal_t_new)
+
+        bank_new_mod: list[dict[str, Any]] = []
+        bank_new_pair: list[dict[str, Any]] = []
+        for rec in fit_t:
+            uid = str(rec["uid"])
+            prev = obs_mods[uid]
+            added = [m for m in rec["mask"] if m not in prev]
+            if added:
+                bank_new_mod.append({"uid": uid, "label": int(rec["label"]), "mask": added})
+            prev.update(rec["mask"])
+            if len(prev) == 2 and uid not in obs_paired:
+                bank_new_pair.append({"uid": uid, "label": int(rec["label"]), "mask": ["text", "image"]})
+                obs_paired.add(uid)
+
+        buf_after = update_online_replay_buffer(buf_before, fit_t, 256, seed + st_num * 17)
         joint_before = [dict(v) for v in joint_so_far.values()]
         for rec in fit_t:
             joint_so_far[rec["uid"]] = dict(rec)
-        if protocol in ("P1", "P2") and st_num >= 2:
-            for rec in joint_so_far.values():
-                rec["mask"] = ["text", "image"]
 
         stage_plans.append(
             {
                 "stage": st_num,
-                "new_classes": sorted(cls_list),
+                "new_classes": new_classes,
                 "seen_classes": sorted(seen_so_far),
+                "is_completion": bool(is_completion),
                 "fit": fit_t,
+                "bank_new_mod": bank_new_mod,
+                "bank_new_pair": bank_new_pair,
                 "buffer_before": [dict(r) for r in buf_before],
                 "buffer_after": buf_after,
                 "joint_before": joint_before,
@@ -242,11 +221,25 @@ def build_stages_from_splits(
         buf_before = buf_after
 
     active_rows = tr_rows + dev_rows_raw + (test_rows_raw if allow_test else [])
-    lookup = lookup_override if lookup_override is not None else {r["uid"]: {"uid": r["uid"], "label": int(r["label"]), "text": r["text"], "image": r["image"]} for r in active_rows}
+    lookup = (
+        lookup_override
+        if lookup_override is not None
+        else {r["uid"]: {"uid": r["uid"], "label": int(r["label"]), "text": r["text"], "image": r["image"]} for r in active_rows}
+    )
     dev_out = [{"uid": r["uid"], "label": int(r["label"]), "mask": ["text", "image"]} for r in dev_rows_raw]
     test_out = [{"uid": r["uid"], "label": int(r["label"]), "mask": ["text", "image"]} for r in test_rows_raw] if allow_test else None
-    all_rows = tr_rows + dev_rows_raw + test_rows_raw
-    manifest_sig = sha256_bytes(json.dumps([(r["uid"], r["label"], r["text_sha256"]) for r in sorted(all_rows, key=lambda x: x["uid"])]).encode("utf8"))
+    meta_contract = {
+        "dataset_name": dataset_name,
+        "protocol": protocol,
+        "class_names": list(class_names),
+        "orig_prompts": list(orig_prompts),
+        "unseen_prompts": list(unseen_prompts),
+        "class_order": list(cls_order),
+        "early_classes": list(early_classes),
+        "late_classes": list(late_classes),
+        "mnar_missing_rate": round(float(miss_rate), 8),
+    }
+    hashes = compute_contract_hashes(tr_rows, dev_rows_raw, test_rows_raw, stage_plans, ov_audit, meta_contract=meta_contract)
 
     return {
         "name": dataset_name,
@@ -265,7 +258,7 @@ def build_stages_from_splits(
         "dev": dev_out,
         "test": test_out,
         "lookup": lookup,
-        "hashes": {"dataset_manifest_sha256": manifest_sig, **ov_audit},
+        "hashes": hashes,
     }
 
 

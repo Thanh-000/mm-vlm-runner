@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import torch
 
 
@@ -74,7 +76,7 @@ def _tower_of(key: str) -> str:
 
 
 def _opcm_merge_tower(deltas: list[dict[str, torch.Tensor]], keys: list[str], alpha: float) -> dict[str, torch.Tensor]:
-    dev = torch.device("cpu")
+    dev = torch.device("cuda" if (torch.cuda.is_available() and int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2) else "cpu")
     merged = {k: deltas[0][k].float().to(dev).clone() for k in keys}
     norm0 = float(torch.cat([merged[k].reshape(-1) for k in keys]).norm().item())
     all_norms = [norm0]
@@ -168,15 +170,16 @@ def _dop_merge_pair_batch(
     svd_eps: float = 0.99999,
 ) -> torch.Tensor:
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    gpu_svd = dev.type == "cuda" and int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2
     with torch.no_grad():
         d0_cpu = torch.stack([m.detach().float().cpu() for m in mats0], dim=0)
         d1_cpu = torch.stack([m.detach().float().cpu() for m in mats1], dim=0)
         b_sz, d_out, d_in = d0_cpu.shape
-        u0_b, s0_b, vh0_b = torch.linalg.svd(d0_cpu, full_matrices=False)
-        u1_b, s1_b, vh1_b = torch.linalg.svd(d1_cpu, full_matrices=False)
+        d0_d, d1_d = d0_cpu.to(dev), d1_cpu.to(dev)
+        u0_b, s0_b, vh0_b = torch.linalg.svd(d0_d if gpu_svd else d0_cpu, full_matrices=False)
+        u1_b, s1_b, vh1_b = torch.linalg.svd(d1_d if gpu_svd else d1_cpu, full_matrices=False)
         fac0 = [_dop_slice_factor(u0_b[i], s0_b[i], vh0_b[i], svd_eps) for i in range(b_sz)]
         fac1 = [_dop_slice_factor(u1_b[i], s1_b[i], vh1_b[i], svd_eps) for i in range(b_sz)]
-        d0_d, d1_d = d0_cpu.to(dev), d1_cpu.to(dev)
         u0, s0, vh0 = _dop_pad_factors(fac0, d_out, d_in, dev, d0_d.dtype)
         u1, s1, vh1 = _dop_pad_factors(fac1, d_out, d_in, dev, d0_d.dtype)
         u0t, vh0t, u1t, vh1t = u0.transpose(1, 2), vh0.transpose(1, 2), u1.transpose(1, 2), vh1.transpose(1, 2)

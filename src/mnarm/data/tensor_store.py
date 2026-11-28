@@ -51,10 +51,34 @@ class MaskedRowsDataset(Dataset):
         return item
 
 
-def _auto_gpu_cache(vlm: Any) -> bool:
+def _system_avail_ram_bytes() -> int:
+    try:
+        with open("/proc/meminfo", encoding="utf8") as fh:
+            for ln in fh:
+                if ln.startswith("MemAvailable:"):
+                    return int(ln.split()[1]) * 1024
+    except OSError:
+        pass
+    return 32 * (1024 ** 3)
+
+
+def _auto_gpu_cache(vlm: Any, est_images: int = 0) -> bool:
     if getattr(vlm, "device", "cpu") != "cuda" or not torch.cuda.is_available():
         return False
-    return torch.cuda.get_device_properties(0).total_memory >= 36 * (1024 ** 3)
+    try:
+        free_b, total_b = torch.cuda.mem_get_info()
+    except Exception:
+        total_b = torch.cuda.get_device_properties(0).total_memory
+        free_b = total_b
+    if total_b >= 36 * (1024 ** 3):
+        return True
+    slots = max(1, int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")))
+    if slots > 1:
+        return False
+    is_l14 = str(getattr(vlm, "backbone_key", "")).endswith("_l14")
+    headroom = (8.5 if is_l14 else 5.0) * (1024 ** 3)
+    est_b = int(est_images) * 3 * 224 * 224 * 2
+    return free_b >= (est_b + headroom)
 
 
 class PreprocessedTensorStore:
@@ -71,8 +95,13 @@ class PreprocessedTensorStore:
         self.row_lookup = row_lookup
         self.vlm = vlm
         self.max_cached_images = int(max_cached_images)
+        n_est = min(len(row_lookup), self.max_cached_images)
         self.workers = min(6, max(2, (os.cpu_count() or 4) // 2)) if int(workers) <= 0 else max(1, int(workers))
-        self.gpu_cache = _auto_gpu_cache(vlm) if gpu_cache is None else bool(gpu_cache and getattr(vlm, "device", "cpu") == "cuda")
+        self.gpu_cache = _auto_gpu_cache(vlm, n_est) if gpu_cache is None else bool(gpu_cache and getattr(vlm, "device", "cpu") == "cuda")
+        if not self.gpu_cache:
+            avail_ram = _system_avail_ram_bytes()
+            safe_cap = max(2048, int((avail_ram - 4.5 * (1024 ** 3)) // (3 * 224 * 224 * 2)))
+            self.max_cached_images = min(self.max_cached_images, safe_cap)
         self.cache_device = getattr(vlm, "device", "cpu") if self.gpu_cache else "cpu"
         self._img_slot: dict[str, int] = {}
         self._img_bank: torch.Tensor | None = None

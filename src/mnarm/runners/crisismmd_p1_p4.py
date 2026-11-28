@@ -11,6 +11,7 @@ import torch
 
 from mnarm.core import load_yaml, seed_everything, write_json_atomic
 from mnarm.data import PreprocessedTensorStore, load_crisismmd_contracts
+from mnarm.data.replay_and_hashes import is_resume_config_and_lock_valid
 from mnarm.models import MultimodalVLM
 from mnarm.runners.pilot_f1 import run_pilot_f1
 
@@ -65,7 +66,7 @@ def _write_suite_summary(config: dict[str, Any], per_proto: dict[str, dict[str, 
         raise AssertionError("Forbidden dollar character detected in CrisisMMD P1-P4 summary")
     (out_dir / f"CRISISMMD_P1_P4_{backbone}_SUMMARY.md").write_text(md_text, encoding="utf8")
     payload = {
-        "schema": "mnarm-crisismmd-p1-p4-v1",
+        "schema": "mnarm-crisismmd-p1-p4-v4",
         "backbone": backbone,
         "allow_test": False,
         "protocols": summary_rows,
@@ -119,16 +120,26 @@ def run_crisismmd_p1_p4(
     for proto in protos:
         proto_out = out_dir / f"{backbone}_{proto.lower()}"
         res_file = proto_out / "PILOT_F1_DEV_RESULTS.json"
-        if resume and res_file.is_file():
+        lock_file = proto_out / "RUN_LOCK.json"
+        expected_obj = ["std_ce", "tower_ce", "l_mnar"] if (proto in ("P3", "P4") or include_lmnar_p1_p2) else ["std_ce"]
+        proto_cfg = {
+            **config,
+            "protocol": proto,
+            "experiment": f"crisismmd_{backbone}_{proto.lower()}",
+            "objectives": expected_obj,
+            "revision": None if model_override else config.get("revision"),
+            **({"model_override": model_override} if model_override else {}),
+        }
+        cached_ok = None
+        if resume and res_file.is_file() and lock_file.is_file():
+            cand = json.loads(res_file.read_text(encoding="utf8"))
+            p_hashes = base_ds["hashes"] if proto == "P4" else load_crisismmd_contracts(seq_inputs, images_dir, proto, allow_test=False, seed=int(config["seed"]))["hashes"]
+            if cand.get("schema") == "mnarm-pilot-f1-v4" and is_resume_config_and_lock_valid(cand.get("config", {}), proto_cfg, p_hashes, lock_file):
+                cached_ok = cand
+        if cached_ok is not None:
             print(f"[RESUME] Loading completed {backbone} {proto} from {res_file}", flush=True)
-            proto_res = json.loads(res_file.read_text(encoding="utf8"))
+            proto_res = cached_ok
         else:
-            proto_cfg = dict(config)
-            proto_cfg["protocol"] = proto
-            proto_cfg["experiment"] = f"crisismmd_{backbone}_{proto.lower()}"
-            proto_cfg["objectives"] = (
-                ["std_ce", "l_mnar"] if (proto in ("P3", "P4") or include_lmnar_p1_p2) else ["std_ce"]
-            )
             proto_res = run_pilot_f1(
                 proto_cfg, seq_inputs, images_dir, proto_out,
                 model_override=model_override, vlm=vlm, protos_full=protos_full,

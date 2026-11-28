@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import math
 import random
 from collections import defaultdict
@@ -13,7 +14,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from mnarm.data.tensor_store import PreprocessedTensorStore
-from mnarm.models.vlm import MultimodalVLM, l2_normalize
+from mnarm.models.vlm import MultimodalVLM, _fork_seeded_rng, l2_normalize
 
 
 class PALRLSClassifier:
@@ -195,10 +196,15 @@ def train_mg_clip_stage(
 ) -> tuple[dict[str, torch.Tensor], dict[str, IntraModalCosineClassifier]]:
     """Train MG-CLIP (linlany/MindtheGap): dynamic prompt LoRA co-adaptation + MGC cosine heads."""
     vlm.restore_base_weights()
-    if stage_idx == 1 or prev_state is None:
-        vlm.reset_lora()
-    else:
-        vlm.load_lora_state(prev_state)
+    mg_seed = int(seed) + int(stage_idx) * 2029 + 31
+    with _fork_seeded_rng(mg_seed):
+        if stage_idx == 1 or prev_state is None:
+            if "seed" in inspect.signature(vlm.reset_lora).parameters:
+                vlm.reset_lora(seed=mg_seed)
+            else:
+                vlm.reset_lora()
+        else:
+            vlm.load_lora_state(prev_state)
     if not mg_heads:
         c_num = int(protos_full.shape[0])
         mg_heads["text"] = IntraModalCosineClassifier(vlm.embed_dim, c_num).to(vlm.device)
@@ -221,9 +227,10 @@ def train_mg_clip_stage(
     amp_on = bool(use_amp and vlm.device == "cuda")
     amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
-    can_fuse = bool(vlm.device == "cuda" and (not scaler.is_enabled()))
+    can_fuse = bool(vlm.device == "cuda")
 
-    p_start = l2_normalize(vlm.encode_prompts_current([orig_prompts[c] for c in cls_ord])) if orig_prompts is not None else p_ord
+    with torch.no_grad():
+        p_start = l2_normalize(vlm.encode_prompts_current([orig_prompts[c] for c in cls_ord])) if orig_prompts is not None else p_ord
     neg0 = _measure_mean_neg_by_mask(vlm, eval_specs, tensor_store, p_start, cls_lut, len(cls_ord), amp_dtype, amp_on)
     opt = _make_adam(vlm.lora_parameters(), lr=float(lr), weight_decay=float(weight_decay), use_fused=can_fuse)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, int(epochs)), eta_min=float(lr) * 0.01)
@@ -237,7 +244,7 @@ def train_mg_clip_stage(
         for gs in range(0, len(train_specs), accum_steps):
             group = train_specs[gs : gs + accum_steps]
             opt.zero_grad(set_to_none=True)
-            denom = float(len(group))
+            group_n = float(max(sum(len(c) for _, c in group), 1))
             for views, chunk in group:
                 batch = tensor_store.collate_chunk(views, chunk)
                 dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
@@ -247,11 +254,12 @@ def train_mg_clip_stage(
                     feats = {m: (vlm.encode_text(dev_inp) if m == "text" else vlm.encode_image(dev_inp)) for m in views}
                     z = _mean_proto_logits(feats, p_cur, vlm.logit_scale)
                     loss_c = F.cross_entropy(z, y_loc) if (stage_idx == 1 or not old_ord) else _intra_cls_loss(z, y_loc, len(old_ord))
-                    loss = loss_c / denom
+                    loss = loss_c * (float(len(chunk)) / group_n)
                 scaler.scale(loss).backward()
             scaler.step(opt); scaler.update()
         sched.step()
-        p_ep = l2_normalize(vlm.encode_prompts_current([orig_prompts[c] for c in cls_ord])) if orig_prompts is not None else p_ord
+        with torch.no_grad():
+            p_ep = l2_normalize(vlm.encode_prompts_current([orig_prompts[c] for c in cls_ord])) if orig_prompts is not None else p_ord
         neg_ep = _measure_mean_neg_by_mask(vlm, eval_specs, tensor_store, p_ep, cls_lut, len(cls_ord), amp_dtype, amp_on)
         rel_drift = max((abs(neg_ep[vw] - neg0[vw]) / max(abs(neg0[vw]), 1e-6) for vw in neg_ep), default=0.0)
         if ep_i >= 1 and rel_drift > float(gap_alpha) and best_lora is not None:

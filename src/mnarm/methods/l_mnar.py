@@ -82,6 +82,34 @@ def analyze_co_observation_graph(records: list[dict[str, Any]], seen_classes: li
     has_zero_support = any(
         tower_cls_counts[tw].get(c, 0) == 0 for tw in ("text", "image") for c in seen
     )
+    zero_support_by_tower = {
+        tw: sorted(c for c in seen if tower_cls_counts[tw].get(c, 0) == 0)
+        for tw in ("text", "image")
+    }
+    bp_adj: dict[int, set[int]] = {c: set() for c in seen}
+    for tw in ("text", "image"):
+        tw_supp = [c for c in seen if tower_cls_counts[tw].get(c, 0) > 0]
+        for c1 in tw_supp:
+            for c2 in tw_supp:
+                if c1 != c2:
+                    bp_adj[c1].add(c2)
+    bp_vis: set[int] = set()
+    bipartite_components: list[list[int]] = []
+    for c in seen:
+        if c in bp_vis:
+            continue
+        comp: list[int] = []
+        stack = [c]
+        bp_vis.add(c)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nxt in sorted(bp_adj[cur]):
+                if nxt not in bp_vis:
+                    bp_vis.add(nxt)
+                    stack.append(nxt)
+        bipartite_components.append(sorted(comp))
+
     return {
         "seen_classes": seen,
         "mask_supports": mask_supports,
@@ -90,6 +118,8 @@ def analyze_co_observation_graph(records: list[dict[str, Any]], seen_classes: li
         "tower_priors": tower_priors,
         "components": components,
         "num_components": len(components),
+        "bipartite_components": bipartite_components,
+        "zero_support_by_tower": zero_support_by_tower,
         "has_zero_support_mnar": has_zero_support,
     }
 
@@ -156,6 +186,34 @@ def compute_multimodal_lmnar_loss(
         losses.append(loss_tw)
     if not losses:
         raise ValueError("No active modalities passed to compute_multimodal_lmnar_loss")
+    return torch.stack(losses).mean()
+
+
+def compute_per_tower_ce_loss(
+    feats_by_mod: dict[str, torch.Tensor],
+    protos_full: torch.Tensor,
+    scale: float,
+    labels_global: torch.Tensor,
+    seen_classes: list[int],
+) -> torch.Tensor:
+    """Unrestricted per-tower CE control: matches L_MNAR tower factorization when S_m=Y_seen and pi=1."""
+    seen = [int(c) for c in seen_classes]
+    if len(seen) < 2:
+        ref = next((t for t in feats_by_mod.values() if t is not None), protos_full)
+        return ref.sum() * 0.0
+    cls_map = {c: i for i, c in enumerate(seen)}
+    p_seen = F.normalize(protos_full[seen].float(), dim=-1)
+    y_local = torch.tensor([cls_map[int(v)] for v in labels_global.detach().tolist()], dtype=torch.long)
+    losses: list[torch.Tensor] = []
+    for tw in ("text", "image"):
+        feat = feats_by_mod.get(tw)
+        if feat is None or feat.shape[0] == 0:
+            continue
+        u = F.normalize(feat.float(), dim=-1)
+        z_tw = float(scale) * (u @ p_seen.to(u.device).T)
+        losses.append(F.cross_entropy(z_tw, y_local.to(u.device)))
+    if not losses:
+        raise ValueError("No active modalities passed to compute_per_tower_ce_loss")
     return torch.stack(losses).mean()
 
 

@@ -1,0 +1,158 @@
+"""Split-pure collectors, formatters, and figure helpers for the ICCV supplementary suite."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from mnarm.eval.iccv_figures import _configure_style, _save_pair
+
+SUPP_ARMS = (
+    "opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax",
+    "theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "seq_replay256",
+    "mg_clip", "pal_rls", "joint_oracle",
+)
+SUPP_CHECK_REGIMES = ("raw", "ncm", "cal_bias", "zero_mnar")
+SWEEP_TRACKS = (
+    ("opcm", "zero_mnar", "OPCM + CSS-CT (Ours)", "^", "#0072B2", 2.4),
+    ("tsvm", "zero_mnar", "TSV-M + CSS-CT (Ours)", "s", "#009E73", 2.2),
+    ("tsvm", "ncm", "TSV-M + NCM (0-label)", "o", "#E69F00", 1.9),
+    ("tsvm", "cal_bias", "TSV-M + cal (100% D_cal)", "D", "#56B4E9", 1.7),
+    ("tsvm", "raw", "TSV-M (Raw)", "x", "#777777", 1.6),
+    ("seq_magmax", "ncm", "Seq-MagMax + NCM", "v", "#CC79A7", 1.7),
+    ("seq_tower_ce", "raw", "Seq-TowerCE (Control)", "+", "#9467BD", 1.6),
+    ("seq_replay256", "raw", "Seq-Replay256 (Raw)", "P", "#333333", 1.6),
+    ("mg_clip", "raw", "MG-CLIP (ICCV'25)", "d", "#D55E00", 1.8),
+    ("pal_rls", "raw", "PAL-RLS (Analytic, 2025)", "p", "#8C564B", 1.8),
+)
+
+
+def mean_std(vals: list[float]) -> tuple[float, float]:
+    if not vals:
+        return float("nan"), float("nan")
+    m = sum(vals) / float(len(vals))
+    if len(vals) < 2:
+        return m, 0.0
+    var = sum((v - m) ** 2 for v in vals) / float(len(vals) - 1)
+    return m, math.sqrt(max(0.0, var))
+
+
+def fmt_ms(m: float, s: float, tex: bool = False) -> str:
+    if m != m:
+        return "--"
+    sep = " \\ensuremath{\\pm} " if tex else " ± "
+    return f"{m:.2f}{sep}{s:.2f}"
+
+
+def fmt_f(x: float | None) -> str:
+    return f"{x:.2f}" if (x is not None and x == x) else "--"
+
+
+def collect_proto_jsons(root: Path, split_name: str = "test") -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Collect protocol JSONs strictly for ONE split ('test' or 'dev') — never cross-fallback."""
+    if not root.is_dir():
+        return {}
+    fname = "ICCV_PROTOCOL_TEST_RESULTS.json" if split_name == "test" else "ICCV_PROTOCOL_RESULTS.json"
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for p in sorted(root.rglob(fname)):
+        d = json.loads(p.read_text(encoding="utf8"))
+        if str(d.get("split", split_name)) != split_name:
+            continue
+        c = d["config"]
+        out[(str(c.get("dataset", "crisismmd")), str(c["backbone"]), str(c["protocol"]))] = d
+    return out
+
+
+def select_strict_split(groups: list[Path]) -> str:
+    """Choose 'test' only if every non-empty group has test JSONs (or any test JSON exists without complete dev)."""
+    has_test = [bool(collect_proto_jsons(g, "test")) for g in groups]
+    has_dev = [bool(collect_proto_jsons(g, "dev")) for g in groups]
+    if any(has_test):
+        if all(has_test):
+            return "test"
+        if all(has_dev):
+            return "dev"
+        return "test"
+    return "dev"
+
+
+def cell_val(rec: dict[str, Any], arm: str, reg: str, metric: str = "macro_f1") -> float | None:
+    rg = rec.get("arms", {}).get(arm, {}).get("regimes", {}).get(reg)
+    if not rg:
+        return None
+    val = rg["summary"]["view3_mean_f1"] if metric == "view3" else rg["paired"].get(metric)
+    return float(val) * 100.0 if val is not None else None
+
+
+def audit_group_method_balance(
+    by_group: dict[Any, dict[Any, dict[str, Any]]],
+    arms: tuple[str, ...] = SUPP_ARMS,
+    regimes: tuple[str, ...] = SUPP_CHECK_REGIMES,
+    proto_filter: tuple[str, ...] | None = None,
+    arm_reg_pairs: tuple[tuple[str, str], ...] | None = None,
+) -> tuple[bool, set[Any], set[Any], list[str]]:
+    """Verify exact cell intersection AND per-(arm, regime) completeness across all groups."""
+    groups = list(by_group.keys())
+    if not groups:
+        return False, set(), set(), []
+    filt = {
+        g: ({k: r for k, r in by_group[g].items() if k[-1] in proto_filter} if proto_filter else by_group[g])
+        for g in groups
+    }
+    sets = [set(filt[g].keys()) for g in groups]
+    all_cells = set.union(*sets)
+    common_cells = set.intersection(*sets)
+    cells_ok = bool(common_cells) and all(s == all_cells for s in sets)
+    unbalanced: list[str] = []
+    pairs = arm_reg_pairs if arm_reg_pairs is not None else tuple((a, rg) for a in arms for rg in regimes)
+    for arm, rg in pairs:
+        g_sets = [{k for k, r in filt[g].items() if cell_val(r, arm, rg) is not None} for g in groups]
+        u_ar = set.union(*g_sets) if g_sets else set()
+        if u_ar and not all(gs == all_cells for gs in g_sets):
+            unbalanced.append(f"{arm}:{rg}")
+    return bool(cells_ok and not unbalanced), common_cells, all_cells, unbalanced
+
+
+def matched_group_cells(
+    by_group: dict[Any, dict[Any, dict[str, Any]]],
+    common_cells: set[Any],
+    arm: str,
+    reg: str,
+    protos: tuple[str, ...],
+    metric: str = "macro_f1",
+) -> list[Any]:
+    """Return sorted common cells where every group has non-null scores for (arm, reg, metric)."""
+    groups = list(by_group.keys())
+    if not groups or not common_cells:
+        return []
+    return sorted(
+        k
+        for k in common_cells
+        if k[-1] in protos and all(cell_val(by_group[g][k], arm, reg, metric) is not None for g in groups)
+    )
+
+
+def save_mnar_sweep_figure(rates: list[int], series: dict[str, dict[str, list[float]]], out_dir: Path) -> None:
+    _configure_style()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.6), layout="constrained")
+    for _, _, lbl, mk, col, lw in SWEEP_TRACKS:
+        ys_f1, ys_er = series[lbl]["f1"], series[lbl]["early_recall"]
+        ax1.plot(rates, ys_f1, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)
+        ax2.plot(rates, ys_er, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)
+    ax1.set_title("Paired Macro-F1 (%) vs. MNAR Missingness Rate")
+    ax2.set_title("Early-Class Recall (%) vs. MNAR Missingness Rate")
+    for ax, ylab in ((ax1, "Paired Macro-F1 (%)"), (ax2, "Early-Class Recall (%)")):
+        ax.set_xlabel("Early-Class Missing-Modality Rate (%)")
+        ax.set_ylabel(ylab)
+        ax.set_xticks(rates)
+    ax1.legend(loc="lower left", frameon=True, fontsize=7.5)
+    fig_dir = out_dir / "figures"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    _save_pair(fig, fig_dir / "fig_mnar_severity_sweep")

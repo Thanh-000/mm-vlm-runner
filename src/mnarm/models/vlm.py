@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import math
+import random
 from typing import Any
 
 import torch
@@ -51,10 +53,29 @@ def tower_digest(tower: str, kind: str, payload: dict[str, torch.Tensor]) -> str
     return f"{kind}:{hasher.hexdigest()}"
 
 
+@contextlib.contextmanager
+def _fork_seeded_rng(seed: int):
+    """Run block with deterministic Python/PyTorch/CUDA RNG state without mutating global RNG."""
+    py_state = random.getstate()
+    cpu_state = torch.get_rng_state()
+    cuda_states = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    random.seed(int(seed))
+    torch.manual_seed(int(seed))
+    if cuda_states is not None:
+        torch.cuda.manual_seed_all(int(seed))
+    try:
+        yield
+    finally:
+        random.setstate(py_state)
+        torch.set_rng_state(cpu_state)
+        if cuda_states is not None:
+            torch.cuda.set_rng_state_all(cuda_states)
+
+
 class LoRALinear(nn.Module):
     """Low-rank Q/V linear adapter preserving frozen pretrained weights."""
 
-    def __init__(self, base: nn.Linear, rank: int = 8, alpha: int = 16):
+    def __init__(self, base: nn.Linear, rank: int = 8, alpha: int = 16, init_seed: int | None = None):
         super().__init__()
         self.base = base
         self.base.weight.requires_grad_(False)
@@ -69,7 +90,11 @@ class LoRALinear(nn.Module):
         self.lora_b = nn.Parameter(
             torch.zeros(base.out_features, self.rank, dtype=base.weight.dtype, device=base.weight.device)
         )
-        nn.init.kaiming_uniform_(self.lora_a, a=math.sqrt(5))
+        if init_seed is None:
+            nn.init.kaiming_uniform_(self.lora_a, a=math.sqrt(5))
+        else:
+            with _fork_seeded_rng(int(init_seed)):
+                nn.init.kaiming_uniform_(self.lora_a, a=math.sqrt(5))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out = self.base(x)
@@ -77,7 +102,9 @@ class LoRALinear(nn.Module):
         return out + (self.scale * delta).to(out.dtype)
 
 
-def attach_qv_lora(vlm_model: nn.Module, rank: int = 8, alpha: int = 16) -> dict[str, LoRALinear]:
+def attach_qv_lora(
+    vlm_model: nn.Module, rank: int = 8, alpha: int = 16, init_seed: int = 11
+) -> dict[str, LoRALinear]:
     """Attach LoRALinear to all self-attention q_proj and v_proj modules in both towers."""
     targets = [
         (name, mod)
@@ -87,12 +114,13 @@ def attach_qv_lora(vlm_model: nn.Module, rank: int = 8, alpha: int = 16) -> dict
         and name.endswith((".q_proj", ".v_proj"))
     ]
     replaced: dict[str, LoRALinear] = {}
-    for name, mod in targets:
-        parent_name, attr = name.rsplit(".", 1)
-        parent = vlm_model.get_submodule(parent_name)
-        wrapped = LoRALinear(mod, rank=rank, alpha=alpha)
-        setattr(parent, attr, wrapped)
-        replaced[name] = wrapped
+    with _fork_seeded_rng(int(init_seed)):
+        for idx, (name, mod) in enumerate(targets):
+            parent_name, attr = name.rsplit(".", 1)
+            parent = vlm_model.get_submodule(parent_name)
+            wrapped = LoRALinear(mod, rank=rank, alpha=alpha, init_seed=int(init_seed) + idx)
+            setattr(parent, attr, wrapped)
+            replaced[name] = wrapped
     return replaced
 
 
@@ -243,9 +271,9 @@ class MultimodalVLM:
             for mod in self.qv_modules.values():
                 mod.lora_b.zero_()
 
-    def reset_lora(self) -> None:
+    def reset_lora(self, seed: int = 11) -> None:
         self.restore_base_weights()
-        with torch.no_grad():
+        with _fork_seeded_rng(int(seed)), torch.no_grad():
             for mod in self.qv_modules.values():
                 nn.init.kaiming_uniform_(mod.lora_a, a=math.sqrt(5))
                 mod.lora_b.zero_()

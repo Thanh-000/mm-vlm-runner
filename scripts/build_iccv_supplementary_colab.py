@@ -31,7 +31,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             Runs a balanced, collision-free shard of the complete **`5 Datasets × 4 Backbones × 4 Protocols × Seeds` + `MNAR Sweep`** matrix inside `[VRAM-QUEUE]`:
             - **5 Datasets:** `CrisisMMD` (18k), `DMD` (5.8k), `DisasterM3` (2.3k), `IncidentsVQA` (368), and out-of-domain **`ScienceQA-MM8`** (~10.3k, auto-fetched via `aria2c`).
             - **4 Backbones in Parallel:** `CLIP ViT-B/32`, `CLIP ViT-B/16`, `CLIP ViT-L/14` (428M), `SigLIP ViT-B/16`.
-            - **Shard Configuration:** `PART_TAG = {part_tag!r}` | `SEEDS = {default_seeds!r}` | `SHARD_SPLIT = {default_shard!r}` | `RUN_MNAR_SWEEP = {default_sweep!r}` (disjoint compute-balanced groups + unified `mnarm-iccv-protocol-v3` schema so Part A and Part B run simultaneously on 2 Colab tabs within `< 200 CU` and merge cleanly via `merge_supplementary_zips`).
+            - **Shard Configuration:** `PART_TAG = {part_tag!r}` | `SEEDS = {default_seeds!r}` | `SHARD_SPLIT = {default_shard!r}` | `RUN_MNAR_SWEEP = {default_sweep!r}` (`420` total cells on `5` seeds + `MNAR Sweep`, unified `mnarm-iccv-protocol-v4` schema; set `SHARD_SPLIT = "1/4".."4/4"` for parallel L4/T4 tabs and merge cleanly via `merge_supplementary_zips`).
             """,
             kind="markdown",
             cid="supp-cell-0",
@@ -80,7 +80,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             CODE_DIR = WS / "repo"
             shm_free_gb = (shutil.disk_usage("/dev/shm").free / 1e9) if Path("/dev/shm").exists() else 0.0
             vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
-            DATA_ROOT = Path("/dev/shm/mnarm_data") if shm_free_gb >= 22.0 else (WS / "data")
+            DATA_ROOT = Path("/dev/shm/mnarm_data") if shm_free_gb >= 16.0 else (WS / "data")
             IMG_DIR = Path("/dev/shm/crisismmd_v2") if (Path("/dev/shm/crisismmd_v2").is_dir() and any(Path("/dev/shm/crisismmd_v2").rglob("*.jpg"))) else (DATA_ROOT / "crisismmd_v2")
             for d in (WS, DATA_ROOT, IMG_DIR):
                 d.mkdir(parents=True, exist_ok=True)
@@ -139,7 +139,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             WS = Path("/content/mnarm_ws")
             CODE_DIR = WS / "repo"
             shm_free_gb = (shutil.disk_usage("/dev/shm").free / 1e9) if Path("/dev/shm").exists() else 0.0
-            DATA_ROOT = Path("/dev/shm/mnarm_data") if shm_free_gb >= 22.0 else (WS / "data")
+            DATA_ROOT = Path("/dev/shm/mnarm_data") if shm_free_gb >= 16.0 else (WS / "data")
             IMG_DIR = Path("/dev/shm/crisismmd_v2") if (Path("/dev/shm/crisismmd_v2").is_dir() and any(Path("/dev/shm/crisismmd_v2").rglob("*.jpg"))) else (DATA_ROOT / "crisismmd_v2")
             site.addsitedir(str(CODE_DIR / "src"))
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
@@ -322,6 +322,8 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             print_lock = threading.Lock()
             proc_lock = threading.Lock()
             active_procs = set()
+            from mnarm.core import load_yaml
+            from mnarm.data import load_benchmark_contracts
             from mnarm.runners.iccv_same_bank import _is_v21_valid
             from mnarm.runners.iccv_supplementary import write_supplementary_suite
 
@@ -404,13 +406,19 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             max_slots = 1 if not PARALLEL_WORKERS else (8 if (vram_gib >= 88 and sys_ram_gib >= 60) else (6 if (vram_gib >= 68 and sys_ram_gib >= 44) else (4 if (vram_gib >= 36 and sys_ram_gib >= 28) else (2 if vram_gib >= 20 else 1))))
             cpu_th = str(max(2, min(6, (os.cpu_count() or 8) // max(max_slots, 1))))
             run_env["OMP_NUM_THREADS"] = cpu_th; run_env["MKL_NUM_THREADS"] = cpu_th
-            budget_gib = max(16.0, vram_gib * 0.82)
+            run_env["MNARM_ACTIVE_SLOTS"] = str(max_slots)
+            budget_gib = max(15.0, vram_gib * (0.82 if vram_gib >= 36.0 else 0.85))
 
             vram_tbl = {
                 "clip_b32": {"crisismmd": 10.5, "scienceqa_mm8": 9.0, "dmd": 7.5, "disaster_m3": 6.0, "incidents_vqa": 4.5},
                 "clip_b16": {"crisismmd": 15.0, "scienceqa_mm8": 13.5, "dmd": 11.5, "disaster_m3": 9.5, "incidents_vqa": 6.5},
                 "siglip_b16": {"crisismmd": 15.8, "scienceqa_mm8": 14.2, "dmd": 12.2, "disaster_m3": 10.0, "incidents_vqa": 7.0},
                 "clip_l14": {"crisismmd": 20.5, "scienceqa_mm8": 18.5, "dmd": 16.5, "disaster_m3": 13.5, "incidents_vqa": 10.0},
+            } if vram_gib >= 36.0 else {
+                "clip_b32": {"crisismmd": 6.5, "scienceqa_mm8": 5.8, "dmd": 5.2, "disaster_m3": 4.8, "incidents_vqa": 4.5},
+                "clip_b16": {"crisismmd": 8.5, "scienceqa_mm8": 7.5, "dmd": 6.8, "disaster_m3": 6.0, "incidents_vqa": 5.5},
+                "siglip_b16": {"crisismmd": 9.0, "scienceqa_mm8": 8.0, "dmd": 7.2, "disaster_m3": 6.4, "incidents_vqa": 6.0},
+                "clip_l14": {"crisismmd": 12.5, "scienceqa_mm8": 11.5, "dmd": 10.5, "disaster_m3": 9.5, "incidents_vqa": 8.5},
             }
             bb_specs = [
                 (bb_id, cfg_suf)
@@ -424,25 +432,43 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             ]
             ds_order = [d for d in ("crisismmd", "dmd", "scienceqa_mm8", "disaster_m3", "incidents_vqa") if d in DATASET_PATHS]
             rates = [float(x.strip()) for x in str(SWEEP_RATES).split(",") if x.strip()]
-            tasks, grp_rem, grp_info, skipped_cnt = [], {}, {}, [0]
+            tasks, grp_rem, grp_info, skipped_cnt, hashes_cache = [], {}, {}, [0], {}
+            split_group_protos = (max_slots >= 4)
 
-            def _proto_done(out_sub: str, bb_id: str, pr: str) -> bool:
+            def _proto_done(out_sub: str, bb_id: str, pr: str, cfg_rel: str, seed_val: int, mnar_r: float) -> bool:
                 if not RESUME_COMPLETED:
                     return False
                 p_dir = SUPP_OUT / out_sub / f"{bb_id}_{pr.lower()}"
-                ok_d = _is_v21_valid(p_dir / "ICCV_PROTOCOL_RESULTS.json") is not None
-                ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json") is not None)
+                res_p = p_dir / "ICCV_PROTOCOL_RESULTS.json"
+                if not res_p.is_file():
+                    return False
+                raw_cfg = load_yaml(CODE_DIR / cfg_rel)
+                ds_n = str(raw_cfg.get("dataset", "crisismmd"))
+                if ds_n not in DATASET_PATHS:
+                    return False
+                sp_d, ip_d = DATASET_PATHS[ds_n]
+                hk = (ds_n, pr, int(seed_val), round(float(mnar_r), 8), bool(CONFIRM_FREEZE_TEST))
+                if hk not in hashes_cache:
+                    hashes_cache[hk] = load_benchmark_contracts(ds_n, sp_d, ip_d, pr, allow_test=bool(CONFIRM_FREEZE_TEST), seed=int(seed_val), split_seed=11, class_order_seed=int(seed_val), mnar_missing_rate=float(mnar_r))["hashes"]
+                exp_cfg = {**raw_cfg, "protocol": pr, "revision": raw_cfg.get("revision"), "seed": int(seed_val), "split_seed": 11, "class_order_seed": int(seed_val), "mnar_missing_rate": float(mnar_r)}
+                exp_h, lk_p = hashes_cache[hk], p_dir / "RUN_LOCK.json"
+                ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p) is not None
+                ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p) is not None)
                 return ok_d and ok_t
 
-            def _add_group(grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost):
-                rem = [pr for pr in protos if not _proto_done(out_sub, bb_id, pr)]
+            def _add_group(grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost, seed_val=11, mnar_r=1.0):
+                rem = [pr for pr in protos if not _proto_done(out_sub, bb_id, pr, cfg_rel, seed_val, mnar_r)]
                 skipped_cnt[0] += len(protos) - len(rem)
                 if not rem:
                     return
-                grp_info[grp_key] = (cfg_rel, sp, ip, out_sub, protos, flags)
-                grp_rem[grp_key] = len(rem)
-                for pr in rem:
-                    tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (f"{grp_key}:{pr}", cfg_rel, sp, ip, out_sub, [pr], flags, len(protos) > 1)})
+                grp_info[grp_key] = (cfg_rel, sp, ip, out_sub, protos, flags, rem)
+                if split_group_protos and len(rem) > 1:
+                    grp_rem[grp_key] = len(rem)
+                    for pr in rem:
+                        tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (f"{grp_key}:{pr}", cfg_rel, sp, ip, out_sub, [pr], flags, True)})
+                else:
+                    grp_rem[grp_key] = 1
+                    tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (grp_key, cfg_rel, sp, ip, out_sub, rem, flags, False)})
 
             raw_groups = []
             for idx_s, s in enumerate(seeds):
@@ -450,7 +476,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     sp, ip = DATASET_PATHS[ds]
                     for bb_id, cfg_suf in bb_specs:
                         fl = ["--seed", str(s), "--split-seed", "11", "--class-order-seed", str(s), "--mnar-missing-rate", "1.0"]
-                        raw_groups.append((f"s{s}_{ds}_{bb_id}", f"configs/iccv_{ds}_{cfg_suf}.yaml", sp, ip, f"multiseed/{ds}/seed_{s}/{bb_id}_same_bank", bb_id, ["P4", "P3", "P2", "P1"], fl, vram_tbl[bb_id][ds]))
+                        raw_groups.append((f"s{s}_{ds}_{bb_id}", f"configs/iccv_{ds}_{cfg_suf}.yaml", sp, ip, f"multiseed/{ds}/seed_{s}/{bb_id}_same_bank", bb_id, ["P4", "P3", "P2", "P1"], fl, vram_tbl[bb_id][ds], s, 1.0))
                 if idx_s == 0 and RUN_MNAR_SWEEP and "dmd" in DATASET_PATHS:
                     sp_d, ip_d = DATASET_PATHS["dmd"]
                     for r in rates:
@@ -459,7 +485,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                         r_tag = f"rho_{int(round(r * 100)):03d}"
                         for sw_bb, sw_suf in (("clip_b16", "clip"), ("siglip_b16", "siglip")):
                             fl = ["--seed", "11", "--split-seed", "11", "--class-order-seed", "11", "--mnar-missing-rate", f"{r:.4f}"]
-                            raw_groups.append((f"sweep_dmd_{r_tag}_{sw_bb}", f"configs/iccv_dmd_{sw_suf}.yaml", sp_d, ip_d, f"mnar_sweep/dmd/{r_tag}/{sw_bb}_same_bank", sw_bb, ["P4", "P3"], fl, vram_tbl[sw_bb]["dmd"]))
+                            raw_groups.append((f"sweep_dmd_{r_tag}_{sw_bb}", f"configs/iccv_dmd_{sw_suf}.yaml", sp_d, ip_d, f"mnar_sweep/dmd/{r_tag}/{sw_bb}_same_bank", sw_bb, ["P4", "P3"], fl, vram_tbl[sw_bb]["dmd"], 11, float(r)))
 
             sh_str = str(globals().get("SHARD_SPLIT", "1/1")).strip()
             sh_idx, sh_tot = (int(p) for p in sh_str.split("/", 1)) if "/" in sh_str else (1, 1)
@@ -505,8 +531,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                                     raise exc_oom
                                 gk = dt["group"]; grp_rem[gk] -= 1; done_since_ckpt += 1
                                 if grp_rem[gk] == 0:
-                                    cfg_rel, sp, ip, out_sub, protos, flags = grp_info[gk]
-                                    if len(protos) > 1:
+                                    cfg_rel, sp, ip, out_sub, protos, flags, rem = grp_info[gk]
+                                    if split_group_protos and len(protos) > 1 and len(rem) > 1:
+                                        _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False)
+                                    elif len(protos) > 1 and len(rem) < len(protos):
                                         _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False)
                                     write_supplementary_suite(SUPP_OUT)
                                     _pack_zip(CKPT_ZIP); done_since_ckpt = 0
@@ -515,8 +543,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                                     _pack_zip(CKPT_ZIP); done_since_ckpt = 0
                                     print(f"[PERIODIC CHECKPOINT] -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
                 else:
-                    for gk, (cfg_rel, sp, ip, out_sub, protos, flags) in grp_info.items():
-                        _run_job(gk, cfg_rel, sp, ip, out_sub, protos, flags, False)
+                    for gk, (cfg_rel, sp, ip, out_sub, protos, flags, rem) in grp_info.items():
+                        _run_job(gk, cfg_rel, sp, ip, out_sub, rem, flags, False)
+                        if len(protos) > 1 and len(rem) < len(protos):
+                            _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False)
                         write_supplementary_suite(SUPP_OUT)
                         _pack_zip(CKPT_ZIP)
             finally:
@@ -584,9 +614,9 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
 
 
 def build() -> None:
-    _build_notebook(OUT_NB_PART_A, part_tag="PART_A", default_seeds="11,22,33", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: 3 Seeds + Sweep (~72 CU on G4)")
-    _build_notebook(OUT_NB_PART_B, part_tag="PART_B", default_seeds="11,22,33", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: 3 Seeds + Sweep (~72 CU on G4)")
-    _build_notebook(OUT_NB_ALL, part_tag="ALL", default_seeds="11,22,33", default_sweep=True, default_shard="1/1", subtitle="Full 3-Seed Single Session")
+    _build_notebook(OUT_NB_PART_A, part_tag="PART_A", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: 5 Seeds + Sweep (210 cells)")
+    _build_notebook(OUT_NB_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: 5 Seeds + Sweep (210 cells)")
+    _build_notebook(OUT_NB_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Full 5-Seed + Sweep Matrix (420 cells)")
 
 
 if __name__ == "__main__":

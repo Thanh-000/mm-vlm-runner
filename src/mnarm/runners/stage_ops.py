@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import math
 import random
 from typing import Any
@@ -13,10 +14,11 @@ from mnarm.data.tensor_store import PreprocessedTensorStore
 from mnarm.methods.l_mnar import (
     analyze_co_observation_graph,
     compute_multimodal_lmnar_loss,
+    compute_per_tower_ce_loss,
     compute_standard_ce_loss,
 )
 from mnarm.methods.vlm_cl_sota import mg_clip_eval_logits
-from mnarm.models.vlm import MultimodalVLM, proto_logits
+from mnarm.models.vlm import MultimodalVLM, _fork_seeded_rng, proto_logits
 
 
 def _make_adamw(params: list[torch.nn.Parameter], lr: float, weight_decay: float, use_fused: bool) -> torch.optim.AdamW:
@@ -48,102 +50,104 @@ def train_lora_stage(
     graph_records: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
     """Train LoRA Q/V adapters with gradient accumulation preserving exact effective-batch steps."""
-    if objective not in ("std_ce", "l_mnar"):
+    if objective not in ("std_ce", "tower_ce", "l_mnar"):
         raise ValueError(f"Unsupported objective={objective!r}")
 
+    stage_seed = int(seed) + int(stage_idx) * 1009 + 17
     vlm.restore_base_weights()
-    if init_lora is None:
-        vlm.reset_lora()
-    else:
-        vlm.load_lora_state(init_lora)
+    with _fork_seeded_rng(stage_seed):
+        if init_lora is None:
+            if "seed" in inspect.signature(vlm.reset_lora).parameters:
+                vlm.reset_lora(seed=stage_seed)
+            else:
+                vlm.reset_lora()
+        else:
+            vlm.load_lora_state(init_lora)
 
-    graph_info = analyze_co_observation_graph(graph_records if graph_records is not None else records, seen_classes)
-    eff_bs = max(1, int(effective_batch_size))
-    micro_bs = min(eff_bs, max(1, int(micro_batch_size)))
-    if eff_bs % micro_bs != 0:
-        raise ValueError(f"effective_batch_size ({eff_bs}) must be divisible by micro_batch_size ({micro_bs})")
-    accum_steps = eff_bs // micro_bs
+        graph_info = analyze_co_observation_graph(graph_records if graph_records is not None else records, seen_classes)
+        eff_bs = max(1, int(effective_batch_size))
+        micro_bs = min(eff_bs, max(1, int(micro_batch_size)))
+        if eff_bs % micro_bs != 0:
+            raise ValueError(f"effective_batch_size ({eff_bs}) must be divisible by micro_batch_size ({micro_bs})")
+        accum_steps = eff_bs // micro_bs
 
-    specs = tensor_store.make_batch_specs(records, micro_bs, shuffle=True, seed=seed + stage_idx * 101)
-    amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
-    opt = _make_adamw(vlm.lora_parameters(), lr=float(lr), weight_decay=float(weight_decay), use_fused=(vlm.device == "cuda" and (not amp_on or amp_dtype == torch.bfloat16)))
-    total_steps = max(1, int(epochs) * max(1, math.ceil(len(specs) / max(accum_steps, 1))))
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps, eta_min=float(lr) * 0.05)
-    rng = random.Random(int(seed) + stage_idx * 101)
-    scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
+        specs = tensor_store.make_batch_specs(records, micro_bs, shuffle=True, seed=seed + stage_idx * 101)
+        amp_on = bool(use_amp and vlm.device == "cuda")
+        amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+        opt = _make_adamw(vlm.lora_parameters(), lr=float(lr), weight_decay=float(weight_decay), use_fused=(vlm.device == "cuda"))
+        total_steps = max(1, int(epochs) * max(1, math.ceil(len(specs) / max(accum_steps, 1))))
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps, eta_min=float(lr) * 0.05)
+        rng = random.Random(int(seed) + stage_idx * 101)
+        scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
 
-    vlm.clip.train()
-    optimizer_steps = 0
-    for _ in range(int(epochs)):
-        rng.shuffle(specs)
-        for group_start in range(0, len(specs), accum_steps):
-            group = specs[group_start : group_start + accum_steps]
-            opt.zero_grad(set_to_none=True)
-            denom = float(len(group))
-            for views, chunk in group:
-                batch = tensor_store.collate_chunk(views, chunk)
-                dev_inp = {
-                    k: v.to(vlm.device, non_blocking=True)
-                    for k, v in batch.items()
-                    if k not in ("label", "sample_id")
-                }
-                y_global = batch["label"].to(vlm.device, non_blocking=True)
-                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
-                    feats: dict[str, torch.Tensor] = {}
-                    if "text" in views:
-                        feats["text"] = vlm.encode_text(dev_inp)
-                    if "image" in views:
-                        feats["image"] = vlm.encode_image(dev_inp)
-                if objective == "l_mnar":
-                    loss = compute_multimodal_lmnar_loss(
-                        feats, protos_full, vlm.logit_scale, y_global, seen_classes, graph_info
-                    )
-                else:
-                    loss = compute_standard_ce_loss(
-                        feats, protos_full, vlm.logit_scale, y_global, seen_classes
-                    )
-                scaled_loss = loss / denom
-                scaler.scale(scaled_loss).backward()
-            scaler.step(opt)
-            scaler.update()
-            sched.step()
-            optimizer_steps += 1
+        vlm.clip.train()
+        optimizer_steps = 0
+        for _ in range(int(epochs)):
+            rng.shuffle(specs)
+            for group_start in range(0, len(specs), accum_steps):
+                group = specs[group_start : group_start + accum_steps]
+                opt.zero_grad(set_to_none=True)
+                group_n = float(max(sum(len(c) for _, c in group), 1))
+                for views, chunk in group:
+                    batch = tensor_store.collate_chunk(views, chunk)
+                    dev_inp = {
+                        k: v.to(vlm.device, non_blocking=True)
+                        for k, v in batch.items()
+                        if k not in ("label", "sample_id")
+                    }
+                    y_global = batch["label"].to(vlm.device, non_blocking=True)
+                    with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
+                        feats: dict[str, torch.Tensor] = {}
+                        if "text" in views:
+                            feats["text"] = vlm.encode_text(dev_inp)
+                        if "image" in views:
+                            feats["image"] = vlm.encode_image(dev_inp)
+                    if objective == "l_mnar":
+                        loss = compute_multimodal_lmnar_loss(
+                            feats, protos_full, vlm.logit_scale, y_global, seen_classes, graph_info
+                        )
+                    elif objective == "tower_ce":
+                        loss = compute_per_tower_ce_loss(
+                            feats, protos_full, vlm.logit_scale, y_global, seen_classes
+                        )
+                    else:
+                        loss = compute_standard_ce_loss(
+                            feats, protos_full, vlm.logit_scale, y_global, seen_classes
+                        )
+                    scaled_loss = loss * (float(len(chunk)) / group_n)
+                    scaler.scale(scaled_loss).backward()
+                scaler.step(opt)
+                scaler.update()
+                sched.step()
+                optimizer_steps += 1
 
-    vlm.clip.eval()
-    meta = {
-        "objective": objective,
-        "effective_batch_size": eff_bs,
-        "micro_batch_size": micro_bs,
-        "accum_steps": accum_steps,
-        "optimizer_steps": optimizer_steps,
-        "graph_components": graph_info["components"],
-        "has_zero_support_mnar": graph_info["has_zero_support_mnar"],
-    }
-    return vlm.lora_state(), meta
+        vlm.clip.eval()
+        meta = {
+            "objective": objective, "effective_batch_size": eff_bs, "micro_batch_size": micro_bs,
+            "accum_steps": accum_steps, "optimizer_steps": optimizer_steps,
+            "graph_components": graph_info["components"], "bipartite_components": graph_info["bipartite_components"],
+            "has_zero_support_mnar": graph_info["has_zero_support_mnar"],
+        }
+        return vlm.lora_state(), meta
 
 
 @torch.inference_mode()
 def extract_paired_features_cached(
     *,
-    vlm: MultimodalVLM,
-    kind: str,
-    payload: dict[str, torch.Tensor],
-    records: list[dict[str, Any]],
-    tensor_store: PreprocessedTensorStore,
-    batch_size: int,
-    cache: dict[tuple[str, ...], torch.Tensor],
-    use_amp: bool,
+    vlm: MultimodalVLM, kind: str, payload: dict[str, torch.Tensor], records: list[dict[str, Any]],
+    tensor_store: PreprocessedTensorStore, batch_size: int, cache: dict[tuple[str, ...], torch.Tensor],
+    use_amp: bool, stats_out: dict[str, int] | None = None,
+    precomputed_sigs: tuple[str, str] | None = None, already_loaded: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Encode paired evaluation records using collision-free blake2b tower digests."""
+    """Encode records using collision-free blake2b tower digests and mask-aware UID signatures."""
     specs = tensor_store.make_batch_specs(records, batch_size=batch_size, shuffle=False)
     labels = torch.tensor([int(r["label"]) for _, recs in specs for r in recs], dtype=torch.long)
     uid_sig = hashlib.blake2b(
-        "|".join(str(r["uid"]) for _, recs in specs for r in recs).encode("utf8"),
+        "|".join(f"{r['uid']}:{','.join(sorted(r['mask']))}" for _, recs in specs for r in recs).encode("utf8"),
         digest_size=8,
     ).hexdigest()
-    sigs = {tw: vlm.tower_digest(tw, kind, payload) for tw in ("text", "image")}
-    if any((tw, sigs[tw], uid_sig) not in cache for tw in ("text", "image")):
+    sigs = {"text": precomputed_sigs[0], "image": precomputed_sigs[1]} if precomputed_sigs is not None else {tw: vlm.tower_digest(tw, kind, payload) for tw in ("text", "image")}
+    if (not already_loaded) and any((tw, sigs[tw], uid_sig) not in cache for tw in ("text", "image")):
         if kind == "lora":
             vlm.restore_base_weights()
             vlm.load_lora_state(payload)
@@ -157,7 +161,11 @@ def extract_paired_features_cached(
     for tw in ("text", "image"):
         ck = (tw, sigs[tw], uid_sig)
         if ck in cache:
+            if stats_out is not None:
+                stats_out["cache_hits"] = int(stats_out.get("cache_hits", 0)) + 1
             continue
+        if stats_out is not None:
+            stats_out["cache_misses"] = int(stats_out.get("cache_misses", 0)) + 1
         chunks: list[torch.Tensor] = []
         for views, item in specs:
             if tw not in views:
@@ -226,22 +234,18 @@ def collect_train_features_by_modality(
 
 @torch.inference_mode()
 def encode_prompts_under_payload(
-    *,
-    vlm: MultimodalVLM,
-    kind: str,
-    payload: dict[str, torch.Tensor],
-    prompts: list[str],
+    *, vlm: MultimodalVLM, kind: str, payload: dict[str, torch.Tensor], prompts: list[str], already_loaded: bool = False,
 ) -> torch.Tensor:
     """Encode prompt vectors under the specified adapter/dense-delta payload."""
+    fn = getattr(vlm, "encode_prompts_current", None)
+    if already_loaded and callable(fn):
+        return fn(list(prompts))
     if kind == "lora":
         vlm.restore_base_weights()
         vlm.load_lora_state(payload)
     else:
         vlm.apply_dense_delta(payload)
-    fn = getattr(vlm, "encode_prompts_current", None)
-    if callable(fn):
-        return fn(list(prompts))
-    return vlm.encode_prompts(list(prompts))
+    return fn(list(prompts)) if callable(fn) else vlm.encode_prompts(list(prompts))
 
 
 @torch.inference_mode()
@@ -249,6 +253,7 @@ def collect_masked_cal_bundle(
     *, vlm: MultimodalVLM, kind: str, payload: dict[str, torch.Tensor], cal_recs: list[dict[str, Any]],
     store: PreprocessedTensorStore, protos_full: torch.Tensor, seen_classes: list[int],
     batch_size: int, use_amp: bool, cal_cache: dict[tuple[str, ...], torch.Tensor] | None = None,
+    precomputed_sigs: tuple[str, str] | None = None, already_loaded: bool = False,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """Compute masked calibration logits, labels, and normalized tower features in one cached pass."""
     if not cal_recs:
@@ -257,6 +262,7 @@ def collect_masked_cal_bundle(
     cal_t, cal_i, _ = extract_paired_features_cached(
         vlm=vlm, kind=kind, payload=payload, records=cal_recs, tensor_store=store,
         batch_size=batch_size, cache=cache_obj, use_amp=use_amp,
+        precomputed_sigs=precomputed_sigs, already_loaded=already_loaded,
     )
     specs = store.make_batch_specs(cal_recs, batch_size=batch_size, shuffle=False)
     sc_parts: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
@@ -306,15 +312,17 @@ def collect_mg_clip_cal_logits(
     store: PreprocessedTensorStore, orig_prompts: list[str], seen_classes: list[int],
     mg_heads: dict[str, Any], batch_size: int, use_amp: bool,
     cal_cache: dict[tuple[str, ...], torch.Tensor] | None = None, protos_cur: torch.Tensor | None = None,
+    precomputed_sigs: tuple[str, str] | None = None, already_loaded: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Compute MG-CLIP native log-probability cal logits per uniform-mask chunk."""
     if not cal_recs:
         return {}
-    p_cur = protos_cur if protos_cur is not None else encode_prompts_under_payload(vlm=vlm, kind=kind, payload=payload, prompts=orig_prompts)
+    p_cur = protos_cur if protos_cur is not None else encode_prompts_under_payload(vlm=vlm, kind=kind, payload=payload, prompts=orig_prompts, already_loaded=already_loaded)
     cache_obj = cal_cache if cal_cache is not None else {}
     cal_t, cal_i, _ = extract_paired_features_cached(
         vlm=vlm, kind=kind, payload=payload, records=cal_recs, tensor_store=store,
         batch_size=batch_size, cache=cache_obj, use_amp=use_amp,
+        precomputed_sigs=precomputed_sigs, already_loaded=already_loaded,
     )
     parts: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
     t_off = i_off = 0

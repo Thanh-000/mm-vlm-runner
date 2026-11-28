@@ -342,7 +342,7 @@ def test_truncated_jpeg_and_mixed_mask_base0_pal_alignment(tmp_path: Path) -> No
     bad_p.write_bytes(b"")
     (dmd_root / "multimodal" / "fires" / "text" / "corrupt_stub.txt").write_text("bad stub", encoding="utf8")
 
-    ds_p1 = load_benchmark_contracts("dmd", dmd_root, dmd_root, "P1", allow_test=False, seed=11)
+    ds_p1 = load_benchmark_contracts("dmd", dmd_root, dmd_root, "P1", allow_test=False, seed=11, mnar_missing_rate=0.5)
     assert all("corrupt_stub" not in uid for uid in ds_p1["lookup"])
     st1_fit = ds_p1["stages"][0]["fit"]
     assert {tuple(sorted(r["mask"])) for r in st1_fit} == {("text",), ("image", "text")}

@@ -63,7 +63,7 @@ def build() -> None:
     cells = [
         _cell(
             """
-            # ICCV Same-Bank Full-Suite Benchmark — `CSS-CT v2.2-fair` across 4 Multi-Altitude Benchmarks (`dev` + Confirmatory `test`)
+            # ICCV Same-Bank Full-Suite Benchmark — `CSS-CT v4` across 4 Multi-Altitude Benchmarks (`dev` + Confirmatory `test`)
 
             Runs **all 4 full datasets** (`CrisisMMD` 18,082 rows, `DMD` UCI #456, `IncidentsVQA` incidents1m, `DisasterM3` NeurIPS'25) x **2 backbones** (`CLIP-B/16`, `SigLIP-B/16`) x **4 protocols** (`P1–P4`) on the **EXACT SAME source expert bank**: **14 verbatim author merging operators** alongside **7 continual/VLM-CL/oracle tracks** (`seq_magmax`, `mg_clip`, `pal_rls`, `joint_oracle`, etc.) across **7 regimes** (`raw`, `gr_clip`, `unlab_center`, `ncm`, `oas_lda`, `zero_mnar` [`CSS-CT` Ours: 0 D_cal labels, 0 exemplars], `cal_bias` [100% D_cal]).
 
@@ -520,12 +520,18 @@ def build() -> None:
             cpu_threads = str(max(2, min(6, (os.cpu_count() or 8) // max(max_slots, 1))))
             run_env["OMP_NUM_THREADS"] = cpu_threads
             run_env["MKL_NUM_THREADS"] = cpu_threads
-            cost_map = {"crisismmd": 15.8, "dmd": 12.2, "disaster_m3": 10.0, "incidents_vqa": 7.0} if vram_gib >= 36.0 else {"crisismmd": 12.0, "dmd": 9.5, "disaster_m3": 7.5, "incidents_vqa": 5.5}
-            budget_gib = max(16.0, vram_gib * 0.82)
+            run_env["MNARM_ACTIVE_SLOTS"] = str(max_slots)
+            cost_map = (
+                {"crisismmd": 15.8, "dmd": 12.2, "disaster_m3": 10.0, "incidents_vqa": 7.0}
+                if vram_gib >= 36.0
+                else {"crisismmd": 9.0, "dmd": 7.5, "disaster_m3": 6.5, "incidents_vqa": 5.0}
+            )
+            budget_gib = max(15.0, vram_gib * (0.82 if vram_gib >= 36.0 else 0.85))
 
             CKPT_ZIP = Path("/content/ICCV_CHECKPOINT_LATEST.zip")
             ds_order = [d for d in ("crisismmd", "dmd", "disaster_m3", "incidents_vqa") if d in DATASET_PATHS] + [d for d in DATASET_PATHS if d not in ("crisismmd", "dmd", "disaster_m3", "incidents_vqa")]
             ran_jobs, group_meta, rem_cnt, queue_tasks = [], {}, {}, []
+            split_protos = (max_slots >= 4 and len(sel_protos) > 1)
             for ds_name in ds_order:
                 seq_p, img_p = DATASET_PATHS[ds_name]
                 ds_jobs = []
@@ -538,10 +544,14 @@ def build() -> None:
                 ran_jobs.extend(ds_jobs)
                 for tag, cfg_rel, sp2, ip2, sub, bb in ds_jobs:
                     k_grp = (ds_name, sub)
-                    group_meta[k_grp] = {"tag": tag, "cfg": cfg_rel, "seq": sp2, "img": ip2, "sub": sub, "bb": bb}
-                    rem_cnt[k_grp] = len(sel_protos)
-                    for pr in sel_protos:
-                        queue_tasks.append({"group": k_grp, "vram": cost_map.get(ds_name, 10.0), "retries": 0, "args": (f"{tag}:{pr}", cfg_rel, sp2, ip2, sub, bb, [pr], len(sel_protos) > 1, False)})
+                    group_meta[k_grp] = {"tag": tag, "cfg": cfg_rel, "seq": sp2, "img": ip2, "sub": sub, "bb": bb, "split": split_protos}
+                    if split_protos:
+                        rem_cnt[k_grp] = len(sel_protos)
+                        for pr in sel_protos:
+                            queue_tasks.append({"group": k_grp, "vram": cost_map.get(ds_name, 10.0), "retries": 0, "args": (f"{tag}:{pr}", cfg_rel, sp2, ip2, sub, bb, [pr], True, False)})
+                    else:
+                        rem_cnt[k_grp] = 1
+                        queue_tasks.append({"group": k_grp, "vram": cost_map.get(ds_name, 7.5), "retries": 0, "args": (tag, cfg_rel, sp2, ip2, sub, bb, list(sel_protos), False, False)})
 
             try:
                 if max_slots >= 2 and len(queue_tasks) > 1:
@@ -580,7 +590,7 @@ def build() -> None:
                                 rem_cnt[k_grp] -= 1
                                 if rem_cnt[k_grp] == 0:
                                     g_meta = group_meta[k_grp]
-                                    if len(sel_protos) > 1:
+                                    if g_meta["split"]:
                                         _run_job(f"{g_meta['tag']}:SUMMARY", g_meta["cfg"], g_meta["seq"], g_meta["img"], g_meta["sub"], g_meta["bb"], sel_protos, False, True)
                                     write_ecosystem_master_summary(OUT_DIR)
                                     _pack_results_zip(CKPT_ZIP)

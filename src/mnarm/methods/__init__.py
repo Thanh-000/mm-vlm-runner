@@ -4,6 +4,7 @@ from mnarm.methods.bayes_transport import SelfNormalizedBayesTransportHead
 from mnarm.methods.l_mnar import (
     analyze_co_observation_graph,
     compute_multimodal_lmnar_loss,
+    compute_per_tower_ce_loss,
     compute_standard_ce_loss,
     tower_support_propensity_loss,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "apply_bias",
     "apply_reanchor",
     "compute_multimodal_lmnar_loss",
+    "compute_per_tower_ce_loss",
     "compute_standard_ce_loss",
     "fit_cal_bias",
     "fit_canonical_reanchor",

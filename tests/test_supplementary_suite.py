@@ -306,7 +306,7 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
     assert attempts[("iccv_crisismmd_clip_l14.yaml", "P4")] >= 2
     assert len(ns["tasks"]) == 80
 
-    # Also verify default 3-seed + sweep Part A (1/2) & Part B (2/2) partition all 260 tasks with 0 overlap
+    # Also verify default 5-seed + sweep Part A (1/2) & Part B (2/2) partition all 420 tasks with 0 overlap
     part_tasks: dict[str, set[str]] = {}
     for nb_name in ("ICCV_FullMatrix_PartA_ColabWeb.ipynb", "ICCV_FullMatrix_PartB_ColabWeb.ipynb"):
         nb_p = json.loads((repo_root / "colab" / nb_name).read_text(encoding="utf8"))
@@ -325,4 +325,4 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
             exec(compile(c4_p_safe, f"{nb_name}:cell_4", "exec"), ns_p)
         part_tasks[nb_name] = {t["args"][0] for t in ns_p["tasks"]}
     ta, tb = part_tasks["ICCV_FullMatrix_PartA_ColabWeb.ipynb"], part_tasks["ICCV_FullMatrix_PartB_ColabWeb.ipynb"]
-    assert len(ta) == 130 and len(tb) == 130 and not (ta & tb) and len(ta | tb) == 260
+    assert len(ta) == 210 and len(tb) == 210 and not (ta & tb) and len(ta | tb) == 420

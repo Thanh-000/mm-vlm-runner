@@ -161,6 +161,7 @@ def load_crisismmd_contracts(
     split_seed: int | None = None,
     class_order_seed: int | None = None,
     mnar_missing_rate: float = 1.0,
+    legacy_overlap_contract: bool = False,
 ) -> dict[str, Any]:
     """Load CrisisMMD P1-P4 stage contracts with zero split leakage and hard test isolation."""
     if protocol not in ("P1", "P2", "P3", "P4"):
@@ -203,7 +204,13 @@ def load_crisismmd_contracts(
     )
 
     tr_by_uid = {r["sample_id"]: r for r in manifest["rows"]["train"]}
-    is_frozen_default = (int(seed) == 11) and (class_order_seed is None) and (split_seed is None) and (float(mnar_missing_rate) >= 1.0 - 1e-9)
+    is_frozen_default = (
+        bool(legacy_overlap_contract)
+        and (int(seed) == 11)
+        and (class_order_seed is None)
+        and (split_seed is None)
+        and (float(mnar_missing_rate) >= 1.0 - 1e-9)
+    )
     if not is_frozen_default:
         from mnarm.data.protocol_builder import build_stages_from_splits
 
@@ -235,18 +242,20 @@ def load_crisismmd_contracts(
             split_seed=split_seed,
             class_order_seed=class_order_seed,
             mnar_missing_rate=float(mnar_missing_rate),
-            overlap_audit=overlap_audit,
+            overlap_audit=None,
             lookup_override=lookup,
         )
         dyn["hashes"] = {
+            **dyn["hashes"],
             "manifest_sha256": sha256_bytes(manifest_bytes),
             "plans_sha256": sha256_bytes(plans_bytes),
             "partition_contract_sha256": sha256_bytes(pc_bytes),
-            **overlap_audit,
         }
         return dyn
     stage_plans: list[dict[str, Any]] = []
     joint_so_far: dict[str, dict[str, Any]] = {}
+    obs_mods: dict[str, set[str]] = {}
+    obs_paired: set[str] = set()
     for t_idx in range(4):
         st = t_idx + 1
         pl = plans[t_idx]
@@ -255,6 +264,17 @@ def load_crisismmd_contracts(
             {"uid": uid, "label": int(tr_by_uid[uid]["label"]), "mask": list(spec["modalities"])}
             for uid in spec["train_ids"]
         ]
+        bank_new_mod, bank_new_pair = [], []
+        for rec in fit_t:
+            uid = rec["uid"]
+            prev = obs_mods.setdefault(uid, set())
+            added = [m for m in rec["mask"] if m not in prev]
+            if added:
+                bank_new_mod.append({"uid": uid, "label": rec["label"], "mask": added})
+            prev.update(rec["mask"])
+            if len(prev) == 2 and uid not in obs_paired:
+                bank_new_pair.append({"uid": uid, "label": rec["label"], "mask": ["text", "image"]})
+                obs_paired.add(uid)
         buf_before = [
             {"uid": r["uid"], "label": int(r["label"]), "mask": list(r["mask"])}
             for r in (plans[t_idx - 1]["buffer"] if t_idx > 0 else [])
@@ -273,9 +293,11 @@ def load_crisismmd_contracts(
         stage_plans.append(
             {
                 "stage": st,
-                "new_classes": sorted({r["label"] for r in fit_t}),
+                "new_classes": sorted({r["label"] for r in fit_t}) if not (protocol in ("P1", "P2") and st == 2) else [],
                 "seen_classes": [int(c) for c in pl["seen_classes"]],
                 "fit": fit_t,
+                "bank_new_mod": bank_new_mod,
+                "bank_new_pair": bank_new_pair,
                 "buffer_before": buf_before,
                 "buffer_after": buf_after,
                 "joint_before": joint_before,
@@ -283,27 +305,16 @@ def load_crisismmd_contracts(
             }
         )
 
+    from mnarm.data.replay_and_hashes import compute_contract_hashes
+    leg_n = lambda rs: [{"uid": r["sample_id"], "label": int(r["label"]), "text_sha256": r["text_sha256"], "image": images_dir / r["image"], "group_id": r["sample_id"]} for r in rs]
+    leg_h = compute_contract_hashes(leg_n(manifest["rows"]["train"]), leg_n(manifest["rows"]["dev"]), leg_n(manifest["rows"]["test"]) if allow_test else [], stage_plans, overlap_audit, {"protocol": protocol, "legacy": True})
     return {
-        "name": "crisismmd",
-        "protocol": protocol,
-        "allow_test": bool(allow_test),
-        "num_classes": 8,
-        "num_stages": 4,
-        "class_names": list(CRISISMMD_CLASSES),
-        "orig_prompts": list(ORIGINAL_PROMPTS),
-        "unseen_prompts": list(UNSEEN_PROMPTS),
+        "name": "crisismmd", "protocol": protocol, "allow_test": bool(allow_test), "num_classes": 8, "num_stages": 4,
+        "class_names": list(CRISISMMD_CLASSES), "orig_prompts": list(ORIGINAL_PROMPTS), "unseen_prompts": list(UNSEEN_PROMPTS),
         "early_classes": [0, 3, 5] if protocol in ("P1", "P2") else [0, 1, 4, 5],
         "late_classes": [1, 2, 4, 6, 7] if protocol in ("P1", "P2") else [2, 3, 6, 7],
-        "stages": stage_plans,
-        "dev": dev_rows,
-        "test": test_rows,
-        "lookup": lookup,
-        "hashes": {
-            "manifest_sha256": sha256_bytes(manifest_bytes),
-            "plans_sha256": sha256_bytes(plans_bytes),
-            "partition_contract_sha256": sha256_bytes(pc_bytes),
-            **overlap_audit,
-        },
+        "stages": stage_plans, "dev": dev_rows, "test": test_rows, "lookup": lookup,
+        "hashes": {"manifest_sha256": sha256_bytes(manifest_bytes), "plans_sha256": sha256_bytes(plans_bytes), "partition_contract_sha256": sha256_bytes(pc_bytes), **leg_h},
     }
 
 

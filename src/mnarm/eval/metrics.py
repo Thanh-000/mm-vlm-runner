@@ -207,20 +207,29 @@ def paired_bootstrap_diff(
     pred_b = logits_b.detach().cpu().argmax(dim=-1)
     n = int(y_loc.shape[0])
     idx_all = list(range(k))
+    cm_pa = torch.bincount(k * y_loc + pred_a, minlength=k * k).reshape(k, k)
+    cm_pb = torch.bincount(k * y_loc + pred_b, minlength=k * k).reshape(k, k)
+    point_diff = _macro_f1_from_cm(cm_pa, idx_all) - _macro_f1_from_cm(cm_pb, idx_all)
 
-    def _f1(pred: torch.Tensor, ys: torch.Tensor) -> float:
-        cm = torch.bincount(k * ys + pred, minlength=k * k).reshape(k, k)
-        return _macro_f1_from_cm(cm, idx_all)
-
-    point_diff = _f1(pred_a, y_loc) - _f1(pred_b, y_loc)
+    flat_a = k * y_loc + pred_a
+    flat_b = k * y_loc + pred_b
     gen = torch.Generator().manual_seed(int(seed))
-    boot_diffs: list[float] = []
-    for _ in range(int(n_resamples)):
-        idx = torch.randint(0, n, (n,), generator=gen)
-        ys = y_loc.index_select(0, idx)
-        boot_diffs.append(_f1(pred_a.index_select(0, idx), ys) - _f1(pred_b.index_select(0, idx), ys))
+    boot_parts: list[torch.Tensor] = []
+    n_res = int(n_resamples)
+    chunk_sz = 250
+    for start in range(0, n_res, chunk_sz):
+        cur = min(chunk_sz, n_res - start)
+        idx_c = torch.stack([torch.randint(0, n, (n,), generator=gen) for _ in range(cur)], dim=0)
+        ones = torch.ones_like(idx_c, dtype=torch.int64)
+        cm_a = torch.zeros((cur, k * k), dtype=torch.int64).scatter_add_(1, flat_a[idx_c], ones).view(cur, k, k).double()
+        cm_b = torch.zeros((cur, k * k), dtype=torch.int64).scatter_add_(1, flat_b[idx_c], ones).view(cur, k, k).double()
+        den_a = (cm_a.sum(dim=1) + cm_a.sum(dim=2)).clamp_min(1.0)
+        den_b = (cm_b.sum(dim=1) + cm_b.sum(dim=2)).clamp_min(1.0)
+        f1_a = torch.where((cm_a.sum(dim=1) + cm_a.sum(dim=2)) > 0, 2.0 * cm_a.diagonal(dim1=1, dim2=2) / den_a, 0.0).mean(dim=1)
+        f1_b = torch.where((cm_b.sum(dim=1) + cm_b.sum(dim=2)) > 0, 2.0 * cm_b.diagonal(dim1=1, dim2=2) / den_b, 0.0).mean(dim=1)
+        boot_parts.append(f1_a - f1_b)
 
-    boot_t = torch.tensor(boot_diffs, dtype=torch.float64).sort().values
+    boot_t = torch.cat(boot_parts, dim=0).sort().values if boot_parts else torch.zeros(0, dtype=torch.float64)
     ci_lo = float(torch.quantile(boot_t, 0.025).item())
     ci_hi = float(torch.quantile(boot_t, 0.975).item())
     p_pos = float(((boot_t <= 0.0).sum().item() + 1.0) / float(n_resamples + 1))

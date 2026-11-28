@@ -265,13 +265,14 @@ def test_run_iccv_same_bank_end_to_end_mock(tmp_path: Path, monkeypatch: pytest.
     assert set(res["protocols"].keys()) == {"P4", "P3"}
     for p in ("P4", "P3"):
         p_res = json.loads((out_dir / f"clip_b16_{p.lower()}" / "ICCV_PROTOCOL_RESULTS.json").read_text(encoding="utf8"))
-        assert len(p_res["arms"]) == len(ALL_MERGE_METHODS) + 7
-        for arm in list(ALL_MERGE_METHODS) + ["seq_ft", "seq_magmax", "seq_lmnar", "seq_replay256", "mg_clip", "joint_oracle"]:
+        assert p_res["schema"] == "mnarm-iccv-protocol-v4"
+        assert len(p_res["arms"]) == len(ALL_MERGE_METHODS) + 9
+        for arm in list(ALL_MERGE_METHODS) + ["theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "seq_replay256", "mg_clip", "joint_oracle"]:
             assert set(p_res["arms"][arm]["regimes"].keys()) == {"raw", "gr_clip", "unlab_center", "ncm", "oas_lda", "zero_mnar", "cal_bias"}
             assert "i2t_r1" in p_res["arms"][arm]["encoder_preservation"]["retrieval"]
             assert "i2t_r1" in p_res["arms"][arm]["encoder_preservation"]["retrieval_reanchored"]
         assert "raw" in p_res["arms"]["pal_rls"]["regimes"]
-        assert {"cm_vmf", "css_ct"} <= set(p_res["ablation_tsvm"].keys())
+        assert {"cm_vmf", "css_raw_frame", "css_ct", "theta0_exp_bank"} <= set(p_res["ablation_tsvm"].keys())
     assert (out_dir / "ICCV_SAME_BANK_clip_b16_TABLE.tex").is_file()
     md_sum = (out_dir / "ICCV_SAME_BANK_clip_b16_SUMMARY.md").read_text(encoding="utf8")
     assert "$" not in md_sum
