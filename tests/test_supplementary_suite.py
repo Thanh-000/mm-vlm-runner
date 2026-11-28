@@ -74,7 +74,7 @@ def test_scienceqa_mm8_loader_and_supplementary_aggregator(tmp_path: Path) -> No
     assert all(len(s["new_classes"]) == 2 for s in ds["stages"])
 
     supp_root = tmp_path / "supp_out"
-    def _mock_json(path: Path, ds_name: str, bb: str, pr: str, boost: float) -> None:
+    def _mock_json(path: Path, ds_name: str, bb: str, pr: str, boost: float, *, seed_val: int = 11, mnar_r: float = 1.0) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         arms = {}
         for arm in ("opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax", "seq_ft", "seq_magmax", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle"):
@@ -89,18 +89,18 @@ def test_scienceqa_mm8_loader_and_supplementary_aggregator(tmp_path: Path) -> No
             else:
                 regs["cal_bias"] = {"paired": {"macro_f1": 0.55 + boost, "early_recall": 0.32}, "summary": {"view3_mean_f1": 0.48}}
             arms[arm] = {"regimes": regs}
-        path.write_text(json.dumps({"config": {"dataset": ds_name, "backbone": bb, "protocol": pr}, "arms": arms}), encoding="utf8")
+        path.write_text(json.dumps({"schema": "mnarm-iccv-protocol-v4", "split": "test", "config": {"dataset": ds_name, "backbone": bb, "protocol": pr, "seed": seed_val, "mnar_missing_rate": mnar_r}, "arms": arms}), encoding="utf8")
 
     for s, b in ((11, 0.0), (22, 0.01), (33, -0.01), (44, 0.005), (55, -0.005)):
         for pr in ("P1", "P2", "P3", "P4"):
-            _mock_json(supp_root / "multiseed" / "dmd" / f"seed_{s}" / f"clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", pr, b)
+            _mock_json(supp_root / "multiseed" / "dmd" / f"seed_{s}" / f"clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", pr, b, seed_val=s)
     for pr in ("P1", "P2", "P3", "P4"):
         _mock_json(supp_root / "scaling_b32" / "dmd" / f"clip_b32_same_bank/clip_b32_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b32", pr, -0.02)
         _mock_json(supp_root / "scaling_l14" / "dmd" / f"clip_l14_same_bank/clip_l14_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_l14", pr, 0.04)
         _mock_json(supp_root / "ood_general" / "scienceqa_mm8" / f"clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "scienceqa_mm8", "clip_b16", pr, 0.02)
-    for r_tag, b in (("rho_000", 0.15), ("rho_050", 0.05), ("rho_100", 0.0)):
+    for r_tag, r_flt, b in (("rho_000", 0.0, 0.15), ("rho_050", 0.5, 0.05), ("rho_100", 1.0, 0.0)):
         for pr in ("P3", "P4"):
-            _mock_json(supp_root / "mnar_sweep" / "dmd" / r_tag / f"clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", pr, b)
+            _mock_json(supp_root / "mnar_sweep" / "dmd" / r_tag / f"clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", pr, b, mnar_r=r_flt)
 
     master_md = write_supplementary_suite(supp_root)
     assert master_md.is_file() and "$" not in master_md.read_text(encoding="utf8")
@@ -161,7 +161,7 @@ def test_crisismmd_multiseed_class_order_keeps_splits_fixed(tmp_path: Path) -> N
 def test_merge_supplementary_zips_combines_part_a_and_part_b(tmp_path: Path) -> None:
     import zipfile
 
-    def _mk_json(root: Path, rel: str, ds: str, bb: str, pr: str, val: float) -> None:
+    def _mk_json(root: Path, rel: str, ds: str, bb: str, pr: str, val: float, *, seed_val: int = 11, mnar_r: float = 1.0) -> None:
         fp = root / rel
         fp.parent.mkdir(parents=True, exist_ok=True)
         arms = {
@@ -177,17 +177,17 @@ def test_merge_supplementary_zips_combines_part_a_and_part_b(tmp_path: Path) -> 
             }
             for arm in ("opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax", "seq_ft", "seq_magmax", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle")
         }
-        fp.write_text(json.dumps({"config": {"dataset": ds, "backbone": bb, "protocol": pr}, "arms": arms}), encoding="utf8")
+        fp.write_text(json.dumps({"schema": "mnarm-iccv-protocol-v4", "split": "test", "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_val, "mnar_missing_rate": mnar_r}, "arms": arms}), encoding="utf8")
 
     part_a_dir, part_b_dir = tmp_path / "pa_raw", tmp_path / "pb_raw"
     for s in (11, 22):
         for pr in ("P1", "P3", "P4"):
-            _mk_json(part_a_dir, f"multiseed/dmd/seed_{s}/clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", pr, 0.50)
-    for rt, v in (("rho_000", 0.65), ("rho_100", 0.50)):
-        _mk_json(part_a_dir, f"mnar_sweep/dmd/{rt}/clip_b16_same_bank/clip_b16_p4/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P4", v)
+            _mk_json(part_a_dir, f"multiseed/dmd/seed_{s}/clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", pr, 0.50, seed_val=s)
+    for rt, rf, v in (("rho_000", 0.0, 0.65), ("rho_100", 1.0, 0.50)):
+        _mk_json(part_a_dir, f"mnar_sweep/dmd/{rt}/clip_b16_same_bank/clip_b16_p4/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P4", v, mnar_r=rf)
     for s in (33, 44, 55):
         for pr in ("P1", "P3", "P4"):
-            _mk_json(part_b_dir, f"multiseed/dmd/seed_{s}/clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", pr, 0.52)
+            _mk_json(part_b_dir, f"multiseed/dmd/seed_{s}/clip_b16_same_bank/clip_b16_{pr.lower()}/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", pr, 0.52, seed_val=s)
 
     pa_zip, pb_zip = tmp_path / "part_a.zip", tmp_path / "part_b.zip"
     for d, zp in ((part_a_dir, pa_zip), (part_b_dir, pb_zip)):

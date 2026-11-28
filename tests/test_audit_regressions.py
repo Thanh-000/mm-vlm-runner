@@ -247,7 +247,8 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
             p.parent.mkdir(parents=True, exist_ok=True)
             val = 0.80 if ds_n == "dmd" else 0.10
             p.write_text(json.dumps({
-                "config": {"dataset": ds_n, "backbone": "clip_b16", "protocol": "P4"},
+                "schema": "mnarm-iccv-protocol-v4", "split": "test",
+                "config": {"dataset": ds_n, "backbone": "clip_b16", "protocol": "P4", "seed": s},
                 "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}, "zero_mnar": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}}}},
             }), encoding="utf8")
     p1 = _summarize_piece1(ms_root, tmp_path)
@@ -256,7 +257,8 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
     p22 = ms_root / "crisismmd" / "seed_22" / "clip_b16_p4" / "ICCV_PROTOCOL_TEST_RESULTS.json"
     p22.parent.mkdir(parents=True, exist_ok=True)
     p22.write_text(json.dumps({
-        "config": {"dataset": "crisismmd", "backbone": "clip_b16", "protocol": "P4"},
+        "schema": "mnarm-iccv-protocol-v4", "split": "test",
+        "config": {"dataset": "crisismmd", "backbone": "clip_b16", "protocol": "P4", "seed": 22},
         "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": 0.10}, "summary": {"view3_mean_f1": 0.10}}, "zero_mnar": {"paired": {"macro_f1": 0.10}, "summary": {"view3_mean_f1": 0.10}}}}},
     }), encoding="utf8")
     p1_full = _summarize_piece1(ms_root, tmp_path)

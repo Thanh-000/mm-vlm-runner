@@ -42,7 +42,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             REPO_GIT_URL = {DEFAULT_GIT_URL!r}  # @param {{type:"string"}}
             REPO_BRANCH = "main"  # @param {{type:"string"}}
             PART_TAG = {part_tag!r}  # @param {{type:"string"}}
-            CONFIRM_FREEZE_TEST = True  # @param {{type:"boolean"}}
+            CONFIRM_FREEZE_TEST = False  # @param {{type:"boolean"}}
             SEEDS = {default_seeds!r}  # @param {{type:"string"}}
             SHARD_SPLIT = {default_shard!r}  # @param {{type:"string"}}
             RUN_CRISISMMD = True  # @param {{type:"boolean"}}
@@ -322,10 +322,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             print_lock = threading.Lock()
             proc_lock = threading.Lock()
             active_procs = set()
-            from mnarm.core import load_yaml
+            from mnarm.core import _git_metadata, load_yaml
             from mnarm.data import load_benchmark_contracts
             from mnarm.runners.iccv_same_bank import _is_v21_valid
             from mnarm.runners.iccv_supplementary import write_supplementary_suite
+            _LIVE_COMMIT_BOX = []
+            _LIVE_TURBO = run_env.get("MNARM_TURBO_KERNELS", "0") == "1"
 
             seeds = [int(x.strip()) for x in str(SEEDS).split(",") if x.strip()]
             CKPT_ZIP = Path(f"/content/ICCV_FULL_MATRIX_{part_tag_norm}_CHECKPOINT.zip")
@@ -451,9 +453,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 if hk not in hashes_cache:
                     hashes_cache[hk] = load_benchmark_contracts(ds_n, sp_d, ip_d, pr, allow_test=bool(CONFIRM_FREEZE_TEST), seed=int(seed_val), split_seed=11, class_order_seed=int(seed_val), mnar_missing_rate=float(mnar_r))["hashes"]
                 exp_cfg = {**raw_cfg, "protocol": pr, "revision": raw_cfg.get("revision"), "seed": int(seed_val), "split_seed": 11, "class_order_seed": int(seed_val), "mnar_missing_rate": float(mnar_r)}
+                if not _LIVE_COMMIT_BOX:
+                    _LIVE_COMMIT_BOX.append(_git_metadata(CODE_DIR)["git_commit"])
+                live_c = _LIVE_COMMIT_BOX[0]
                 exp_h, lk_p = hashes_cache[hk], p_dir / "RUN_LOCK.json"
-                ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p) is not None
-                ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p) is not None)
+                ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="dev", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO) is not None
+                ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO) is not None)
                 return ok_d and ok_t
 
             def _add_group(grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost, seed_val=11, mnar_r=1.0):

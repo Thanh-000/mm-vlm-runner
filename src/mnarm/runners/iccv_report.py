@@ -39,7 +39,9 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
     ps = results.get("protocol_stats")
     ps_line = (
         f"- **Schedule & Exposure:** `new_classes_per_stage = {ps['new_classes_per_stage']}`, `unique_fit_uids = {ps['unique_fit_uids']}`, "
-        f"`total_fit_observations = {ps['total_fit_observations']}` (`stage_fit_counts = {ps['stage_fit_counts']}`), `cal_count = {ps['cal_count']}`."
+        f"`total_fit_observations = {ps['total_fit_observations']}` (`stage_fit_counts = {ps['stage_fit_counts']}`), "
+        f"`bank_mod_rows = {ps.get('bank_mod_rows')}`, `bank_text_uids = {ps.get('bank_text_uids')}`, `bank_image_uids = {ps.get('bank_image_uids')}`, "
+        f"`zero_support_classes_by_tower = {ps.get('zero_support_classes_by_tower')}`, `cal_count = {ps['cal_count']}`."
         if isinstance(ps, dict)
         else ""
     )
@@ -48,8 +50,8 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         "- **Regimes:** `raw` · `gr_clip` (NeurIPS'25, `U_cal`) · `unlab_center` (`U_cal`) · `ncm` / `oas_lda` (0 `D_cal` labels) · `zero_mnar` (**CSS-CT v4: 0 `D_cal` labels, `U_cal` reanchor, O(|Y|d+d^2) bank**) · `cal_bias` (100% `D_cal` labels)",
         "- **Privilege Disclosure:** `cal_bias` uses cluster-disjoint labeled `D_cal`; `gr_clip`/`unlab_center`/`zero_mnar` use unlabeled `U_cal` (in `P1/P2` `U_cal` completes Stage-1 views at Stage 2 alongside `D_fit`); `seq_replay256` keeps strict online buffer `<=256` with zero evicted sample resurrection; `joint_oracle` accesses all cumulative `D_fit`."
         + (f"\n{ps_line}" if ps_line else "") + "\n",
-        "| Arm | Track / Privilege | Raw (P) | +GR-CLIP (P) | +unlab (P) | +NCM (P) | +OAS-LDA (P) | +cal (P) | **+CSS-CT (P)** | +CSS-CT 3-View | Early Rec (Raw->CSS) | ECE (CSS) | Prompt-Transfer F1 (Raw->Re) | I->T R@1 (Raw->Re) | thT/thI |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---|---:|",
+        "| Arm | Track / Privilege | Raw (P) | +GR-CLIP (P) | +unlab (P) | +NCM (P) | +OAS-LDA (P) | +cal (P) | **+CSS-CT (P)** | +CSS-CT 3-View | Zero-Supp Uni Rec (Raw->CSS) | Early Rec (Raw->CSS) | ECE (CSS) | Prompt-Transfer F1 (Raw->Re) | I->T R@1 (Raw->Re) | thT/thI |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|---|---:|",
     ]
     for arm in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS):
         arec = results["arms"].get(arm)
@@ -60,6 +62,9 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         enc = arec["encoder_preservation"]
         th_t = arec["cone_drift"]["text"]["theta_deg"]
         th_i = arec["cone_drift"]["image"]["theta_deg"]
+        zsu_0 = raw_r["summary"].get("zero_support_unimodal_recall")
+        zsu_1 = zn_r["summary"].get("zero_support_unimodal_recall")
+        zsu_s = f"{zsu_0*100:.1f}->{zsu_1*100:.1f}" if (zsu_0 is not None and zsu_1 is not None) else "--"
         er_str = f"{raw_r['paired']['early_recall']*100:.1f}->{zn_r['paired']['early_recall']*100:.1f}"
         ood_re = enc.get("unseen_prompt_reanchored_f1", enc["unseen_prompt_paired_f1"])
         r1_raw = enc["retrieval"]["i2t_r1"] * 100.0
@@ -67,7 +72,7 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         lines.append(
             f"| `{arm}` | {ARM_REGIME_TAG[arm]} | {_pf1(arec, 'raw')} | {_pf1(arec, 'gr_clip')} | {_pf1(arec, 'unlab_center')} | "
             f"{_pf1(arec, 'ncm')} | {_pf1(arec, 'oas_lda')} | {_pf1(arec, 'cal_bias')} | **{_pf1(arec, 'zero_mnar')}** | "
-            f"{zn_r['summary']['view3_mean_f1']*100:.2f} | {er_str} | {zn_r['paired']['ece']:.3f} | {enc['unseen_prompt_paired_f1']*100:.2f}->{ood_re*100:.2f} | "
+            f"{zn_r['summary']['view3_mean_f1']*100:.2f} | {zsu_s} | {er_str} | {zn_r['paired']['ece']:.3f} | {enc['unseen_prompt_paired_f1']*100:.2f}->{ood_re*100:.2f} | "
             f"{r1_raw:.2f}->{r1_re:.2f} | {th_t:.1f}/{th_i:.1f} |"
         )
 
@@ -80,6 +85,19 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             f"{ab_rec['image']['macro_f1']*100:.2f} | {ab_rec['summary']['view3_mean_f1']*100:.2f} | "
             f"{ab_rec['paired']['ece']:.4f} | {ab_rec['paired']['early_recall']*100:.1f} / {ab_rec['paired']['late_recall']*100:.1f} |"
         )
+
+    st_traj = results.get("stage_trajectory", {})
+    if isinstance(st_traj, dict) and st_traj.get("summary"):
+        lines.append("\n## Stage-by-Stage Retention & Missing-Modality Trajectory (dev)\n")
+        lines.append("| Track | Stage-1 G1 F1 | Final G1 F1 | Max G1 Forgetting (F1) | Max G1 Forgetting (Rec) | Mean Seen F1 |")
+        lines.append("|---|---:|---:|---:|---:|---:|")
+        for tn, sr in st_traj["summary"].items():
+            s1f = f"{sr['stage1_g1_f1']*100:.2f}" if sr.get("stage1_g1_f1") is not None else "--"
+            fnf = f"{sr['final_g1_f1']*100:.2f}" if sr.get("final_g1_f1") is not None else "--"
+            fgf = f"{sr['max_g1_forgetting_f1']*100:.2f}" if sr.get("max_g1_forgetting_f1") is not None else "--"
+            fgr = f"{sr['max_g1_forgetting_recall']*100:.2f}" if sr.get("max_g1_forgetting_recall") is not None else "--"
+            msf = f"{sr['mean_seen_paired_f1']*100:.2f}" if sr.get("mean_seen_paired_f1") is not None else "--"
+            lines.append(f"| `{tn}` | {s1f} | {fnf} | {fgf} | {fgr} | {msf} |")
 
     lines.append("\n## Paired Bootstrap Comparisons (1,000 resamples)\n")
     for bkey, brec in results.get("bootstrap", {}).items():
@@ -212,6 +230,14 @@ def write_ecosystem_master_summary(out_root: Path) -> Path:
                 refs = {k: [] for k in ("tsvm_css", "seq_mm_ncm", "lmnar_css", "mg_clip", "pal_rls", "joint_ncm")}
                 for _, jp in p_jsons:
                     res = json.loads(jp.read_text(encoding="utf8"))
+                    lk_p = jp.parent / "RUN_LOCK.json"
+                    if res.get("schema") != "mnarm-iccv-protocol-v4" or str(res.get("split", sp)) != sp:
+                        continue
+                    if lk_p.is_file():
+                        lk = json.loads(lk_p.read_text(encoding="utf8"))
+                        pv = res.get("provenance", {})
+                        if lk.get("status") != "completed" or not isinstance(pv, dict) or pv.get("run_id") != lk.get("run_id") or pv.get("run_fingerprint") != lk.get("run_fingerprint"):
+                            continue
                     arms = res.get("arms", {})
                     for m in ALL_MERGE_METHODS:
                         rg = arms[m]["regimes"]

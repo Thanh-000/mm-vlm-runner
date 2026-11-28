@@ -65,38 +65,20 @@ def _evaluate_arm(
             tensor_store=store, batch_size=eval_batch_size, cache=dev_cache, use_amp=use_amp,
         )
 
-    cone_t = measure_cone_drift(dev_t, dev0_t)
-    cone_i = measure_cone_drift(dev_i, dev0_i)
-    zt_raw = proto_logits(dev_t, protos_full, seen_classes, vlm.logit_scale)
-    zi_raw = proto_logits(dev_i, protos_full, seen_classes, vlm.logit_scale)
+    cone_t, cone_i = measure_cone_drift(dev_t, dev0_t), measure_cone_drift(dev_i, dev0_i)
+    zt_raw, zi_raw = proto_logits(dev_t, protos_full, seen_classes, vlm.logit_scale), proto_logits(dev_i, protos_full, seen_classes, vlm.logit_scale)
     raw_logits = {"text": zt_raw, "image": zi_raw, "paired": 0.5 * (zt_raw + zi_raw)}
     raw_eval = eval_view_suite(raw_logits, dev_y, seen_classes, early_classes, late_classes)
-
     variants: dict[str, Any] = {"raw_proto": raw_eval}
     logits_for_boot: dict[str, torch.Tensor] = {"raw_proto": raw_logits["paired"]}
-
-    tf = None
-    bank_stats = None
+    tf, bank_stats = None, None
     if arm_type in ("joint", "seq_replay"):
-        tf = collect_train_features_by_modality(
-            vlm=vlm, kind=kind, payload=payload, records=train_recs,
-            tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp,
-        )
+        tf = collect_train_features_by_modality(vlm=vlm, kind=kind, payload=payload, records=train_recs, tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp)
     else:
         assert streaming_bank is not None
-        f4_base = collect_train_features_by_modality(
-            vlm=vlm, kind="lora", payload={}, records=fit4_recs,
-            tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp,
-        )
-        f4_arm = collect_train_features_by_modality(
-            vlm=vlm, kind=kind, payload=payload, records=fit4_recs,
-            tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp,
-        )
-        bank_stats = streaming_bank.transport_to_target_stats(
-            bridge_u0_t=f4_base["text_x"], bridge_um_t=f4_arm["text_x"],
-            bridge_u0_i=f4_base["image_x"], bridge_um_i=f4_arm["image_x"],
-            seen_classes=seen_classes, probe_y_t=f4_arm["text_y"], probe_y_i=f4_arm["image_y"],
-        )
+        f4_base = collect_train_features_by_modality(vlm=vlm, kind="lora", payload={}, records=fit4_recs, tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp)
+        f4_arm = collect_train_features_by_modality(vlm=vlm, kind=kind, payload=payload, records=fit4_recs, tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp)
+        bank_stats = streaming_bank.transport_to_target_stats(bridge_u0_t=f4_base["text_x"], bridge_um_t=f4_arm["text_x"], bridge_u0_i=f4_base["image_x"], bridge_um_i=f4_arm["image_x"], seen_classes=seen_classes, probe_y_t=f4_arm["text_y"], probe_y_i=f4_arm["image_y"])
 
     specs = PILOT_V2_LMNAR_SPECS if objective == "l_mnar" else PILOT_V2_STDCE_SPECS
     for bmode, pcmode, vkey in specs:
@@ -181,7 +163,15 @@ def run_pilot_f1(
     store = store or PreprocessedTensorStore(ds["lookup"], vlm, max_cached_images=int(config.get("max_cached_images", 25000)), workers=int(config.get("workers", 4)))
     profiler = Profiler()
     out_dir.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(out_dir / "RUN_LOCK.json", build_run_lock(config, repo_root=Path(__file__).resolve().parents[3], dataset_hashes=ds["hashes"]))
+    lock_start = build_run_lock(config, repo_root=Path(__file__).resolve().parents[3], dataset_hashes=ds["hashes"], status="in_progress")
+    write_json_atomic(out_dir / "RUN_LOCK.json", lock_start)
+    prov = {
+        "run_id": lock_start["run_id"], "run_fingerprint": lock_start["run_fingerprint"],
+        "git_commit": lock_start["git_commit"], "effective_deterministic": lock_start["effective_deterministic"],
+        "turbo_kernels": lock_start["turbo_kernels"], "effective_use_amp": bool(use_amp),
+        "dataset_manifest_sha256": ds["hashes"].get("dataset_manifest_sha256"),
+        "stage_contract_sha256": ds["hashes"].get("stage_contract_sha256"),
+    }
 
     st4 = ds["stages"][-1]
     seen = st4["seen_classes"]
@@ -204,7 +194,7 @@ def run_pilot_f1(
         exp_deltas: list[dict[str, torch.Tensor]] = []
         bank = StreamingClassBank()
         rep_state: dict[str, torch.Tensor] | None = None
-        obj_seed_off = 0 if obj == "std_ce" else (2500 if obj == "tower_ce" else 5000)
+        obj_seed_off = 0
         for st in ds["stages"]:
             t = int(st["stage"])
             fit_cls = st["new_classes"] if st["new_classes"] else st["seen_classes"]
@@ -320,9 +310,10 @@ def run_pilot_f1(
         "best_arm": best_arm, "best_variant": best_var, "best_paired_f1": float(best_p),
         "best_view3_mean_f1": float(best_3m), "best_lmnar_paired_f1": best_lmnar_p,
     }
-    payload_out = {"schema": "mnarm-pilot-f1-v4", "config": config, "verdict": verdict, "arms": arms_out, "stage_trajectory": traj, "bootstrap_vs_std_ce": boot_vs_ce, "profiling": profiler.records}
+    payload_out = {"schema": "mnarm-pilot-f1-v4", "split": "dev", "config": config, "provenance": prov, "verdict": verdict, "arms": arms_out, "stage_trajectory": traj, "bootstrap_vs_std_ce": boot_vs_ce, "profiling": profiler.records}
     write_json_atomic(out_dir / "PILOT_F1_DEV_RESULTS.json", payload_out)
     _render_report(payload_out, out_dir / "PILOT_F1_REPORT.md")
+    write_json_atomic(out_dir / "RUN_LOCK.json", {**lock_start, "status": "completed", "completed_splits": ["dev"]})
     return payload_out
 
 

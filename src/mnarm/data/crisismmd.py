@@ -224,6 +224,7 @@ def load_crisismmd_contracts(
                     "text": lookup[r["sample_id"]]["text"] if r["sample_id"] in lookup else "",
                     "text_sha256": r["text_sha256"],
                     "image": images_dir / r["image"],
+                    "image_sha256": str(r.get("image_sha256", "")),
                 }
                 for r in rows_raw
             ]
@@ -232,7 +233,7 @@ def load_crisismmd_contracts(
             dataset_name="crisismmd",
             tr_rows=_norm_split(manifest["rows"]["train"]),
             dev_rows_raw=_norm_split(manifest["rows"]["dev"]),
-            test_rows_raw=_norm_split(manifest["rows"]["test"]) if allow_test else [],
+            test_rows_raw=_norm_split(manifest["rows"]["test"]),
             class_names=CRISISMMD_CLASSES,
             orig_prompts=ORIGINAL_PROMPTS,
             unseen_prompts=UNSEEN_PROMPTS,
@@ -242,7 +243,7 @@ def load_crisismmd_contracts(
             split_seed=split_seed,
             class_order_seed=class_order_seed,
             mnar_missing_rate=float(mnar_missing_rate),
-            overlap_audit=None,
+            overlap_audit=overlap_audit,
             lookup_override=lookup,
         )
         dyn["hashes"] = {
@@ -306,8 +307,8 @@ def load_crisismmd_contracts(
         )
 
     from mnarm.data.replay_and_hashes import compute_contract_hashes
-    leg_n = lambda rs: [{"uid": r["sample_id"], "label": int(r["label"]), "text_sha256": r["text_sha256"], "image": images_dir / r["image"], "group_id": r["sample_id"]} for r in rs]
-    leg_h = compute_contract_hashes(leg_n(manifest["rows"]["train"]), leg_n(manifest["rows"]["dev"]), leg_n(manifest["rows"]["test"]) if allow_test else [], stage_plans, overlap_audit, {"protocol": protocol, "legacy": True})
+    leg_n = lambda rs: [{"uid": r["sample_id"], "label": int(r["label"]), "text_sha256": r["text_sha256"], "image": images_dir / r["image"], "image_sha256": str(r.get("image_sha256", "")), "group_id": r["sample_id"]} for r in rs]
+    leg_h = compute_contract_hashes(leg_n(manifest["rows"]["train"]), leg_n(manifest["rows"]["dev"]), leg_n(manifest["rows"]["test"]), stage_plans, overlap_audit, {"protocol": protocol, "legacy": True})
     return {
         "name": "crisismmd", "protocol": protocol, "allow_test": bool(allow_test), "num_classes": 8, "num_stages": 4,
         "class_names": list(CRISISMMD_CLASSES), "orig_prompts": list(ORIGINAL_PROMPTS), "unseen_prompts": list(UNSEEN_PROMPTS),

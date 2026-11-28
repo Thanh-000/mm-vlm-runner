@@ -285,32 +285,35 @@ def test_rng_isolation_mask_cache_ablation_and_strict_resume(tmp_path: Path) -> 
     assert ab_map["css_raw_frame"] == ("conjugate_bayes", "marginal_epistemic", False)
     assert ab_map["none_vmf"][2] is True and ab_map["hybrid_vmf"][2] is True
 
+    from mnarm.core.determinism import _git_metadata, compute_run_fingerprint
     valid_j = tmp_path / "ICCV_PROTOCOL_RESULTS.json"
     lock_j = tmp_path / "RUN_LOCK.json"
-    cfg = {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": 11, "split_seed": 11, "class_order_seed": 11, "mnar_missing_rate": 1.0, "lora_rank": 8, "lora_alpha": 16, "epochs": 3, "effective_batch_size": 32, "lr": 3e-4}
+    cfg = {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": 11, "split_seed": 11, "class_order_seed": 11, "mnar_missing_rate": 1.0, "lora_rank": 8, "lora_alpha": 16, "epochs": 3, "effective_batch_size": 32, "lr": 3e-4, "use_amp": True}
+    valid_h = {"dataset_manifest_sha256": "abc123", "stage_contract_sha256": "stg456"}
+    fp = compute_run_fingerprint(cfg, valid_h, git_commit=None, turbo_kernels=False)
     valid_j.write_text(json.dumps({
-        "schema": "mnarm-iccv-protocol-v4", "config": cfg,
+        "schema": "mnarm-iccv-protocol-v4", "split": "dev", "config": cfg,
+        "provenance": {"run_id": "rid_1", "run_fingerprint": fp, **valid_h},
         "ablation_tsvm": {"css_raw_frame": {}},
         "arms": {"seq_magmax": {}, "seq_tower_ce": {}, "theta0_frozen": {}, "tsvm": {"regimes": {"raw": {"paired": {"balanced_ece": 0.1}}, "ncm": {}, "oas_lda": {}, "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}}}}},
     }), encoding="utf8")
-    lock_j.write_text(json.dumps({"dataset_hashes": {"dataset_manifest_sha256": "abc123", "stage_contract_sha256": "stg456"}}), encoding="utf8")
-    valid_h = {"dataset_manifest_sha256": "abc123", "stage_contract_sha256": "stg456"}
-    assert _is_v21_valid(valid_j, cfg, valid_h, lock_j) is not None
-    assert _is_v21_valid(valid_j, {**cfg, "lr": 3e-5}, valid_h, lock_j) is None
+    lock_j.write_text(json.dumps({"run_id": "rid_1", "run_fingerprint": fp, "status": "completed", "completed_splits": ["dev"], "git_commit": None, "turbo_kernels": False, "dataset_hashes": valid_h}), encoding="utf8")
+    assert _is_v21_valid(valid_j, cfg, valid_h, lock_j, expected_split="dev", expected_git_commit=None, expected_turbo=False) is not None
+    assert _is_v21_valid(valid_j, {**cfg, "lr": 3e-5}, valid_h, lock_j, expected_split="dev") is None
     assert _is_v21_valid(valid_j, cfg, {"dataset_manifest_sha256": "tampered", "stage_contract_sha256": "stg456"}, lock_j) is None
     assert _is_v21_valid(valid_j, cfg, {"dataset_manifest_sha256": "abc123", "stage_contract_sha256": "tampered_stg"}, lock_j) is None
 
 
 def test_supplementary_piece1_never_mixes_dev_and_test(tmp_path: Path) -> None:
-    def _mk_rec(f1: float, sp: str) -> dict:
-        return {"split": sp, "config": {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4"}, "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": f1}}, "ncm": {"paired": {"macro_f1": f1}}, "cal_bias": {"paired": {"macro_f1": f1}}, "zero_mnar": {"paired": {"macro_f1": f1}}}}}}
+    def _mk_rec(f1: float, sp: str, seed_v: int) -> dict:
+        return {"schema": "mnarm-iccv-protocol-v4", "split": sp, "config": {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v}, "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": f1}}, "ncm": {"paired": {"macro_f1": f1}}, "cal_bias": {"paired": {"macro_f1": f1}}, "zero_mnar": {"paired": {"macro_f1": f1}}}}}}
 
     ms = tmp_path / "multiseed" / "dmd"
     s11 = ms / "seed_11" / "clip_b16_same_bank" / "clip_b16_p4"
     s22 = ms / "seed_22" / "clip_b16_same_bank" / "clip_b16_p4"
     s11.mkdir(parents=True); s22.mkdir(parents=True)
-    (s11 / "ICCV_PROTOCOL_TEST_RESULTS.json").write_text(json.dumps(_mk_rec(0.90, "test")), encoding="utf8")
-    (s22 / "ICCV_PROTOCOL_RESULTS.json").write_text(json.dumps(_mk_rec(0.10, "dev")), encoding="utf8")
+    (s11 / "ICCV_PROTOCOL_TEST_RESULTS.json").write_text(json.dumps(_mk_rec(0.90, "test", 11)), encoding="utf8")
+    (s22 / "ICCV_PROTOCOL_RESULTS.json").write_text(json.dumps(_mk_rec(0.10, "dev", 22)), encoding="utf8")
 
     out = _summarize_piece1(tmp_path / "multiseed", tmp_path)
     assert out["balanced"] is False

@@ -22,73 +22,47 @@ from tests.test_v4_hygiene_and_controls import _DummyVLMForV4
 
 
 def test_strict_resume_rejects_revision_weight_decay_hparams_and_stage_hash(tmp_path: Path) -> None:
+    from mnarm.core.determinism import compute_run_fingerprint
+
     valid_j = tmp_path / "ICCV_PROTOCOL_RESULTS.json"
     lock_j = tmp_path / "RUN_LOCK.json"
     cfg = {
-        "dataset": "dmd",
-        "backbone": "clip_b16",
-        "model_id": "openai/clip-vit-base-patch16",
-        "revision": "revA",
-        "protocol": "P4",
-        "seed": 11,
-        "split_seed": 11,
-        "class_order_seed": 11,
-        "mnar_missing_rate": 1.0,
-        "lora_rank": 8,
-        "lora_alpha": 16,
-        "epochs": 3,
-        "effective_batch_size": 32,
-        "micro_batch_size": 16,
-        "lr": 3e-4,
-        "weight_decay": 0.01,
-        "shrinkage": "oas",
-        "include_mg_clip": True,
-        "mg_clip_lr": 5e-4,
-        "deterministic": True,
+        "dataset": "dmd", "backbone": "clip_b16", "model_id": "openai/clip-vit-base-patch16",
+        "revision": "revA", "protocol": "P4", "seed": 11, "split_seed": 11, "class_order_seed": 11,
+        "mnar_missing_rate": 1.0, "lora_rank": 8, "lora_alpha": 16, "epochs": 3,
+        "effective_batch_size": 32, "micro_batch_size": 16, "lr": 3e-4, "weight_decay": 0.01,
+        "shrinkage": "oas", "include_mg_clip": True, "mg_clip_lr": 5e-4, "deterministic": True, "use_amp": True,
     }
+    hashes = {"dataset_manifest_sha256": "m_hash", "stage_contract_sha256": "s_hash_p4"}
+    fp = compute_run_fingerprint(cfg, hashes, git_commit=None, turbo_kernels=False)
     valid_j.write_text(
         json.dumps(
             {
-                "schema": "mnarm-iccv-protocol-v4",
-                "config": cfg,
+                "schema": "mnarm-iccv-protocol-v4", "split": "dev", "config": cfg,
+                "provenance": {"run_id": "rid_r2", "run_fingerprint": fp, **hashes},
                 "ablation_tsvm": {"css_raw_frame": {}},
                 "arms": {
-                    "seq_magmax": {},
-                    "seq_tower_ce": {},
-                    "theta0_frozen": {},
-                    "tsvm": {
-                        "regimes": {
-                            "raw": {"paired": {"balanced_ece": 0.1}},
-                            "ncm": {},
-                            "oas_lda": {},
-                            "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}},
-                        }
-                    },
+                    "seq_magmax": {}, "seq_tower_ce": {}, "theta0_frozen": {},
+                    "tsvm": {"regimes": {"raw": {"paired": {"balanced_ece": 0.1}}, "ncm": {}, "oas_lda": {}, "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}}}},
                 },
             }
         ),
         encoding="utf8",
     )
-    hashes = {"dataset_manifest_sha256": "m_hash", "stage_contract_sha256": "s_hash_p4"}
-    lock_j.write_text(json.dumps({"config": cfg, "dataset_hashes": hashes}), encoding="utf8")
+    lock_j.write_text(json.dumps({"run_id": "rid_r2", "run_fingerprint": fp, "status": "completed", "completed_splits": ["dev"], "git_commit": None, "turbo_kernels": False, "config": cfg, "dataset_hashes": hashes}), encoding="utf8")
 
-    assert _is_v21_valid(valid_j, cfg, hashes, lock_j) is not None
+    assert _is_v21_valid(valid_j, cfg, hashes, lock_j, expected_split="dev", expected_git_commit=None, expected_turbo=False) is not None
     for mut in (
-        {"revision": "revB"},
-        {"model_id": "openai/clip-vit-large-patch14"},
-        {"weight_decay": 0.05},
-        {"micro_batch_size": 8},
-        {"shrinkage": 0.1},
-        {"include_mg_clip": False},
-        {"mg_clip_lr": 1e-3},
-        {"deterministic": False},
+        {"revision": "revB"}, {"model_id": "openai/clip-vit-large-patch14"}, {"weight_decay": 0.05},
+        {"micro_batch_size": 8}, {"shrinkage": 0.1}, {"include_mg_clip": False}, {"mg_clip_lr": 1e-3},
+        {"deterministic": False}, {"use_amp": False},
     ):
-        assert _is_v21_valid(valid_j, {**cfg, **mut}, hashes, lock_j) is None
-    assert _is_v21_valid(valid_j, cfg, {**hashes, "stage_contract_sha256": "s_hash_p1"}, lock_j) is None
+        assert _is_v21_valid(valid_j, {**cfg, **mut}, hashes, lock_j, expected_split="dev") is None
+    assert _is_v21_valid(valid_j, cfg, {**hashes, "stage_contract_sha256": "s_hash_p1"}, lock_j, expected_split="dev") is None
 
 
 def test_supplementary_rejects_disjoint_per_method_cells_across_pieces(tmp_path: Path) -> None:
-    def _mk_json(path: Path, ds: str, bb: str, pr: str, tsvm_f1: float, mg_f1: float | None) -> None:
+    def _mk_json(path: Path, ds: str, bb: str, pr: str, tsvm_f1: float, mg_f1: float | None, *, seed_v: int = 11, mnar_r: float = 1.0) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         arms: dict[str, dict] = {
             "tsvm": {
@@ -102,14 +76,14 @@ def test_supplementary_rejects_disjoint_per_method_cells_across_pieces(tmp_path:
         }
         if mg_f1 is not None:
             arms["mg_clip"] = {"regimes": {"raw": {"paired": {"macro_f1": mg_f1, "early_recall": 0.4}, "summary": {"view3_mean_f1": mg_f1}}}}
-        path.write_text(json.dumps({"split": "test", "config": {"dataset": ds, "backbone": bb, "protocol": pr}, "arms": arms}), encoding="utf8")
+        path.write_text(json.dumps({"schema": "mnarm-iccv-protocol-v4", "split": "test", "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_v, "mnar_missing_rate": mnar_r}, "arms": arms}), encoding="utf8")
 
     # Piece 1: Both seeds have P1 & P2 files, but mg_clip exists ONLY on P1 in seed 11 (90%) and ONLY on P2 in seed 22 (10%)
     ms = tmp_path / "supp" / "multiseed" / "dmd"
-    _mk_json(ms / "seed_11/clip_b16_same_bank/clip_b16_p1/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P1", 0.70, 0.90)
-    _mk_json(ms / "seed_11/clip_b16_same_bank/clip_b16_p2/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P2", 0.70, None)
-    _mk_json(ms / "seed_22/clip_b16_same_bank/clip_b16_p1/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P1", 0.72, None)
-    _mk_json(ms / "seed_22/clip_b16_same_bank/clip_b16_p2/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P2", 0.72, 0.10)
+    _mk_json(ms / "seed_11/clip_b16_same_bank/clip_b16_p1/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P1", 0.70, 0.90, seed_v=11)
+    _mk_json(ms / "seed_11/clip_b16_same_bank/clip_b16_p2/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P2", 0.70, None, seed_v=11)
+    _mk_json(ms / "seed_22/clip_b16_same_bank/clip_b16_p1/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P1", 0.72, None, seed_v=22)
+    _mk_json(ms / "seed_22/clip_b16_same_bank/clip_b16_p2/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P2", 0.72, 0.10, seed_v=22)
 
     p1 = _summarize_piece1(tmp_path / "supp" / "multiseed", tmp_path / "supp")
     assert p1["balanced"] is False
@@ -118,10 +92,10 @@ def test_supplementary_rejects_disjoint_per_method_cells_across_pieces(tmp_path:
     assert abs(p1["arms"]["tsvm"]["p12_css"]["mean"] - 71.0) < 1e-6
 
     # Piece 2A: clip_b32 has mg_clip only on P1, clip_l14 has mg_clip only on P2
-    _mk_json(tmp_path / "supp" / "scaling_b32/dmd/clip_b32_same_bank/clip_b32_p1/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b32", "P1", 0.65, 0.80)
-    _mk_json(tmp_path / "supp" / "scaling_b32/dmd/clip_b32_same_bank/clip_b32_p2/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b32", "P2", 0.65, None)
-    _mk_json(tmp_path / "supp" / "scaling_l14/dmd/clip_l14_same_bank/clip_l14_p1/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_l14", "P1", 0.75, None)
-    _mk_json(tmp_path / "supp" / "scaling_l14/dmd/clip_l14_same_bank/clip_l14_p2/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_l14", "P2", 0.75, 0.20)
+    _mk_json(tmp_path / "supp" / "scaling_b32/dmd/clip_b32_same_bank/clip_b32_p1/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b32", "P1", 0.65, 0.80, seed_v=11)
+    _mk_json(tmp_path / "supp" / "scaling_b32/dmd/clip_b32_same_bank/clip_b32_p2/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b32", "P2", 0.65, None, seed_v=11)
+    _mk_json(tmp_path / "supp" / "scaling_l14/dmd/clip_l14_same_bank/clip_l14_p1/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_l14", "P1", 0.75, None, seed_v=11)
+    _mk_json(tmp_path / "supp" / "scaling_l14/dmd/clip_l14_same_bank/clip_l14_p2/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_l14", "P2", 0.75, 0.20, seed_v=11)
     p2 = _summarize_piece2(tmp_path / "supp", tmp_path / "supp")
     assert p2["balanced_2a"] is False
     assert "mg_clip:raw" in p2["unbalanced_methods_2a"]
@@ -129,10 +103,10 @@ def test_supplementary_rejects_disjoint_per_method_cells_across_pieces(tmp_path:
 
     # Piece 3: rho_000 has mg_clip only on P3, rho_100 has mg_clip only on P4
     sw = tmp_path / "supp" / "mnar_sweep" / "dmd"
-    _mk_json(sw / "rho_000/clip_b16_same_bank/clip_b16_p3/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P3", 0.80, 0.90)
-    _mk_json(sw / "rho_000/clip_b16_same_bank/clip_b16_p4/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P4", 0.80, None)
-    _mk_json(sw / "rho_100/clip_b16_same_bank/clip_b16_p3/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P3", 0.70, None)
-    _mk_json(sw / "rho_100/clip_b16_same_bank/clip_b16_p4/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P4", 0.70, 0.10)
+    _mk_json(sw / "rho_000/clip_b16_same_bank/clip_b16_p3/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P3", 0.80, 0.90, mnar_r=0.0)
+    _mk_json(sw / "rho_000/clip_b16_same_bank/clip_b16_p4/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P4", 0.80, None, mnar_r=0.0)
+    _mk_json(sw / "rho_100/clip_b16_same_bank/clip_b16_p3/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P3", 0.70, None, mnar_r=1.0)
+    _mk_json(sw / "rho_100/clip_b16_same_bank/clip_b16_p4/ICCV_PROTOCOL_TEST_RESULTS.json", "dmd", "clip_b16", "P4", 0.70, 0.10, mnar_r=1.0)
     p3 = _summarize_piece3(tmp_path / "supp" / "mnar_sweep", tmp_path / "supp")
     assert p3["balanced"] is False
     assert "mg_clip:raw" in p3["unbalanced_methods"]

@@ -94,15 +94,16 @@ def _score_pal_rls_on_split(
     pal: PALRLSClassifier, dev0_t: torch.Tensor, dev0_i: torch.Tensor, dev_y: torch.Tensor,
     seen: list[int], early: list[int], late: list[int], unseen_protos: torch.Tensor, scale: float,
     unlab_b: dict[str, torch.Tensor], cal_b: dict[str, torch.Tensor],
+    zs_by_tw: dict[str, list[int]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     pal_raw = pal.predict_views(dev0_t, dev0_i, seen)
-    regimes: dict[str, Any] = {"raw": eval_view_suite(pal_raw, dev_y, seen, early, late)}
+    regimes: dict[str, Any] = {"raw": eval_view_suite(pal_raw, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw)}
     boot_p: dict[str, torch.Tensor] = {"raw": pal_raw["paired"]}
     if unlab_b and cal_b:
         unlab_p = {vw: (apply_bias(pal_raw[vw], unlab_b[vw]) if vw in unlab_b else pal_raw[vw]) for vw in ("text", "image", "paired")}
         cal_p = {vw: (apply_bias(pal_raw[vw], cal_b[vw]) if vw in cal_b else pal_raw[vw]) for vw in ("text", "image", "paired")}
-        regimes["unlab_center"] = eval_view_suite(unlab_p, dev_y, seen, early, late)
-        regimes["cal_bias"] = eval_view_suite(cal_p, dev_y, seen, early, late)
+        regimes["unlab_center"] = eval_view_suite(unlab_p, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw)
+        regimes["cal_bias"] = eval_view_suite(cal_p, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw)
         boot_p["unlab_center"], boot_p["cal_bias"] = unlab_p["paired"], cal_p["paired"]
     zt_u, zi_u = proto_logits(dev0_t, unseen_protos, seen, scale), proto_logits(dev0_i, unseen_protos, seen, scale)
     r1 = eval_retrieval_r1(dev0_t, dev0_i)
@@ -136,6 +137,8 @@ def evaluate_protocol_splits(
     theta0_bank: StreamingClassBank | None = None,
     seq_tce_state: dict[str, torch.Tensor] | None = None,
     seq_tce_bank: StreamingClassBank | None = None,
+    provenance: dict[str, Any] | None = None,
+    stage_trajectory: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Merge & fit once per arm, then score identically across all requested splits (dev and/or test)."""
     del joint_recs
@@ -143,12 +146,21 @@ def evaluate_protocol_splits(
     base_cfg = splits[0][2]
     lora_rank_eff = int(getattr(vlm, "rank", base_cfg.get("lora_rank", 8)))
     fit_uids_all = [str(r["uid"]) for st in ds["stages"] for r in st.get("fit", ())]
+    bm_all = [r for st in ds["stages"] for r in st.get("bank_new_mod", st.get("fit", ()))]
+    bt_uids = {str(r["uid"]) for r in bm_all if "text" in r.get("mask", ())}
+    bi_uids = {str(r["uid"]) for r in bm_all if "image" in r.get("mask", ())}
+    obs_t_c = {int(r["label"]) for r in bm_all if "text" in r.get("mask", ())}
+    obs_i_c = {int(r["label"]) for r in bm_all if "image" in r.get("mask", ())}
+    zs_by_tw = {"text": sorted(set(seen) - obs_t_c), "image": sorted(set(seen) - obs_i_c)}
     proto_stats = {
         "unique_fit_uids": len(set(fit_uids_all)),
         "total_fit_observations": len(fit_uids_all),
         "stage_fit_counts": [len(st.get("fit", ())) for st in ds["stages"]],
         "new_classes_per_stage": [len(st.get("new_classes", ())) for st in ds["stages"]],
-        "bank_unique_mod_updates": sum(len(st.get("bank_new_mod", st.get("fit", ()))) for st in ds["stages"]),
+        "bank_mod_rows": len(bm_all),
+        "bank_text_uids": len(bt_uids),
+        "bank_image_uids": len(bi_uids),
+        "zero_support_classes_by_tower": zs_by_tw,
         "cal_count": len(cal_recs),
     }
     cal_cache: dict[tuple[str, ...], torch.Tensor] = {}
@@ -191,7 +203,7 @@ def evaluate_protocol_splits(
                 seen_classes=seen, early_classes=ds["early_classes"], late_classes=ds["late_classes"],
                 eval_rows=st["rows"], eval_cache=st["cache"], eval0_t=st["e0_t"], eval0_i=st["e0_i"],
                 store=store, eval_batch_size=eff_eval_bs, use_amp=use_amp, profiler=st["prof"], mg_heads=mgh,
-                precomputed_sigs=sigs_pair, already_loaded=has_cur_p,
+                precomputed_sigs=sigs_pair, already_loaded=has_cur_p, zero_support_by_tower=zs_by_tw,
             )
             st["arms"][aname], st["boot"][aname] = arec, blogits
             if aname == "tsvm":
@@ -202,7 +214,7 @@ def evaluate_protocol_splits(
                 )
                 for ab_name, (ab_h, use_re) in fitted["ablation_heads"].items():
                     tx_ab, ix_ab = (apply_reanchor(tsvm_t, fitted["re_t"]), apply_reanchor(tsvm_i, fitted["re_i"])) if use_re else (tsvm_t, tsvm_i)
-                    st["ablation"][ab_name] = eval_view_suite(ab_h.predict_views(tx_ab, ix_ab), st["y"], seen, ds["early_classes"], ds["late_classes"])
+                    st["ablation"][ab_name] = eval_view_suite(ab_h.predict_views(tx_ab, ix_ab), st["y"], seen, ds["early_classes"], ds["late_classes"], zero_support_by_tower=zs_by_tw)
 
     for m in ALL_MERGE_METHODS:
         with fit_prof.track(f"merge:{m}"):
@@ -233,7 +245,7 @@ def evaluate_protocol_splits(
         st = sp_state[sp_name]
         pal_rec, pal_boot = _score_pal_rls_on_split(
             pal, st["e0_t"], st["e0_i"], st["y"], seen, ds["early_classes"], ds["late_classes"],
-            unseen_protos_full, vlm.logit_scale, unlab_pal, cal_pal,
+            unseen_protos_full, vlm.logit_scale, unlab_pal, cal_pal, zs_by_tw=zs_by_tw,
         )
         st["arms"]["pal_rls"], st["boot"]["pal_rls"] = pal_rec, pal_boot
         anchor, boot_map = st["boot"]["tsvm"]["zero_mnar"], st["boot"]
@@ -251,8 +263,10 @@ def evaluate_protocol_splits(
         ]
         bootstrap = holm_bonferroni_adjust({lbl: paired_bootstrap_diff(anchor, ref, st["y"], seen, seed=int(cfg["seed"])) for lbl, ref in boot_refs if ref is not None})
         out_by_split[sp_name] = {
-            "schema": "mnarm-iccv-protocol-v4", "split": sp_name, "config": cfg, "protocol_stats": proto_stats, "arms": st["arms"],
-            "ablation_tsvm": st["ablation"], "bootstrap": bootstrap, "theta0_preservation": dict(pal_rec["encoder_preservation"]), "profiling": st["prof"].records,
+            "schema": "mnarm-iccv-protocol-v4", "split": sp_name, "config": cfg, "protocol_stats": proto_stats,
+            "provenance": dict(provenance or {}), **({"stage_trajectory": stage_trajectory} if stage_trajectory is not None else {}),
+            "arms": st["arms"], "ablation_tsvm": st["ablation"], "bootstrap": bootstrap,
+            "theta0_preservation": dict(pal_rec["encoder_preservation"]), "profiling": st["prof"].records,
         }
     return out_by_split
 

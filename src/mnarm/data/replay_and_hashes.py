@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.core.io import sha256_bytes
 
 
@@ -206,8 +207,13 @@ def is_resume_config_and_lock_valid(
     expected_cfg: dict[str, Any] | None = None,
     expected_hashes: dict[str, Any] | None = None,
     run_lock_path: Path | None = None,
+    *,
+    cached_provenance: dict[str, Any] | None = None,
+    expected_split: str | None = None,
+    expected_git_commit: str | None = None,
+    expected_turbo: bool | None = None,
 ) -> bool:
-    """Strictly validate cached run config (model/revision/hparams/flags) and split+stage contract hashes."""
+    """Strictly validate cached run config, completed RUN_LOCK status, run_id, and run_fingerprint provenance."""
     if expected_cfg is not None:
         if str(cached_cfg.get("dataset", "crisismmd")) != str(expected_cfg.get("dataset", "crisismmd")):
             return False
@@ -220,11 +226,10 @@ def is_resume_config_and_lock_valid(
             return False
         if _eff_seed(cached_cfg, "class_order_seed") != _eff_seed(expected_cfg, "class_order_seed"):
             return False
-        if bool(cached_cfg.get("deterministic", True)) != bool(expected_cfg.get("deterministic", True)):
-            return False
+        for bkey in ("deterministic", "use_amp", "include_mg_clip"):
+            if bool(cached_cfg.get(bkey, True)) != bool(expected_cfg.get(bkey, True)):
+                return False
         if str(cached_cfg.get("shrinkage", "oas")) != str(expected_cfg.get("shrinkage", "oas")):
-            return False
-        if bool(cached_cfg.get("include_mg_clip", True)) != bool(expected_cfg.get("include_mg_clip", True)):
             return False
         if abs(float(cached_cfg.get("mnar_missing_rate", 1.0)) - float(expected_cfg.get("mnar_missing_rate", 1.0))) > 1e-12:
             return False
@@ -242,6 +247,13 @@ def is_resume_config_and_lock_valid(
         if run_lock_path is None or not run_lock_path.is_file() or expected_hashes is None:
             return False
         lock = json.loads(run_lock_path.read_text(encoding="utf8"))
+        if lock.get("status") != "completed":
+            return False
+        if expected_split is not None and expected_split not in (lock.get("completed_splits") or []):
+            return False
+        lock_rid, lock_fp = lock.get("run_id"), lock.get("run_fingerprint")
+        if not (isinstance(lock_rid, str) and lock_rid and isinstance(lock_fp, str) and lock_fp):
+            return False
         lh = lock.get("dataset_hashes", {})
         exp_m = expected_hashes.get("dataset_manifest_sha256")
         exp_s = expected_hashes.get("stage_contract_sha256")
@@ -249,10 +261,23 @@ def is_resume_config_and_lock_valid(
             return False
         if lh.get("dataset_manifest_sha256") != exp_m or lh.get("stage_contract_sha256") != exp_s:
             return False
-        lcfg = lock.get("config")
-        if expected_cfg is not None and isinstance(lcfg, dict):
-            if lcfg.get("revision") != expected_cfg.get("revision"):
+        if not isinstance(cached_provenance, dict):
+            return False
+        if (
+            cached_provenance.get("run_id") != lock_rid
+            or cached_provenance.get("run_fingerprint") != lock_fp
+            or cached_provenance.get("dataset_manifest_sha256") != exp_m
+            or cached_provenance.get("stage_contract_sha256") != exp_s
+        ):
+            return False
+        if expected_cfg is not None:
+            eff_commit = lock.get("git_commit") if expected_git_commit is None else expected_git_commit
+            eff_turbo = bool(lock.get("turbo_kernels", False)) if expected_turbo is None else bool(expected_turbo)
+            if expected_git_commit is not None and lock.get("git_commit") != expected_git_commit:
                 return False
-            if abs(float(lcfg.get("weight_decay", 0.0)) - float(expected_cfg.get("weight_decay", 0.0))) > 1e-12:
+            if expected_turbo is not None and bool(lock.get("turbo_kernels", False)) != bool(expected_turbo):
+                return False
+            exp_fp = compute_run_fingerprint(expected_cfg, expected_hashes, git_commit=eff_commit, turbo_kernels=eff_turbo)
+            if lock_fp != exp_fp or cached_provenance.get("run_fingerprint") != exp_fp:
                 return False
     return True

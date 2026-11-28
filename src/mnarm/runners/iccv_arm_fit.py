@@ -226,6 +226,7 @@ def score_arm_on_split(
     eval_rows: list[dict[str, Any]], eval_cache: dict[tuple[str, ...], torch.Tensor], eval0_t: torch.Tensor, eval0_i: torch.Tensor,
     store: PreprocessedTensorStore, eval_batch_size: int, use_amp: bool, profiler: Profiler, mg_heads: dict[str, Any] | None = None,
     precomputed_sigs: tuple[str, str] | None = None, already_loaded: bool = False,
+    zero_support_by_tower: dict[str, list[int]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     """Score one fitted arm bundle against one evaluation split (dev or test) with cache-aware profiling."""
     cache_stats: dict[str, int] = {"cache_hits": 0, "cache_misses": 0}
@@ -244,30 +245,31 @@ def score_arm_on_split(
             zt_raw, zi_raw = proto_logits(dev_t, protos_raw, seen_classes, vlm.logit_scale), proto_logits(dev_i, protos_raw, seen_classes, vlm.logit_scale)
             cross_raw = {"text": zt_raw, "image": zi_raw, "paired": 0.5 * (zt_raw + zi_raw)}
             raw_logits = mg_clip_eval_logits(dev_t, dev_i, cross_raw, mg_heads, seen_classes, vlm.logit_scale) if mg_heads is not None else cross_raw
-            regimes: dict[str, Any] = {"raw": eval_view_suite(raw_logits, dev_y, seen_classes, early_classes, late_classes)}
+            ev_kw = dict(classes=seen_classes, early_classes=early_classes, late_classes=late_classes, zero_support_by_tower=zero_support_by_tower)
+            regimes: dict[str, Any] = {"raw": eval_view_suite(raw_logits, dev_y, **ev_kw)}
             boot_p: dict[str, torch.Tensor] = {"raw": raw_logits["paired"]}
 
             gr_l = gr_clip_logits(dev_t, dev_i, protos_full, seen_classes, vlm.logit_scale, fitted["gap_op"])
-            regimes["gr_clip"] = eval_view_suite(gr_l, dev_y, seen_classes, early_classes, late_classes)
+            regimes["gr_clip"] = eval_view_suite(gr_l, dev_y, **ev_kw)
             boot_p["gr_clip"] = gr_l["paired"]
 
             for f_name, f_h in (("ncm", fitted["ncm_head"]), ("oas_lda", fitted["oas_head"])):
                 f_l = f_h.predict_views(dev_t, dev_i)
-                regimes[f_name], boot_p[f_name] = eval_view_suite(f_l, dev_y, seen_classes, early_classes, late_classes), f_l["paired"]
+                regimes[f_name], boot_p[f_name] = eval_view_suite(f_l, dev_y, **ev_kw), f_l["paired"]
 
             if fitted["unlab_biases"] and fitted["cal_biases"]:
                 unlab_b, cal_b = fitted["unlab_biases"], fitted["cal_biases"]
                 unlab_l = {vw: (apply_bias(raw_logits[vw], unlab_b[vw]) if vw in unlab_b else raw_logits[vw]) for vw in ("text", "image", "paired")}
                 cal_l = {vw: (apply_bias(raw_logits[vw], cal_b[vw]) if vw in cal_b else raw_logits[vw]) for vw in ("text", "image", "paired")}
-                regimes["unlab_center"] = eval_view_suite(unlab_l, dev_y, seen_classes, early_classes, late_classes)
-                regimes["cal_bias"] = eval_view_suite(cal_l, dev_y, seen_classes, early_classes, late_classes)
+                regimes["unlab_center"] = eval_view_suite(unlab_l, dev_y, **ev_kw)
+                regimes["cal_bias"] = eval_view_suite(cal_l, dev_y, **ev_kw)
                 boot_p["unlab_center"], boot_p["cal_bias"] = unlab_l["paired"], cal_l["paired"]
 
             re_t, re_i = fitted["re_t"], fitted["re_i"]
             dev_t_re, dev_i_re = apply_reanchor(dev_t, re_t), apply_reanchor(dev_i, re_i)
             zn_logits = fitted["zn_head"].predict_views(dev_t_re, dev_i_re)
             regimes["zero_mnar"] = {
-                **eval_view_suite(zn_logits, dev_y, seen_classes, early_classes, late_classes),
+                **eval_view_suite(zn_logits, dev_y, **ev_kw),
                 "diagnostics": fitted["zn_head"].diagnostics,
                 "reanchor": {"text_cos_after": re_t["cos_after"], "image_cos_after": re_i["cos_after"], "bank_floats": fitted["bank_floats"]},
             }

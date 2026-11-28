@@ -76,8 +76,9 @@ def eval_classification_metrics(
     classes: list[int],
     early_classes: list[int] | None = None,
     late_classes: list[int] | None = None,
+    missing_mod_classes: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Compute Macro-F1 (all & 7-cls), Accuracy, Early/Late Recall, Worst-Class F1, ECE, NLL, and Brier."""
+    """Compute Macro-F1 (all & 7-cls), Accuracy, Early/Late/Missing-Mod Recall, ECE, NLL, and Brier."""
     cls_list = [int(c) for c in classes]
     z = logits.detach().cpu().float()
     y = labels.detach().cpu().long()
@@ -106,8 +107,13 @@ def eval_classification_metrics(
     recalls = {cls_list[i]: (float(cm[i, i] / cm[i].sum()) if cm[i].sum() > 0 else None) for i in range(k)}
     early_vals = [recalls[c] for c in (early_classes or []) if recalls.get(c) is not None]
     late_vals = [recalls[c] for c in (late_classes or []) if recalls.get(c) is not None]
+    mm_cls = early_classes if missing_mod_classes is None else missing_mod_classes
+    mm_rec_vals = [recalls[c] for c in (mm_cls or []) if recalls.get(c) is not None]
+    mm_f1_vals = [per_cls_f1[cls_map[c]] for c in (mm_cls or []) if c in cls_map]
     early_rec = sum(early_vals) / len(early_vals) if early_vals else None
     late_rec = sum(late_vals) / len(late_vals) if late_vals else None
+    missing_mod_rec = sum(mm_rec_vals) / len(mm_rec_vals) if mm_rec_vals else None
+    missing_mod_f1 = sum(mm_f1_vals) / len(mm_f1_vals) if mm_f1_vals else None
 
     cls_7 = [i for i, c in enumerate(cls_list) if c != 7]
     macro_f1_7cls = (sum(per_cls_f1[i] for i in cls_7) / len(cls_7)) if (len(cls_list) == 8 and 7 in cls_map and cls_7) else None
@@ -122,6 +128,10 @@ def eval_classification_metrics(
         "accuracy": float(acc),
         "early_recall": float(early_rec) if early_rec is not None else None,
         "late_recall": float(late_rec) if late_rec is not None else None,
+        "missing_mod_recall": float(missing_mod_rec) if missing_mod_rec is not None else None,
+        "missing_mod_f1": float(missing_mod_f1) if missing_mod_f1 is not None else None,
+        "per_class_recall": {str(c): (round(v, 6) if v is not None else None) for c, v in recalls.items()},
+        "per_class_f1": {str(cls_list[i]): round(per_cls_f1[i], 6) for i in range(k)},
         "worst_class_f1": float(worst_class_f1),
         "pred_gini": float(pred_gini),
         "excess_gini": float(excess_gini),
@@ -138,15 +148,17 @@ def eval_view_suite(
     classes: list[int],
     early_classes: list[int] | None = None,
     late_classes: list[int] | None = None,
+    missing_mod_classes: list[int] | None = None,
+    zero_support_by_tower: dict[str, list[int]] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate text, image, and paired views plus 3-view mean and worst-view summaries."""
+    """Evaluate text, image, and paired views plus 3-view mean, worst-view, and missing-modality recalls."""
     views = {
-        vw: eval_classification_metrics(logits_by_view[vw], labels, classes, early_classes, late_classes)
+        vw: eval_classification_metrics(logits_by_view[vw], labels, classes, early_classes, late_classes, missing_mod_classes)
         for vw in ("text", "image", "paired")
         if vw in logits_by_view
     }
     f1_vals = [views[vw]["macro_f1"] for vw in ("text", "image", "paired") if vw in views]
-    summary = {
+    summary: dict[str, Any] = {
         "view3_mean_f1": sum(f1_vals) / max(len(f1_vals), 1),
         "worst_view_f1": min(f1_vals) if f1_vals else 0.0,
     }
@@ -155,6 +167,14 @@ def eval_view_suite(
         lr = views["paired"]["late_recall"]
         if er is not None and lr is not None:
             summary["paired_worst_group_recall"] = min(er, lr)
+    zs_vals: list[float] = []
+    if zero_support_by_tower:
+        for tw in ("text", "image"):
+            zs_c = zero_support_by_tower.get(tw, [])
+            if zs_c and tw in views:
+                pcr = views[tw]["per_class_recall"]
+                zs_vals.extend(float(pcr[str(c)]) for c in zs_c if pcr.get(str(c)) is not None)
+    summary["zero_support_unimodal_recall"] = (sum(zs_vals) / len(zs_vals)) if zs_vals else None
     return {**views, "summary": summary}
 
 

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import random
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
 import torch
 import transformers
+
+from mnarm.core.io import sha256_bytes
 
 
 def seed_everything(seed: int, deterministic: bool = True) -> None:
@@ -81,22 +85,78 @@ def _git_metadata(repo_root: Path | None) -> dict[str, Any]:
         return {"git_commit": None, "git_dirty": None}
 
 
+def compute_run_fingerprint(
+    config: dict[str, Any],
+    dataset_hashes: dict[str, Any] | None = None,
+    *,
+    git_commit: str | None = None,
+    turbo_kernels: bool | None = None,
+) -> str:
+    """Hash normalized run config, numerical precision flags, git commit, and dataset/stage hashes."""
+    seed_val = config.get("seed")
+    dh = dataset_hashes or {}
+    eff_lr = float(config.get("lr", 0.0))
+    eff_turbo = (os.environ.get("MNARM_TURBO_KERNELS", "0") == "1") if turbo_kernels is None else bool(turbo_kernels)
+    payload = {
+        "dataset": str(config.get("dataset", "crisismmd")),
+        "protocol": str(config.get("protocol", "")).upper(),
+        "backbone": config.get("backbone"),
+        "model_id": config.get("model_id"),
+        "revision": config.get("revision"),
+        "model_override": config.get("model_override"),
+        "seed": seed_val,
+        "split_seed": seed_val if config.get("split_seed") is None else config.get("split_seed"),
+        "class_order_seed": seed_val if config.get("class_order_seed") is None else config.get("class_order_seed"),
+        "mnar_missing_rate": round(float(config.get("mnar_missing_rate", 1.0)), 8),
+        "lora_rank": config.get("lora_rank"),
+        "lora_alpha": config.get("lora_alpha"),
+        "epochs": config.get("epochs"),
+        "effective_batch_size": config.get("effective_batch_size"),
+        "micro_batch_size": config.get("micro_batch_size"),
+        "lr": round(eff_lr, 12),
+        "weight_decay": round(float(config.get("weight_decay", 0.0)), 12),
+        "shrinkage": str(config.get("shrinkage", "oas")),
+        "include_mg_clip": bool(config.get("include_mg_clip", True)),
+        "mg_clip_lr": round(float(config.get("mg_clip_lr", max(eff_lr, 5e-4))), 12),
+        "objectives": config.get("objectives"),
+        "use_amp": bool(config.get("use_amp", True)),
+        "deterministic": bool(config.get("deterministic", True)),
+        "turbo_kernels": eff_turbo,
+        "git_commit": git_commit or "nogit",
+        "dataset_manifest_sha256": dh.get("dataset_manifest_sha256"),
+        "stage_contract_sha256": dh.get("stage_contract_sha256"),
+    }
+    return sha256_bytes(json.dumps(payload, sort_keys=True).encode("utf8"))
+
+
 def build_run_lock(
     config: dict[str, Any],
     repo_root: Path | None = None,
     dataset_hashes: dict[str, Any] | None = None,
+    *,
+    status: str = "completed",
+    run_id: str | None = None,
+    completed_splits: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Capture full software, hardware, git, dataset, and config provenance."""
+    """Capture full software, hardware, git, dataset, run_id, and fingerprint provenance."""
     cuda_avail = torch.cuda.is_available()
     gpu_name = torch.cuda.get_device_name(0) if cuda_avail else "cpu"
     vram_gb = round(torch.cuda.get_device_properties(0).total_memory / 1e9, 2) if cuda_avail else 0.0
     git_info = _git_metadata(repo_root)
+    turbo = os.environ.get("MNARM_TURBO_KERNELS", "0") == "1"
+    rid = str(run_id or uuid.uuid4().hex)
+    fp = compute_run_fingerprint(config, dataset_hashes, git_commit=git_info["git_commit"], turbo_kernels=turbo)
     return {
-        "schema": "mnarm-run-lock-v1",
+        "schema": "mnarm-run-lock-v2",
+        "run_id": rid,
+        "run_fingerprint": fp,
+        "status": str(status),
+        "completed_splits": list(completed_splits or []),
         "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "allow_test": bool(config.get("allow_test", False)),
-        "turbo_kernels": os.environ.get("MNARM_TURBO_KERNELS", "0") == "1",
-        "effective_deterministic": bool(config.get("deterministic", True)) and (os.environ.get("MNARM_TURBO_KERNELS", "0") != "1"),
+        "use_amp": bool(config.get("use_amp", True)),
+        "turbo_kernels": turbo,
+        "effective_deterministic": bool(config.get("deterministic", True)) and (not turbo),
         "git_commit": git_info["git_commit"],
         "git_dirty": git_info["git_dirty"],
         "python_version": sys.version.split()[0],

@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
 
 import torch
 
-from mnarm.core import build_run_lock, load_yaml, seed_everything, write_json_atomic
+from mnarm.core import _git_metadata, build_run_lock, load_yaml, seed_everything, write_json_atomic
 from mnarm.data import PreprocessedTensorStore, load_benchmark_contracts
 from mnarm.data.replay_and_hashes import is_resume_config_and_lock_valid
 from mnarm.methods import PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
 from mnarm.models import MultimodalVLM
 from mnarm.runners.iccv_eval import evaluate_protocol_splits
 from mnarm.runners.iccv_report import render_protocol_report, write_ecosystem_master_summary, write_same_bank_suite_outputs
+from mnarm.runners.iccv_trajectory import record_stage_dev_snapshot, summarize_stage_trajectory
 from mnarm.runners.stage_ops import collect_masked_cal_bundle, collect_train_features_by_modality, train_lora_stage
 
 
@@ -107,9 +109,18 @@ def run_single_protocol_same_bank(
         str(config.get("dataset", "crisismmd")), seq_inputs, images_dir, config["protocol"], allow_test=allow_test, seed=seed,
         split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=float(config.get("mnar_missing_rate", 1.0)),
     )
-    lock_cfg = {**config, "allow_test": allow_test, **({"method_freeze": "CSS-CT-v4"} if allow_test else {})}
+    repo_root = Path(__file__).resolve().parents[3]
+    lock_cfg = {**config, "use_amp": bool(config.get("use_amp", True)), "allow_test": allow_test, **({"method_freeze": "CSS-CT-v4"} if allow_test else {})}
     out_dir.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(out_dir / "RUN_LOCK.json", build_run_lock(lock_cfg, repo_root=Path(__file__).resolve().parents[3], dataset_hashes=ds["hashes"]))
+    lock_start = build_run_lock(lock_cfg, repo_root=repo_root, dataset_hashes=ds["hashes"], status="in_progress")
+    write_json_atomic(out_dir / "RUN_LOCK.json", lock_start)
+    prov = {
+        "run_id": lock_start["run_id"], "run_fingerprint": lock_start["run_fingerprint"],
+        "git_commit": lock_start["git_commit"], "effective_deterministic": lock_start["effective_deterministic"],
+        "turbo_kernels": lock_start["turbo_kernels"], "effective_use_amp": bool(use_amp),
+        "dataset_manifest_sha256": ds["hashes"].get("dataset_manifest_sha256"),
+        "stage_contract_sha256": ds["hashes"].get("stage_contract_sha256"),
+    }
 
     st4 = ds["stages"][-1]
     seen = st4["seen_classes"]
@@ -117,15 +128,13 @@ def run_single_protocol_same_bank(
 
     exp_deltas: list[dict[str, torch.Tensor]] = []
     seq_mm_deltas: list[dict[str, torch.Tensor]] = []
-    bank, b0_bank, seq_bank, seq_mm_bank, seq_tce_bank, seq_lmnar_bank, seq_rep_bank, mg_bank, joint_bank = (
-        StreamingClassBank(), StreamingClassBank(), StreamingClassBank(), StreamingClassBank(),
-        StreamingClassBank(), StreamingClassBank(), StreamingClassBank(), StreamingClassBank(), StreamingClassBank(),
-    )
+    bank, b0_bank, seq_bank, seq_mm_bank, seq_tce_bank, seq_lmnar_bank, seq_rep_bank, mg_bank, joint_bank = (StreamingClassBank() for _ in range(9))
     pal = PALRLSClassifier(vlm.embed_dim, len(ds["orig_prompts"]), lam=1.0, seed=seed, auto_lam=True)
     seq_ft_state = seq_mm_state = seq_tce_state = seq_lmnar_state = seq_rep_state = mg_state = None
     mg_heads: dict[str, Any] = {}
     seen_so_far: list[int] = []
     fit_mask_hist: list[dict[str, Any]] = []
+    stage_snaps: list[dict[str, Any]] = []
     t0 = time.perf_counter()
 
     def _tr(init_s: dict[str, torch.Tensor] | None, recs: list[dict[str, Any]], cls_l: list[int], obj: str, t_idx: int, s_off: int, grp: list[dict[str, Any]] | None = None) -> dict[str, torch.Tensor]:
@@ -149,11 +158,7 @@ def run_single_protocol_same_bank(
         tf_b0_mod = tf_b0 if mod_recs is st["fit"] else _cached_base0_features(vlm, mod_recs, store, eff_eval_bs, use_amp, b0_cache)
         tf_b0_pair = tf_b0 if pair_recs is st["fit"] else _cached_base0_features(vlm, pair_recs, store, eff_eval_bs, use_amp, b0_cache)
         def _upd_b(b_obj: StreamingClassBank, tf_st: dict[str, torch.Tensor | None]) -> None:
-            b_obj.update_stage(
-                u_expert_t=tf_st["text_x"], u_base_t=tf_b0_mod["text_x"], y_t=tf_st["text_y"],
-                u_expert_i=tf_st["image_x"], u_base_i=tf_b0_mod["image_x"], y_i=tf_st["image_y"],
-                paired_base_t=tf_b0_pair["paired_t"], paired_base_i=tf_b0_pair["paired_i"],
-            )
+            b_obj.update_stage(u_expert_t=tf_st["text_x"], u_base_t=tf_b0_mod["text_x"], y_t=tf_st["text_y"], u_expert_i=tf_st["image_x"], u_base_i=tf_b0_mod["image_x"], y_i=tf_st["image_y"], paired_base_t=tf_b0_pair["paired_t"], paired_base_i=tf_b0_pair["paired_i"])
 
         _upd_b(b0_bank, tf_b0_mod)
         for m_views, (m_t, m_i, m_y) in tf_b0["by_mask"].items():
@@ -180,7 +185,7 @@ def run_single_protocol_same_bank(
             seq_rep_state = _tr(seq_rep_state, st["fit"] + st["buffer_before"], seen_so_far, "std_ce", t, 2000)
             _accumulate_stage_bank(seq_rep_bank, vlm, seq_rep_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
 
-        seq_tce_state = _tr(seq_tce_state, st["fit"], seen_so_far, "tower_ce", t, 1375)
+        seq_tce_state = _tr(seq_tce_state, st["fit"], seen_so_far, "tower_ce", t, 1500)
         _accumulate_stage_bank(seq_tce_bank, vlm, seq_tce_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
 
         seq_lmnar_state = _tr(seq_lmnar_state, st["fit"], seen_so_far, "l_mnar", t, 1500, grp=fit_mask_hist)
@@ -196,6 +201,13 @@ def run_single_protocol_same_bank(
                 eval_batch_size=eff_eval_bs, orig_prompts=ds["orig_prompts"],
             )
             _accumulate_stage_bank(mg_bank, vlm, mg_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
+        stage_snaps.append(record_stage_dev_snapshot(
+            stage_idx=t, ds=ds, seen_so_far=seen_so_far, old_classes=old_c, cal_recs_t=st["calibration_latest_views"],
+            exp_deltas=exp_deltas, bank=bank, seq_ft_state=seq_ft_state, seq_bank=seq_bank, seq_tce_state=seq_tce_state,
+            seq_lmnar_state=seq_lmnar_state, seq_lmnar_bank=seq_lmnar_bank, seq_rep_state=seq_rep_state,
+            mg_state=mg_state, mg_heads=mg_heads, vlm=vlm, protos_full=protos_full, store=store,
+            dev_cache=dev_cache, eff_eval_bs=eff_eval_bs, use_amp=use_amp, shrinkage=config.get("shrinkage"),
+        ))
         print(f"[{config['backbone']} {config['protocol']}] trained stage {t}/{len(ds['stages'])} ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     joint_recs = st4["fit"] + st4["joint_before"]
@@ -218,17 +230,20 @@ def run_single_protocol_same_bank(
         theta0_bank=b0_bank, seq_tce_state=seq_tce_state, seq_tce_bank=seq_tce_bank,
     )
     splits_spec: list[tuple[str, list[dict[str, Any]], dict[str, Any], dict[tuple[str, ...], torch.Tensor]]] = [
-        ("dev", dev_rows, {**config, "allow_test": False}, dev_cache),
+        ("dev", dev_rows, {**config, "use_amp": bool(config.get("use_amp", True)), "allow_test": False}, dev_cache),
     ]
     if allow_test and ds.get("test"):
         splits_spec.append(("test", [r for r in ds["test"] if int(r["label"]) in set(seen)], lock_cfg, {}))
-    split_outs = evaluate_protocol_splits(splits=splits_spec, **common_eval)
+    split_outs = evaluate_protocol_splits(
+        splits=splits_spec, provenance=prov, stage_trajectory=summarize_stage_trajectory(stage_snaps), **common_eval,
+    )
     payload_out = split_outs["dev"]
     write_json_atomic(out_dir / "ICCV_PROTOCOL_RESULTS.json", payload_out)
     render_protocol_report(payload_out, out_dir / "ICCV_PROTOCOL_REPORT.md")
     if "test" in split_outs:
         write_json_atomic(out_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", split_outs["test"])
         render_protocol_report(split_outs["test"], out_dir / "ICCV_PROTOCOL_TEST_REPORT.md")
+    write_json_atomic(out_dir / "RUN_LOCK.json", {**lock_start, "status": "completed", "completed_splits": list(split_outs.keys())})
     return payload_out
 
 
@@ -237,24 +252,25 @@ def _is_v21_valid(
     expected_cfg: dict[str, Any] | None = None,
     expected_hashes: dict[str, Any] | None = None,
     run_lock_path: Path | None = None,
+    *,
+    expected_split: str | None = None,
+    expected_git_commit: str | None = None,
+    expected_turbo: bool | None = None,
 ) -> dict[str, Any] | None:
     if not p_json.is_file():
         return None
     cached_p = json.loads(p_json.read_text(encoding="utf8"))
-    arms = cached_p.get("arms", {})
-    tsvm_rg = arms.get("tsvm", {}).get("regimes", {})
+    arms, tsvm_rg = cached_p.get("arms", {}), cached_p.get("arms", {}).get("tsvm", {}).get("regimes", {})
     ok = (
         cached_p.get("schema") == "mnarm-iccv-protocol-v4"
-        and "seq_magmax" in arms
-        and "seq_tower_ce" in arms
-        and "theta0_frozen" in arms
+        and (expected_split is None or cached_p.get("split") == expected_split)
+        and "seq_magmax" in arms and "seq_tower_ce" in arms and "theta0_frozen" in arms
         and "css_raw_frame" in cached_p.get("ablation_tsvm", {})
-        and "ncm" in tsvm_rg
-        and "oas_lda" in tsvm_rg
+        and "ncm" in tsvm_rg and "oas_lda" in tsvm_rg
         and "balanced_ece" in tsvm_rg.get("raw", {}).get("paired", {})
         and "cone_scale_p" in tsvm_rg.get("zero_mnar", {}).get("diagnostics", {}).get("towers", {}).get("text", {})
     )
-    if ok and not is_resume_config_and_lock_valid(cached_p.get("config", {}), expected_cfg, expected_hashes, run_lock_path):
+    if ok and not is_resume_config_and_lock_valid(cached_p.get("config", {}), expected_cfg, expected_hashes, run_lock_path, cached_provenance=cached_p.get("provenance"), expected_split=expected_split, expected_git_commit=expected_git_commit, expected_turbo=expected_turbo):
         return None
     return cached_p if ok else None
 
@@ -272,37 +288,29 @@ def run_iccv_same_bank(
     protos = [str(p).upper() for p in (protocols or ("P4", "P3", "P2", "P1"))]
     device, backbone = str(config.get("device", "cuda" if torch.cuda.is_available() else "cpu")), str(config["backbone"])
     out_dir.mkdir(parents=True, exist_ok=True)
-    ds_name = str(config.get("dataset", "crisismmd"))
-    seed_i, mnar_r = int(config.get("seed", 11)), float(config.get("mnar_missing_rate", 1.0))
-    base_ds = load_benchmark_contracts(
-        ds_name, seq_inputs, images_dir, "P4", allow_test=allow_test, seed=seed_i,
-        split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=mnar_r,
-    )
+    ds_name, seed_i, mnar_r = str(config.get("dataset", "crisismmd")), int(config.get("seed", 11)), float(config.get("mnar_missing_rate", 1.0))
+    base_ds = load_benchmark_contracts(ds_name, seq_inputs, images_dir, "P4", allow_test=allow_test, seed=seed_i, split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=mnar_r)
     eff_rev = None if model_override else config.get("revision")
     vlm = vlm or MultimodalVLM(backbone, model_override or config["model_id"], device=device, rank=int(config["lora_rank"]), alpha=int(config["lora_alpha"]), revision=eff_rev, local_files_only=bool(model_override))
     protos_full, unseen_protos = vlm.encode_prompts(base_ds["orig_prompts"]), vlm.encode_prompts(base_ds["unseen_prompts"])
     store = store or PreprocessedTensorStore(base_ds["lookup"], vlm, max_cached_images=int(config.get("max_cached_images", 25000)), workers=int(config.get("workers", 0)))
-    dev_cache: dict[tuple[str, ...], torch.Tensor] = {}
-    base0_cache: dict[str, dict[str, torch.Tensor]] = {"text": {}, "image": {}}
+    dev_cache, base0_cache, per_proto, per_proto_test = {}, {"text": {}, "image": {}}, {}, {}
+    git_c, turbo_b = _git_metadata(Path(__file__).resolve().parents[3])["git_commit"], os.environ.get("MNARM_TURBO_KERNELS", "0") == "1"
 
-    per_proto: dict[str, dict[str, Any]] = {}
-    per_proto_test: dict[str, dict[str, Any]] = {}
     for p in protos:
         p_out = out_dir / f"{backbone}_{p.lower()}"
-        pcfg = {**config, "protocol": p, "revision": eff_rev, "experiment": f"iccv_same_bank_{ds_name}_{backbone}_{p.lower()}", **({"model_override": model_override} if model_override else {})}
+        pcfg = {**config, "protocol": p, "revision": eff_rev, "use_amp": bool(config.get("use_amp", True)), "experiment": f"iccv_same_bank_{ds_name}_{backbone}_{p.lower()}", **({"model_override": model_override} if model_override else {})}
         p_hashes = (base_ds["hashes"] if p == "P4" else load_benchmark_contracts(ds_name, seq_inputs, images_dir, p, allow_test=allow_test, seed=seed_i, split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=mnar_r)["hashes"]) if resume else None
-        c_dev = _is_v21_valid(p_out / "ICCV_PROTOCOL_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json") if resume else None
-        c_tst = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json") if (resume and allow_test) else None
+        c_dev = _is_v21_valid(p_out / "ICCV_PROTOCOL_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="dev", expected_git_commit=git_c, expected_turbo=turbo_b) if resume else None
+        c_tst = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b) if (resume and allow_test) else None
         if c_dev is not None and ((not allow_test) or (c_tst is not None)):
             per_proto[p] = c_dev
             if c_tst is not None:
                 per_proto_test[p] = c_tst
         else:
             per_proto[p] = run_single_protocol_same_bank(pcfg, seq_inputs, images_dir, p_out, vlm, protos_full, unseen_protos, store, dev_cache, base0_cache=base0_cache, confirm_freeze=allow_test)
-            if allow_test:
-                loaded_t = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json")
-                if loaded_t is not None:
-                    per_proto_test[p] = loaded_t
+            if allow_test and (loaded_t := _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json")):
+                per_proto_test[p] = loaded_t
         if write_suite:
             write_same_bank_suite_outputs(config, per_proto, out_dir, split_name="dev")
             if allow_test and per_proto_test:
@@ -328,12 +336,10 @@ def main() -> None:
     args = ap.parse_args()
     cfg = load_yaml(args.config)
     for k_arg, k_cfg in (("seed", "seed"), ("split_seed", "split_seed"), ("class_order_seed", "class_order_seed"), ("mnar_missing_rate", "mnar_missing_rate")):
-        val = getattr(args, k_arg)
-        if val is not None:
-            cfg[k_cfg] = val
+        if getattr(args, k_arg) is not None:
+            cfg[k_cfg] = getattr(args, k_arg)
     summary = run_iccv_same_bank(cfg, args.seq_inputs, args.images, args.out, protocols=args.protocols, resume=args.resume, model_override=args.model_path, write_suite=not args.skip_suite_summary, confirm_freeze=args.confirm_freeze)
-    p_done = list(summary["protocols"].keys()) if isinstance(summary["protocols"], dict) else list(summary["protocols"])
-    print(f"[ICCV SAME-BANK DONE] {summary['backbone']} -> {p_done}")
+    print(f"[ICCV SAME-BANK DONE] {summary['backbone']} -> {list(summary['protocols'].keys()) if isinstance(summary['protocols'], dict) else list(summary['protocols'])}")
 
 
 if __name__ == "__main__":

@@ -42,11 +42,12 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
     del seed_groups
     split_mode = select_strict_split([sd for s in seeds for sd in by_seed_all[s]])
     by_seed: dict[int, dict[tuple[str, str, str], dict[str, Any]]] = {s: {} for s in seeds}
+    rejected: list[str] = []
     for s in seeds:
         for sd in by_seed_all[s]:
-            by_seed[s].update(collect_proto_jsons(sd, split_name=split_mode))
+            by_seed[s].update(collect_proto_jsons(sd, split_name=split_mode, expected_seed=s, rejected_out=rejected))
 
-    is_balanced, common_cells, all_cells, unbal_methods = audit_group_method_balance(by_seed)
+    is_balanced, common_cells, all_cells, unbal_methods = audit_group_method_balance(by_seed, rejected_artifacts=rejected)
     per_seed_counts = {str(s): len(by_seed[s]) for s in seeds}
     warn = ""
     if not is_balanced:
@@ -70,6 +71,7 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
         "split_mode": split_mode,
         "balanced": is_balanced,
         "unbalanced_methods": unbal_methods,
+        "rejected_artifacts": rejected,
         "n_common_cells": len(common_cells),
         "n_union_cells": len(all_cells),
         "per_seed_counts": per_seed_counts,
@@ -116,7 +118,7 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
     return summary_json
 
 
-def _collect_seeded_jsons(supp_root: Path, split_mode: str) -> dict[tuple[int, str, str, str], dict[str, Any]]:
+def _collect_seeded_jsons(supp_root: Path, split_mode: str, rejected_out: list[str] | None = None) -> dict[tuple[int, str, str, str], dict[str, Any]]:
     seeded: dict[tuple[int, str, str, str], dict[str, Any]] = {}
     ms_root = supp_root / "multiseed"
     if ms_root.is_dir():
@@ -125,10 +127,10 @@ def _collect_seeded_jsons(supp_root: Path, split_mode: str) -> dict[tuple[int, s
             if not m:
                 continue
             s_id = int(m.group(1))
-            for (ds, bb, pr), d in collect_proto_jsons(sd, split_name=split_mode).items():
+            for (ds, bb, pr), d in collect_proto_jsons(sd, split_name=split_mode, expected_seed=s_id, rejected_out=rejected_out).items():
                 seeded[(s_id, ds, bb, pr)] = d
     for sub in ("scaling_b32", "scaling_l14", "ood_general"):
-        for (ds, bb, pr), d in collect_proto_jsons(supp_root / sub, split_name=split_mode).items():
+        for (ds, bb, pr), d in collect_proto_jsons(supp_root / sub, split_name=split_mode, expected_seed=11, rejected_out=rejected_out).items():
             seeded.setdefault((11, ds, bb, pr), d)
     return seeded
 
@@ -136,24 +138,25 @@ def _collect_seeded_jsons(supp_root: Path, split_mode: str) -> dict[tuple[int, s
 def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
     sub_roots = [p for p in [supp_root / "scaling_b32", supp_root / "scaling_l14", supp_root / "ood_general"] if p.is_dir()]
     split_mode = select_strict_split(sub_roots or [supp_root])
-    seeded = _collect_seeded_jsons(supp_root, split_mode=split_mode)
+    rejected_2: list[str] = []
+    seeded = _collect_seeded_jsons(supp_root, split_mode=split_mode, rejected_out=rejected_2)
     b32_rows = {k: v for k, v in seeded.items() if k[2] == "clip_b32"}
     b16_rows = {k: v for k, v in seeded.items() if k[2] == "clip_b16"}
     l14_rows = {k: v for k, v in seeded.items() if k[2] == "clip_l14"}
     sig_rows = {k: v for k, v in seeded.items() if k[2] == "siglip_b16"}
     ood_rows = {k: v for k, v in seeded.items() if k[1] == "scienceqa_mm8"}
-    if not b32_rows and not l14_rows and not ood_rows:
+    if not b32_rows and not l14_rows and not ood_rows and not rejected_2:
         return {}
 
     lines = [f"# Piece 2: Architecture Diversity & Out-of-Domain (`split={split_mode}`)\n"]
-    res_json: dict[str, Any] = {"split_mode": split_mode, "scaling_b32": {}, "scaling_l14": {}, "ood_scienceqa": {}}
+    res_json: dict[str, Any] = {"split_mode": split_mode, "rejected_artifacts": rejected_2, "scaling_b32": {}, "scaling_l14": {}, "ood_scienceqa": {}}
     if b32_rows or l14_rows:
         by_bb_2a = {
             bb_k: {(s, ds, pr): r for (s, ds, _, pr), r in d.items()}
             for bb_k, d in (("b32", b32_rows), ("b16", b16_rows), ("l14", l14_rows), ("sig", sig_rows))
             if d
         }
-        balanced_2a, common_2a, all_2a, unbal_2a = audit_group_method_balance(by_bb_2a)
+        balanced_2a, common_2a, all_2a, unbal_2a = audit_group_method_balance(by_bb_2a, rejected_artifacts=rejected_2)
         res_json["balanced_2a"], res_json["unbalanced_methods_2a"] = balanced_2a, unbal_2a
         lines.append(f"## 2A. Architecture Diversity & Scaling across Strict Matched Cells (n_common={len(common_2a)}/{len(all_2a)}, balanced={balanced_2a}, Paired Macro-F1 %)\n")
         lines.append("| Arm | B/32 Raw / +NCM / **CSS-CT** | B/16 Raw / +NCM / **CSS-CT** | L/14 Raw / +NCM / **CSS-CT** | SigLIP CSS-CT | P3/P4 CSS-CT (B/32 / B/16 / L/14 / Sig) |")
@@ -228,12 +231,13 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     rates = sorted(rate_dirs)
     split_mode = select_strict_split([rd for r in rates for rd in rate_dirs[r]])
     by_rate: dict[int, dict[tuple[str, str, str], dict[str, Any]]] = {r: {} for r in rates}
+    rejected_3: list[str] = []
     for r in rates:
         for rd in rate_dirs[r]:
-            by_rate[r].update(collect_proto_jsons(rd, split_name=split_mode))
+            by_rate[r].update(collect_proto_jsons(rd, split_name=split_mode, expected_rate_pct=r, rejected_out=rejected_3))
 
     track_pairs = tuple((a, rg) for a, rg, *_ in SWEEP_TRACKS)
-    is_balanced, common_p34, all_p34, unbal_p34 = audit_group_method_balance(by_rate, proto_filter=("P3", "P4"), arm_reg_pairs=track_pairs)
+    is_balanced, common_p34, all_p34, unbal_p34 = audit_group_method_balance(by_rate, proto_filter=("P3", "P4"), arm_reg_pairs=track_pairs, rejected_artifacts=rejected_3)
     lines = [
         f"# Piece 3: MNAR Missingness Severity Sweep (split={split_mode}, balanced={is_balanced}, n_common_p34={len(common_p34)}/{len(all_p34)})\n",
         "> Schedule- and Exposure-Matched Causal Control (`P3/P4`): class schedule `[2,2,2,2]` and `1x` fit observations per unique UID stay strictly constant across `rho`.\n",
@@ -269,7 +273,7 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     (out_dir / "ICCV_SUPP_PIECE3_MNAR_SWEEP.tex").write_text(tex3, encoding="utf8")
     save_mnar_sweep_figure(rates, series, out_dir)
     json_series = {lbl: {k: [round(v, 4) if v == v else None for v in vs] for k, vs in d.items()} for lbl, d in series.items()}
-    return {"rates_pct": rates, "split_mode": split_mode, "balanced": is_balanced, "unbalanced_methods": unbal_p34, "n_common_p34": len(common_p34), "series": json_series}
+    return {"rates_pct": rates, "split_mode": split_mode, "balanced": is_balanced, "unbalanced_methods": unbal_p34, "rejected_artifacts": rejected_3, "n_common_p34": len(common_p34), "series": json_series}
 
 
 def write_supplementary_suite(supp_root: Path) -> Path:

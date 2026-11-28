@@ -77,7 +77,7 @@ def build() -> None:
             #@title Configuration {{ display-mode: "form" }}
             REPO_GIT_URL = {DEFAULT_GIT_URL!r}  # @param {{type:"string"}}
             REPO_BRANCH = "main"  # @param {{type:"string"}}
-            CONFIRM_FREEZE_TEST = True  # @param {{type:"boolean"}}
+            CONFIRM_FREEZE_TEST = False  # @param {{type:"boolean"}}
             RUN_CRISISMMD = True  # @param {{type:"boolean"}}
             RUN_DMD = True  # @param {{type:"boolean"}}
             RUN_INCIDENTS_VQA = True  # @param {{type:"boolean"}}
@@ -358,9 +358,6 @@ def build() -> None:
                         if not fp.is_file() or hashlib.sha256(fp.read_bytes()).hexdigest() != exp:
                             raise RuntimeError(f"CrisisMMD contract verification failed for {{fn}}")
 
-                if not CONFIRM_FREEZE_TEST:
-                    test_only = {{r["image"] for r in manifest["rows"]["test"]}} - req_set
-                    sum(1 for rel_t in test_only if (IMG_DIR / rel_t).is_file() and ((IMG_DIR / rel_t).unlink() or True))
                 req_imgs = sorted(p for p in req_set if not (IMG_DIR / p).is_file())
                 if req_imgs:
                     hf_lfs_batch_download("QCRI/CrisisMMD", "{CRISISMMA_HF_REV}", req_imgs, IMG_DIR, hf_token=hf_tok)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -55,25 +56,72 @@ def fmt_f(x: float | None) -> str:
     return f"{x:.2f}" if (x is not None and x == x) else "--"
 
 
-def collect_proto_jsons(root: Path, split_name: str = "test") -> dict[tuple[str, str, str], dict[str, Any]]:
-    """Collect protocol JSONs strictly for ONE split ('test' or 'dev') — never cross-fallback."""
+def collect_proto_jsons(
+    root: Path,
+    split_name: str = "test",
+    *,
+    expected_seed: int | None = None,
+    expected_rate_pct: int | None = None,
+    rejected_out: list[str] | None = None,
+    required_schema: str = "mnarm-iccv-protocol-v4",
+    raise_on_conflict: bool = True,
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Collect schema-verified, lock-verified, seed-matched protocol JSONs for ONE split ('test' or 'dev')."""
     if not root.is_dir():
         return {}
     fname = "ICCV_PROTOCOL_TEST_RESULTS.json" if split_name == "test" else "ICCV_PROTOCOL_RESULTS.json"
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
     for p in sorted(root.rglob(fname)):
         d = json.loads(p.read_text(encoding="utf8"))
-        if str(d.get("split", split_name)) != split_name:
+        if d.get("schema") != required_schema:
+            if rejected_out is not None:
+                rejected_out.append(f"{p.as_posix()}:schema={d.get('schema')!r}")
             continue
-        c = d["config"]
-        out[(str(c.get("dataset", "crisismmd")), str(c["backbone"]), str(c["protocol"]))] = d
+        if str(d.get("split", split_name)) != split_name:
+            if rejected_out is not None:
+                rejected_out.append(f"{p.as_posix()}:split={d.get('split')!r}")
+            continue
+        c = d.get("config", {})
+        if expected_seed is not None and ("seed" not in c or int(c["seed"]) != int(expected_seed)):
+            if rejected_out is not None:
+                rejected_out.append(f"{p.as_posix()}:seed={c.get('seed')!r}!={expected_seed}")
+            continue
+        if expected_rate_pct is not None and int(round(float(c.get("mnar_missing_rate", 1.0)) * 100)) != int(expected_rate_pct):
+            if rejected_out is not None:
+                rejected_out.append(f"{p.as_posix()}:rate!={expected_rate_pct}")
+            continue
+        m_dir = re.match(r"^(.+)_(p[1-4])$", p.parent.name, re.I)
+        if m_dir and (str(c.get("backbone", "")).lower() != m_dir.group(1).lower() or str(c.get("protocol", "")).lower() != m_dir.group(2).lower()):
+            if rejected_out is not None:
+                rejected_out.append(f"{p.as_posix()}:path_mismatch")
+            continue
+        lk_p = p.parent / "RUN_LOCK.json"
+        if lk_p.is_file():
+            lk = json.loads(lk_p.read_text(encoding="utf8"))
+            prov = d.get("provenance", {})
+            c_sp = lk.get("completed_splits")
+            bad_lk = (
+                lk.get("status") != "completed"
+                or (isinstance(c_sp, list) and split_name not in c_sp)
+                or (isinstance(prov, dict) and prov.get("run_id") != lk.get("run_id"))
+                or (isinstance(prov, dict) and prov.get("run_fingerprint") != lk.get("run_fingerprint"))
+                or not isinstance(prov, dict)
+            )
+            if bad_lk:
+                if rejected_out is not None:
+                    rejected_out.append(f"{p.as_posix()}:lock_mismatch")
+                continue
+        key = (str(c.get("dataset", "crisismmd")), str(c["backbone"]), str(c["protocol"]))
+        if raise_on_conflict and key in out and out[key] != d:
+            raise ValueError(f"Conflicting duplicate protocol JSONs for {key} under {root}: {p}")
+        out[key] = d
     return out
 
 
 def select_strict_split(groups: list[Path]) -> str:
     """Choose 'test' only if every non-empty group has test JSONs (or any test JSON exists without complete dev)."""
-    has_test = [bool(collect_proto_jsons(g, "test")) for g in groups]
-    has_dev = [bool(collect_proto_jsons(g, "dev")) for g in groups]
+    has_test = [bool(collect_proto_jsons(g, "test", raise_on_conflict=False)) for g in groups]
+    has_dev = [bool(collect_proto_jsons(g, "dev", raise_on_conflict=False)) for g in groups]
     if any(has_test):
         if all(has_test):
             return "test"
@@ -97,11 +145,12 @@ def audit_group_method_balance(
     regimes: tuple[str, ...] = SUPP_CHECK_REGIMES,
     proto_filter: tuple[str, ...] | None = None,
     arm_reg_pairs: tuple[tuple[str, str], ...] | None = None,
+    rejected_artifacts: list[str] | None = None,
 ) -> tuple[bool, set[Any], set[Any], list[str]]:
-    """Verify exact cell intersection AND per-(arm, regime) completeness across all groups."""
+    """Verify exact cell intersection, per-(arm, regime) completeness, and cross-run provenance consistency."""
     groups = list(by_group.keys())
     if not groups:
-        return False, set(), set(), []
+        return False, set(), set(), (["rejected_artifacts"] if rejected_artifacts else [])
     filt = {
         g: ({k: r for k, r in by_group[g].items() if k[-1] in proto_filter} if proto_filter else by_group[g])
         for g in groups
@@ -111,6 +160,20 @@ def audit_group_method_balance(
     common_cells = set.intersection(*sets)
     cells_ok = bool(common_cells) and all(s == all_cells for s in sets)
     unbalanced: list[str] = []
+    if rejected_artifacts:
+        unbalanced.append(f"rejected_count:{len(rejected_artifacts)}")
+    commits = {str(r.get("provenance", {}).get("git_commit")) for d in filt.values() for r in d.values() if r.get("provenance", {}).get("git_commit")}
+    if len(commits) > 1:
+        unbalanced.append("provenance:mixed_git_commit")
+    by_ds_manifest: dict[str, set[str]] = {}
+    for d in filt.values():
+        for r in d.values():
+            mh = r.get("provenance", {}).get("dataset_manifest_sha256")
+            if mh:
+                by_ds_manifest.setdefault(str(r.get("config", {}).get("dataset", "crisismmd")), set()).add(str(mh))
+    for ds_k, mset in sorted(by_ds_manifest.items()):
+        if len(mset) > 1:
+            unbalanced.append(f"provenance:manifest_mismatch:{ds_k}")
     pairs = arm_reg_pairs if arm_reg_pairs is not None else tuple((a, rg) for a in arms for rg in regimes)
     for arm, rg in pairs:
         g_sets = [{k for k, r in filt[g].items() if cell_val(r, arm, rg) is not None} for g in groups]
