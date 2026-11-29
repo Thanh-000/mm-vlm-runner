@@ -16,7 +16,7 @@ from mnarm.methods import (
     mg_clip_eval_logits,
 )
 from mnarm.models import MultimodalVLM, proto_logits
-from mnarm.runners.iccv_arm_fit import fit_css_ct_with_reanchor
+from mnarm.runners.iccv_arm_fit import fit_bank_head_pair, fit_css_ct_with_reanchor
 from mnarm.runners.stage_ops import (
     collect_masked_cal_bundle,
     encode_prompts_under_payload,
@@ -31,6 +31,7 @@ def _eval_snap(
     g1_cls: list[int],
     old_cls: list[int],
     mm_cls: list[int],
+    zs_cls: list[int],
 ) -> dict[str, Any]:
     m = eval_classification_metrics(
         zp, y_dev, seen,
@@ -39,12 +40,15 @@ def _eval_snap(
         missing_mod_classes=mm_cls,
     )
     g1_f1s = [m["per_class_f1"][str(c)] for c in g1_cls if str(c) in m["per_class_f1"]]
+    zs_recs = [float(m["per_class_recall"][str(c)]) for c in zs_cls if m["per_class_recall"].get(str(c)) is not None]
     return {
         "seen_paired_f1": round(float(m["macro_f1"]), 6),
         "g1_anchor_f1": round(sum(g1_f1s) / len(g1_f1s), 6) if g1_f1s else None,
         "g1_anchor_recall": round(float(m["early_recall"]), 6) if m["early_recall"] is not None else None,
         "old_classes_recall": round(float(m["late_recall"]), 6) if m["late_recall"] is not None else None,
         "missing_mod_recall": round(float(m["missing_mod_recall"]), 6) if m["missing_mod_recall"] is not None else None,
+        "zero_support_paired_recall": round(sum(zs_recs) / len(zs_recs), 6) if zs_recs else None,
+        "per_class_f1": dict(m["per_class_f1"]),
     }
 
 
@@ -82,7 +86,18 @@ def record_stage_dev_snapshot(
 
     g1_cls = [int(c) for c in ds["stages"][0]["seen_classes"] if int(c) in seen_set]
     old_c = [int(c) for c in old_classes if int(c) in seen_set]
-    mm_cls = [int(c) for c in seen if int(c) in set(ds.get("early_classes", []))]
+    stages_upto = ds["stages"][: int(stage_idx) + 1]
+    bm_upto = [r for st in stages_upto for r in st.get("bank_new_mod", st.get("fit", ()))]
+    supp_cls = {str(c): {"text": 0, "image": 0} for c in seen}
+    for r in bm_upto:
+        c_key = str(int(r["label"]))
+        if c_key in supp_cls:
+            for tw in r.get("mask", ()):
+                if tw in supp_cls[c_key]:
+                    supp_cls[c_key][tw] += 1
+    init_inc_cls = sorted({int(r["label"]) for st in stages_upto for r in st.get("fit", ()) if int(r["label"]) in seen_set and len(r.get("mask", ())) < 2})
+    zs_by_tw = {"text": [c for c in seen if supp_cls[str(c)]["text"] == 0], "image": [c for c in seen if supp_cls[str(c)]["image"] == 0]}
+    cur_zs_cls = sorted(set(zs_by_tw["text"]) | set(zs_by_tw["image"]))
     tsvm_d = exp_deltas[0] if len(exp_deltas) == 1 else merge_task_deltas(exp_deltas, "tsvm", rank_per_task=int(getattr(vlm, "rank", 8)))
     _, _, cal0_fx_t = collect_masked_cal_bundle(
         vlm=vlm, kind="lora", payload={}, cal_recs=cal_recs_t, store=store,
@@ -111,40 +126,51 @@ def record_stage_dev_snapshot(
         zt, zi = proto_logits(dt, protos_raw, seen, vlm.logit_scale), proto_logits(di, protos_raw, seen, vlm.logit_scale)
         cross = {"text": zt, "image": zi, "paired": 0.5 * (zt + zi)}
         raw_l = mg_clip_eval_logits(dt, di, cross, mgh, seen, vlm.logit_scale) if mgh is not None else cross
-        tracks[f"{aname}:raw"] = _eval_snap(raw_l["paired"], dy, seen, g1_cls, old_c, mm_cls)
+        tracks[f"{aname}:raw"] = _eval_snap(raw_l["paired"], dy, seen, g1_cls, old_c, init_inc_cls, cur_zs_cls)
 
         if bnk is not None and aname in ("tsvm", "seq_ft", "seq_lmnar"):
-            zn_h, re_t, re_i = fit_css_ct_with_reanchor(
-                bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True,
-                vlm=vlm, kind=akind, payload=apayload, train_recs=[], streaming_bank=bnk, store=store,
+            pair = fit_bank_head_pair(
+                vlm=vlm, kind=akind, payload=apayload, streaming_bank=bnk, store=store,
                 orig_prompts=ds["orig_prompts"], protos_full=protos_full, seen_classes=seen,
                 eval_batch_size=eff_eval_bs, use_amp=use_amp, shrinkage=shrinkage, cal_recs=cal_recs_t, cal0_fx=cal0_fx_t,
             )
-            zn_l = zn_h.predict_views(apply_reanchor(dt, re_t), apply_reanchor(di, re_i))
-            tracks[f"{aname}:zero_mnar"] = _eval_snap(zn_l["paired"], dy, seen, g1_cls, old_c, mm_cls)
+            zn_l = pair["zn_head"].predict_views(apply_reanchor(dt, pair["re_t"]), apply_reanchor(di, pair["re_i"]))
+            tracks[f"{aname}:zero_mnar"] = _eval_snap(zn_l["paired"], dy, seen, g1_cls, old_c, init_inc_cls, cur_zs_cls)
             if aname == "tsvm":
-                ncm_h = SelfNormalizedBayesTransportHead(bridge_mode="none_zero_shot", partial_cov_mode="isotropic_vmf", shrinkage=shrinkage)
-                b_raw = bnk.canonical_stats(seen)
-                ncm_h.fit_from_sufficient_stats(b_raw["towers"], None, None, protos_full, seen, fallback_scale=vlm.logit_scale, paired_moments=b_raw["paired_moments"])
-                tracks["tsvm:ncm"] = _eval_snap(ncm_h.predict_views(dt, di)["paired"], dy, seen, g1_cls, old_c, mm_cls)
+                tracks["tsvm:ncm"] = _eval_snap(pair["ncm_head"].predict_views(dt, di)["paired"], dy, seen, g1_cls, old_c, init_inc_cls, cur_zs_cls)
 
-    return {"stage": int(stage_idx), "seen_classes": seen, "g1_classes": g1_cls, "old_classes": old_c, "tracks": tracks}
+    ledger = {"support_by_class": supp_cls, "initial_incomplete_classes": init_inc_cls, "zero_support_by_tower": zs_by_tw}
+    return {"stage": int(stage_idx), "seen_classes": seen, "g1_classes": g1_cls, "old_classes": old_c, "stage_support_ledger": ledger, "tracks": tracks}
 
 
 def summarize_stage_trajectory(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
-    """Summarize mean seen F1 and maximum G1 anchor forgetting across sequential stages."""
+    """Summarize mean seen F1, Stage-1 delta, and non-negative peak forgetting across stages."""
     t_names = sorted({tk for s in snapshots for tk in s.get("tracks", {})})
     summary: dict[str, dict[str, Any]] = {}
+    _peak_drop = lambda xs: max((max(xs[: i + 1]) - xs[i] for i in range(len(xs))), default=0.0)
     for tn in t_names:
         seq = [s["tracks"][tn] for s in snapshots if tn in s.get("tracks", {})]
         f1s = [r["seen_paired_f1"] for r in seq if r.get("seen_paired_f1") is not None]
         g1f = [r["g1_anchor_f1"] for r in seq if r.get("g1_anchor_f1") is not None]
         g1r = [r["g1_anchor_recall"] for r in seq if r.get("g1_anchor_recall") is not None]
+        all_cls = sorted({ck for r in seq for ck in r.get("per_class_f1", {})})
+        c_drops = []
+        for ck in all_cls:
+            c_vals = [float(r["per_class_f1"][ck]) for r in seq if ck in r.get("per_class_f1", {})]
+            if c_vals:
+                c_drops.append(_peak_drop(c_vals))
         summary[tn] = {
             "mean_seen_paired_f1": round(sum(f1s) / len(f1s), 6) if f1s else None,
             "stage1_g1_f1": g1f[0] if g1f else None,
             "final_g1_f1": g1f[-1] if g1f else None,
-            "max_g1_forgetting_f1": round(max((g1f[0] - v for v in g1f[1:]), default=0.0), 6) if g1f else None,
-            "max_g1_forgetting_recall": round(max((g1r[0] - v for v in g1r[1:]), default=0.0), 6) if g1r else None,
+            "g1_delta_from_stage1_f1": round(g1f[-1] - g1f[0], 6) if g1f else None,
+            "g1_delta_from_stage1_recall": round(g1r[-1] - g1r[0], 6) if g1r else None,
+            "max_g1_peak_drop_f1": round(_peak_drop(g1f), 6) if g1f else None,
+            "max_g1_peak_drop_recall": round(_peak_drop(g1r), 6) if g1r else None,
+            "max_g1_forgetting_f1": round(_peak_drop(g1f), 6) if g1f else None,
+            "max_g1_forgetting_recall": round(_peak_drop(g1r), 6) if g1r else None,
+            "all_cohorts_max_peak_drop_f1": round(max(c_drops), 6) if c_drops else None,
+            "all_cohorts_mean_peak_drop_f1": round(sum(c_drops) / len(c_drops), 6) if c_drops else None,
+            "cohort_scope_note": "G1 metrics track Stage-1 classes only; all_cohorts_* tracks peak drop across every seen class.",
         }
     return {"stages": snapshots, "summary": summary}

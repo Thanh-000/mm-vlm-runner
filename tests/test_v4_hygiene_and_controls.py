@@ -305,15 +305,27 @@ def test_rng_isolation_mask_cache_ablation_and_strict_resume(tmp_path: Path) -> 
 
 
 def test_supplementary_piece1_never_mixes_dev_and_test(tmp_path: Path) -> None:
-    def _mk_rec(f1: float, sp: str, seed_v: int) -> dict:
-        return {"schema": "mnarm-iccv-protocol-v4", "split": sp, "config": {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v}, "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": f1}}, "ncm": {"paired": {"macro_f1": f1}}, "cal_bias": {"paired": {"macro_f1": f1}}, "zero_mnar": {"paired": {"macro_f1": f1}}}}}}
+    def _write_cell(cell_dir: Path, f1: float, sp: str, seed_v: int) -> None:
+        cell_dir.mkdir(parents=True, exist_ok=True)
+        rid, fp = f"rid_dmd_{seed_v}_{sp}", f"fp_dmd_{seed_v}_{sp}"
+        dh = {"dataset_manifest_sha256": "m_dmd", "stage_contract_sha256": "s_dmd_P4"}
+        rec = {
+            "schema": "mnarm-iccv-protocol-v4", "split": sp,
+            "config": {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v},
+            "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
+            "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": f1}}, "ncm": {"paired": {"macro_f1": f1}}, "cal_bias": {"paired": {"macro_f1": f1}}, "zero_mnar": {"paired": {"macro_f1": f1}}}}},
+        }
+        fname = "ICCV_PROTOCOL_TEST_RESULTS.json" if sp == "test" else "ICCV_PROTOCOL_RESULTS.json"
+        (cell_dir / fname).write_text(json.dumps(rec), encoding="utf8")
+        (cell_dir / "RUN_LOCK.json").write_text(json.dumps({
+            "schema": "mnarm-run-lock-v2", "status": "completed", "allow_test": (sp == "test"),
+            "completed_splits": [sp], "run_id": rid, "run_fingerprint": fp,
+            "git_commit": "mock_commit_v4", "dataset_hashes": dh,
+        }), encoding="utf8")
 
     ms = tmp_path / "multiseed" / "dmd"
-    s11 = ms / "seed_11" / "clip_b16_same_bank" / "clip_b16_p4"
-    s22 = ms / "seed_22" / "clip_b16_same_bank" / "clip_b16_p4"
-    s11.mkdir(parents=True); s22.mkdir(parents=True)
-    (s11 / "ICCV_PROTOCOL_TEST_RESULTS.json").write_text(json.dumps(_mk_rec(0.90, "test", 11)), encoding="utf8")
-    (s22 / "ICCV_PROTOCOL_RESULTS.json").write_text(json.dumps(_mk_rec(0.10, "dev", 22)), encoding="utf8")
+    _write_cell(ms / "seed_11" / "clip_b16_same_bank" / "clip_b16_p4", 0.90, "test", 11)
+    _write_cell(ms / "seed_22" / "clip_b16_same_bank" / "clip_b16_p4", 0.10, "dev", 22)
 
     out = _summarize_piece1(tmp_path / "multiseed", tmp_path)
     assert out["balanced"] is False

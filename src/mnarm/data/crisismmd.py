@@ -203,6 +203,11 @@ def load_crisismmd_contracts(
         else None
     )
 
+    tr_ev = sorted({str(r["image"]).split("/")[1] for r in manifest["rows"]["train"] if "/" in str(r["image"])})
+    dv_ev = sorted({str(r["image"]).split("/")[1] for r in manifest["rows"]["dev"] if "/" in str(r["image"])})
+    ev_ov = {"train_events": tr_ev, "dev_events": dv_ev, "shared_events": sorted(set(tr_ev) & set(dv_ev)), "unseen_dev_events": sorted(set(dv_ev) - set(tr_ev)), "evaluation_regime": "new_samples_within_seen_events"}
+    mod_lbls = {sp: {r["sample_id"]: {"label": int(r["label"]), "label_text": int(r["label_text"]), "label_image": int(r["label_image"]), "event": str(r["image"]).split("/")[1] if "/" in str(r["image"]) else ""} for r in manifest["rows"][sp] if "label_text" in r and "label_image" in r} for sp in active_splits}
+
     tr_by_uid = {r["sample_id"]: r for r in manifest["rows"]["train"]}
     is_frozen_default = (
         bool(legacy_overlap_contract)
@@ -252,6 +257,7 @@ def load_crisismmd_contracts(
             "plans_sha256": sha256_bytes(plans_bytes),
             "partition_contract_sha256": sha256_bytes(pc_bytes),
         }
+        dyn["modality_labels"], dyn["event_overlap"] = mod_lbls, ev_ov
         return dyn
     stage_plans: list[dict[str, Any]] = []
     joint_so_far: dict[str, dict[str, Any]] = {}
@@ -314,7 +320,7 @@ def load_crisismmd_contracts(
         "class_names": list(CRISISMMD_CLASSES), "orig_prompts": list(ORIGINAL_PROMPTS), "unseen_prompts": list(UNSEEN_PROMPTS),
         "early_classes": [0, 3, 5] if protocol in ("P1", "P2") else [0, 1, 4, 5],
         "late_classes": [1, 2, 4, 6, 7] if protocol in ("P1", "P2") else [2, 3, 6, 7],
-        "stages": stage_plans, "dev": dev_rows, "test": test_rows, "lookup": lookup,
+        "stages": stage_plans, "dev": dev_rows, "test": test_rows, "lookup": lookup, "modality_labels": mod_lbls, "event_overlap": ev_ov,
         "hashes": {"manifest_sha256": sha256_bytes(manifest_bytes), "plans_sha256": sha256_bytes(plans_bytes), "partition_contract_sha256": sha256_bytes(pc_bytes), **leg_h},
     }
 

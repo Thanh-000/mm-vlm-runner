@@ -96,8 +96,20 @@ def test_edited_lock_and_interrupted_run_resume_attacks_blocked(tmp_path: Path) 
 def test_cross_schema_seed_mismatch_and_duplicate_conflict_blocked(tmp_path: Path) -> None:
     def _mk(p: Path, schema: str, seed_v: int, f1: float) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
+        rid, fp = f"rid_{p.parent.parent.name}_{seed_v}", f"fp_{p.parent.parent.name}_{seed_v}"
+        dh = {"dataset_manifest_sha256": "m_dmd", "stage_contract_sha256": "s_dmd_P4"}
         arms = {"tsvm": {"regimes": {rg: {"paired": {"macro_f1": f1}, "summary": {"view3_mean_f1": f1}} for rg in ("raw", "ncm", "cal_bias", "zero_mnar")}}}
-        p.write_text(json.dumps({"schema": schema, "split": "test", "config": {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v}, "arms": arms}), encoding="utf8")
+        p.write_text(json.dumps({
+            "schema": schema, "split": "test",
+            "config": {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v},
+            "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
+            "arms": arms,
+        }), encoding="utf8")
+        (p.parent / "RUN_LOCK.json").write_text(json.dumps({
+            "schema": "mnarm-run-lock-v2", "status": "completed", "allow_test": True,
+            "completed_splits": ["test"], "run_id": rid, "run_fingerprint": fp,
+            "git_commit": "mock_commit_v4", "dataset_hashes": dh,
+        }), encoding="utf8")
 
     # Probe A: schema v3 (10%) vs schema v4 (90%) -> MUST NOT average to 50% with balanced=True
     ms = tmp_path / "ms1" / "multiseed" / "dmd"

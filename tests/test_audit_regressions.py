@@ -240,27 +240,30 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
     assert adj["c1"]["p_value_holm"] >= adj["c1"]["p_value"] and adj["c2"]["p_value_holm"] <= 1.0
 
     # Balanced Piece 1 intersects datasets/backbones/protocols across seeds
+    def _write_locked_p1(p: Path, ds_n: str, s: int, val: float) -> None:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        rid, fp = f"rid_{ds_n}_{s}", f"fp_{ds_n}_{s}"
+        dh = {"dataset_manifest_sha256": f"m_{ds_n}", "stage_contract_sha256": f"s_{ds_n}_P4"}
+        p.write_text(json.dumps({
+            "schema": "mnarm-iccv-protocol-v4", "split": "test",
+            "config": {"dataset": ds_n, "backbone": "clip_b16", "protocol": "P4", "seed": s},
+            "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
+            "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}, "zero_mnar": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}}}},
+        }), encoding="utf8")
+        (p.parent / "RUN_LOCK.json").write_text(json.dumps({
+            "schema": "mnarm-run-lock-v2", "status": "completed", "allow_test": True,
+            "completed_splits": ["test"], "run_id": rid, "run_fingerprint": fp,
+            "git_commit": "mock_commit_v4", "dataset_hashes": dh,
+        }), encoding="utf8")
+
     ms_root = tmp_path / "ms"
     for s, ds_list in ((11, ("dmd", "crisismmd")), (22, ("dmd",))):
         for ds_n in ds_list:
-            p = ms_root / ds_n / f"seed_{s}" / "clip_b16_p4" / "ICCV_PROTOCOL_TEST_RESULTS.json"
-            p.parent.mkdir(parents=True, exist_ok=True)
-            val = 0.80 if ds_n == "dmd" else 0.10
-            p.write_text(json.dumps({
-                "schema": "mnarm-iccv-protocol-v4", "split": "test",
-                "config": {"dataset": ds_n, "backbone": "clip_b16", "protocol": "P4", "seed": s},
-                "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}, "zero_mnar": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}}}},
-            }), encoding="utf8")
+            _write_locked_p1(ms_root / ds_n / f"seed_{s}" / "clip_b16_p4" / "ICCV_PROTOCOL_TEST_RESULTS.json", ds_n, s, 0.80 if ds_n == "dmd" else 0.10)
     p1 = _summarize_piece1(ms_root, tmp_path)
     assert p1["balanced"] is False and p1["n_common_cells"] == 1 and p1["n_union_cells"] == 2
     assert abs(p1["arms"]["tsvm"]["all_css"]["mean"] - 80.0) < 1e-6
-    p22 = ms_root / "crisismmd" / "seed_22" / "clip_b16_p4" / "ICCV_PROTOCOL_TEST_RESULTS.json"
-    p22.parent.mkdir(parents=True, exist_ok=True)
-    p22.write_text(json.dumps({
-        "schema": "mnarm-iccv-protocol-v4", "split": "test",
-        "config": {"dataset": "crisismmd", "backbone": "clip_b16", "protocol": "P4", "seed": 22},
-        "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": 0.10}, "summary": {"view3_mean_f1": 0.10}}, "zero_mnar": {"paired": {"macro_f1": 0.10}, "summary": {"view3_mean_f1": 0.10}}}}},
-    }), encoding="utf8")
+    _write_locked_p1(ms_root / "crisismmd" / "seed_22" / "clip_b16_p4" / "ICCV_PROTOCOL_TEST_RESULTS.json", "crisismmd", 22, 0.10)
     p1_full = _summarize_piece1(ms_root, tmp_path)
     assert p1_full["balanced"] is True and p1_full["n_common_cells"] == 2
 

@@ -42,20 +42,10 @@ ABLATION_SPECS = (
 
 
 def _fit_head_prepared(
-    *,
-    bridge_mode: str,
-    partial_cov_mode: str,
-    use_reanchor: bool,
-    protos_full: torch.Tensor,
-    protos_m: torch.Tensor,
-    seen_classes: list[int],
-    fallback_scale: float,
-    shrinkage: float | None,
-    re_t: dict[str, Any],
-    re_i: dict[str, Any],
-    canon_bstats: dict[str, Any] | None = None,
-    target_bstats: dict[str, Any] | None = None,
-    tf_raw: dict[str, torch.Tensor | None] | None = None,
+    *, bridge_mode: str, partial_cov_mode: str, use_reanchor: bool, protos_full: torch.Tensor,
+    protos_m: torch.Tensor, seen_classes: list[int], fallback_scale: float, shrinkage: float | None,
+    re_t: dict[str, Any], re_i: dict[str, Any], canon_bstats: dict[str, Any] | None = None,
+    target_bstats: dict[str, Any] | None = None, tf_raw: dict[str, torch.Tensor | None] | None = None,
     use_target_stats: bool = False,
 ) -> SelfNormalizedBayesTransportHead:
     head = SelfNormalizedBayesTransportHead(bridge_mode=bridge_mode, partial_cov_mode=partial_cov_mode, shrinkage=shrinkage)
@@ -74,6 +64,51 @@ def _fit_head_prepared(
         fallback_scale=fallback_scale, paired_moments=bstats["paired_moments"],
     )
     return head
+
+
+def fit_bank_head_pair(
+    *, vlm: MultimodalVLM, kind: str, payload: dict[str, torch.Tensor], streaming_bank: StreamingClassBank,
+    store: PreprocessedTensorStore, orig_prompts: list[str], protos_full: torch.Tensor, seen_classes: list[int],
+    eval_batch_size: int, use_amp: bool, shrinkage: float | None, cal_recs: list[dict[str, Any]] | None = None,
+    cal0_fx: dict[str, torch.Tensor] | None = None, cal_fx: dict[str, torch.Tensor] | None = None,
+    cal_cache: dict[tuple[str, ...], torch.Tensor] | None = None, precomputed_sigs: tuple[str, str] | None = None,
+    already_loaded: bool = False,
+) -> dict[str, Any]:
+    """Fit shared target-frame NCM and canonical CSS-CT heads using one unified bank/bridge path."""
+    if cal0_fx is None and cal_recs:
+        _, _, cal0_fx = collect_masked_cal_bundle(
+            vlm=vlm, kind="lora", payload={}, cal_recs=cal_recs, store=store,
+            protos_full=protos_full, seen_classes=seen_classes, batch_size=eval_batch_size, use_amp=use_amp,
+        )
+    if cal_fx is None and cal_recs:
+        _, _, cal_fx = collect_masked_cal_bundle(
+            vlm=vlm, kind=kind, payload=payload, cal_recs=cal_recs, store=store,
+            protos_full=protos_full, seen_classes=seen_classes, batch_size=eval_batch_size, use_amp=use_amp,
+            cal_cache=cal_cache, precomputed_sigs=precomputed_sigs, already_loaded=already_loaded,
+        )
+    c0, cm = cal0_fx or {}, cal_fx or {}
+    u0_t, um_t, u0_i, um_i = c0.get("text"), cm.get("text"), c0.get("image"), cm.get("image")
+    protos_m = (
+        vlm.encode_prompts_current(orig_prompts).float().cpu()
+        if (already_loaded and callable(getattr(vlm, "encode_prompts_current", None)))
+        else encode_prompts_under_payload(vlm=vlm, kind=kind, payload=payload, prompts=orig_prompts)
+    )
+    re_t, re_i = fit_canonical_reanchor(u0_t, um_t, protos_full, protos_m), fit_canonical_reanchor(u0_i, um_i)
+    canon_b = streaming_bank.canonical_stats(seen_classes)
+    target_b = streaming_bank.transport_to_target_stats(
+        bridge_u0_t=u0_t, bridge_um_t=um_t, bridge_u0_i=u0_i, bridge_um_i=um_i,
+        seen_classes=seen_classes, protos_0=protos_full, protos_m=protos_m,
+    )
+    kw = dict(
+        protos_full=protos_full, protos_m=protos_m, seen_classes=seen_classes, fallback_scale=vlm.logit_scale,
+        shrinkage=shrinkage, re_t=re_t, re_i=re_i, canon_bstats=canon_b, target_bstats=target_b,
+    )
+    return {
+        "ncm_head": _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="isotropic_vmf", use_reanchor=False, use_target_stats=True, **kw),
+        "oas_head": _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="raw_oas", use_reanchor=False, use_target_stats=True, **kw),
+        "zn_head": _fit_head_prepared(bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw),
+        "re_t": re_t, "re_i": re_i, "protos_m": protos_m, "canon_b": canon_b, "target_b": target_b, "kw_fit": kw,
+    }
 
 
 def fit_css_ct_with_reanchor(
@@ -96,8 +131,19 @@ def fit_css_ct_with_reanchor(
     cal_recs: list[dict[str, Any]] | None = None,
     cal0_fx: dict[str, torch.Tensor] | None = None,
     cal_fx: dict[str, torch.Tensor] | None = None,
+    already_loaded: bool = False,
 ) -> tuple[SelfNormalizedBayesTransportHead, dict[str, Any], dict[str, Any]]:
     """Fit Pillar 2 O(d) canonical re-anchoring (from P U U_cal, 0 labels) + Pillar 3 CSS-CT in theta_0."""
+    if streaming_bank is not None:
+        pair = fit_bank_head_pair(
+            vlm=vlm, kind=kind, payload=payload, streaming_bank=streaming_bank, store=store,
+            orig_prompts=orig_prompts, protos_full=protos_full, seen_classes=seen_classes,
+            eval_batch_size=eval_batch_size, use_amp=use_amp, shrinkage=shrinkage,
+            cal_recs=cal_recs, cal0_fx=cal0_fx, cal_fx=cal_fx, already_loaded=already_loaded,
+        )
+        if bridge_mode == "conjugate_bayes" and partial_cov_mode == "marginal_epistemic":
+            return pair["zn_head"], pair["re_t"], pair["re_i"]
+        return _fit_head_prepared(bridge_mode=bridge_mode, partial_cov_mode=partial_cov_mode, use_reanchor=use_reanchor, **pair["kw_fit"]), pair["re_t"], pair["re_i"]
     if cal0_fx is None and cal_recs:
         _, _, cal0_fx = collect_masked_cal_bundle(
             vlm=vlm, kind="lora", payload={}, cal_recs=cal_recs, store=store,
@@ -107,22 +153,17 @@ def fit_css_ct_with_reanchor(
         _, _, cal_fx = collect_masked_cal_bundle(
             vlm=vlm, kind=kind, payload=payload, cal_recs=cal_recs, store=store,
             protos_full=protos_full, seen_classes=seen_classes, batch_size=eval_batch_size, use_amp=use_amp,
+            already_loaded=already_loaded,
         )
     c0, cm = cal0_fx or {}, cal_fx or {}
     u0_t, um_t, u0_i, um_i = c0.get("text"), cm.get("text"), c0.get("image"), cm.get("image")
     protos_m = encode_prompts_under_payload(vlm=vlm, kind=kind, payload=payload, prompts=orig_prompts)
     re_t, re_i = fit_canonical_reanchor(u0_t, um_t, protos_full, protos_m), fit_canonical_reanchor(u0_i, um_i)
-    canon_b = target_b = tf_raw = None
-    if streaming_bank is None:
-        tf_raw = collect_train_features_by_modality(
-            vlm=vlm, kind=kind, payload=payload, records=train_recs, tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp,
-        )
-    else:
-        canon_b = target_b = streaming_bank.canonical_stats(seen_classes)
+    tf_raw = collect_train_features_by_modality(vlm=vlm, kind=kind, payload=payload, records=train_recs, tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp)
     head = _fit_head_prepared(
-        bridge_mode=bridge_mode, partial_cov_mode=partial_cov_mode, use_reanchor=True,
+        bridge_mode=bridge_mode, partial_cov_mode=partial_cov_mode, use_reanchor=use_reanchor,
         protos_full=protos_full, protos_m=protos_m, seen_classes=seen_classes, fallback_scale=vlm.logit_scale,
-        shrinkage=shrinkage, re_t=re_t, re_i=re_i, canon_bstats=canon_b, target_bstats=target_b, tf_raw=tf_raw,
+        shrinkage=shrinkage, re_t=re_t, re_i=re_i, tf_raw=tf_raw,
     )
     return head, re_t, re_i
 
@@ -173,27 +214,29 @@ def fit_arm_bundle(
 
     c0 = cal0_fx or {}
     u0_t, um_t, u0_i, um_i = c0.get("text"), cal_fx.get("text"), c0.get("image"), cal_fx.get("image")
-    re_t, re_i = fit_canonical_reanchor(u0_t, um_t, protos_full, protos_m), fit_canonical_reanchor(u0_i, um_i)
-    canon_b = target_b = tf_raw = None
-    if streaming_bank is None:
+    if streaming_bank is not None:
+        pair = fit_bank_head_pair(
+            vlm=vlm, kind=kind, payload=payload, streaming_bank=streaming_bank, store=store,
+            orig_prompts=orig_prompts, protos_full=protos_full, seen_classes=seen_classes,
+            eval_batch_size=eval_batch_size, use_amp=use_amp, shrinkage=shrinkage,
+            cal_recs=cal_recs, cal0_fx=cal0_fx, cal_fx=cal_fx, cal_cache=cal_cache,
+            precomputed_sigs=precomputed_sigs, already_loaded=already_loaded,
+        )
+        re_t, re_i, kw_fit = pair["re_t"], pair["re_i"], dict(pair["kw_fit"], tf_raw=None)
+        ncm_head, oas_head, zn_head = pair["ncm_head"], pair["oas_head"], pair["zn_head"]
+    else:
+        re_t, re_i = fit_canonical_reanchor(u0_t, um_t, protos_full, protos_m), fit_canonical_reanchor(u0_i, um_i)
         tf_raw = collect_train_features_by_modality(
             vlm=vlm, kind=kind, payload=payload, records=train_recs, tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp,
         )
-    else:
-        canon_b = streaming_bank.canonical_stats(seen_classes)
-        target_b = streaming_bank.transport_to_target_stats(
-            bridge_u0_t=u0_t, bridge_um_t=um_t, bridge_u0_i=u0_i, bridge_um_i=um_i,
-            seen_classes=seen_classes, protos_0=protos_full, protos_m=protos_m,
+        kw_fit = dict(
+            protos_full=protos_full, protos_m=protos_m, seen_classes=seen_classes, fallback_scale=vlm.logit_scale,
+            shrinkage=shrinkage, re_t=re_t, re_i=re_i, canon_bstats=None, target_bstats=None, tf_raw=tf_raw,
         )
-
-    kw_fit = dict(
-        protos_full=protos_full, protos_m=protos_m, seen_classes=seen_classes, fallback_scale=vlm.logit_scale,
-        shrinkage=shrinkage, re_t=re_t, re_i=re_i, canon_bstats=canon_b, target_bstats=target_b, tf_raw=tf_raw,
-    )
-    ncm_head = _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="isotropic_vmf", use_reanchor=False, use_target_stats=True, **kw_fit)
-    oas_head = _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="raw_oas", use_reanchor=False, use_target_stats=True, **kw_fit)
-    with profiler.track(f"fit_zero_mnar:{arm_name}"):
-        zn_head = _fit_head_prepared(bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw_fit)
+        ncm_head = _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="isotropic_vmf", use_reanchor=False, use_target_stats=True, **kw_fit)
+        oas_head = _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="raw_oas", use_reanchor=False, use_target_stats=True, **kw_fit)
+        with profiler.track(f"fit_zero_mnar:{arm_name}"):
+            zn_head = _fit_head_prepared(bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw_fit)
 
     ab_heads: dict[str, tuple[SelfNormalizedBayesTransportHead, bool]] = {}
     if include_ablations:
@@ -227,6 +270,8 @@ def score_arm_on_split(
     store: PreprocessedTensorStore, eval_batch_size: int, use_amp: bool, profiler: Profiler, mg_heads: dict[str, Any] | None = None,
     precomputed_sigs: tuple[str, str] | None = None, already_loaded: bool = False,
     zero_support_by_tower: dict[str, list[int]] | None = None,
+    initial_incomplete_classes: list[int] | None = None,
+    collect_uid_preds: bool = False,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     """Score one fitted arm bundle against one evaluation split (dev or test) with cache-aware profiling."""
     cache_stats: dict[str, int] = {"cache_hits": 0, "cache_misses": 0}
@@ -245,35 +290,35 @@ def score_arm_on_split(
             zt_raw, zi_raw = proto_logits(dev_t, protos_raw, seen_classes, vlm.logit_scale), proto_logits(dev_i, protos_raw, seen_classes, vlm.logit_scale)
             cross_raw = {"text": zt_raw, "image": zi_raw, "paired": 0.5 * (zt_raw + zi_raw)}
             raw_logits = mg_clip_eval_logits(dev_t, dev_i, cross_raw, mg_heads, seen_classes, vlm.logit_scale) if mg_heads is not None else cross_raw
-            ev_kw = dict(classes=seen_classes, early_classes=early_classes, late_classes=late_classes, zero_support_by_tower=zero_support_by_tower)
-            regimes: dict[str, Any] = {"raw": eval_view_suite(raw_logits, dev_y, **ev_kw)}
-            boot_p: dict[str, torch.Tensor] = {"raw": raw_logits["paired"]}
+            ev_kw = dict(classes=seen_classes, early_classes=early_classes, late_classes=late_classes, missing_mod_classes=initial_incomplete_classes or [], zero_support_by_tower=zero_support_by_tower)
+            regimes: dict[str, Any] = {}
+            boot_p: dict[str, torch.Tensor] = {}
+            uid_preds: dict[str, dict[str, list[int]]] = {}
 
-            gr_l = gr_clip_logits(dev_t, dev_i, protos_full, seen_classes, vlm.logit_scale, fitted["gap_op"])
-            regimes["gr_clip"] = eval_view_suite(gr_l, dev_y, **ev_kw)
-            boot_p["gr_clip"] = gr_l["paired"]
+            def _score_reg(rg: str, lgs: dict[str, torch.Tensor]) -> dict[str, Any]:
+                out_r = eval_view_suite(lgs, dev_y, **ev_kw)
+                boot_p[rg] = lgs["paired"]
+                if collect_uid_preds:
+                    uid_preds[rg] = {vw: [seen_classes[i] for i in lgs[vw].argmax(-1).tolist()] for vw in ("text", "image", "paired") if vw in lgs}
+                return out_r
 
+            regimes["raw"] = _score_reg("raw", raw_logits)
+            regimes["gr_clip"] = _score_reg("gr_clip", gr_clip_logits(dev_t, dev_i, protos_full, seen_classes, vlm.logit_scale, fitted["gap_op"]))
             for f_name, f_h in (("ncm", fitted["ncm_head"]), ("oas_lda", fitted["oas_head"])):
-                f_l = f_h.predict_views(dev_t, dev_i)
-                regimes[f_name], boot_p[f_name] = eval_view_suite(f_l, dev_y, **ev_kw), f_l["paired"]
-
+                regimes[f_name] = _score_reg(f_name, f_h.predict_views(dev_t, dev_i))
             if fitted["unlab_biases"] and fitted["cal_biases"]:
                 unlab_b, cal_b = fitted["unlab_biases"], fitted["cal_biases"]
                 unlab_l = {vw: (apply_bias(raw_logits[vw], unlab_b[vw]) if vw in unlab_b else raw_logits[vw]) for vw in ("text", "image", "paired")}
                 cal_l = {vw: (apply_bias(raw_logits[vw], cal_b[vw]) if vw in cal_b else raw_logits[vw]) for vw in ("text", "image", "paired")}
-                regimes["unlab_center"] = eval_view_suite(unlab_l, dev_y, **ev_kw)
-                regimes["cal_bias"] = eval_view_suite(cal_l, dev_y, **ev_kw)
-                boot_p["unlab_center"], boot_p["cal_bias"] = unlab_l["paired"], cal_l["paired"]
-
+                regimes["unlab_center"] = _score_reg("unlab_center", unlab_l)
+                regimes["cal_bias"] = _score_reg("cal_bias", cal_l)
             re_t, re_i = fitted["re_t"], fitted["re_i"]
             dev_t_re, dev_i_re = apply_reanchor(dev_t, re_t), apply_reanchor(dev_i, re_i)
-            zn_logits = fitted["zn_head"].predict_views(dev_t_re, dev_i_re)
             regimes["zero_mnar"] = {
-                **eval_view_suite(zn_logits, dev_y, **ev_kw),
+                **_score_reg("zero_mnar", fitted["zn_head"].predict_views(dev_t_re, dev_i_re)),
                 "diagnostics": fitted["zn_head"].diagnostics,
                 "reanchor": {"text_cos_after": re_t["cos_after"], "image_cos_after": re_i["cos_after"], "bank_floats": fitted["bank_floats"]},
             }
-            boot_p["zero_mnar"] = zn_logits["paired"]
 
     zt_u, zi_u = proto_logits(dev_t, unseen_protos_full, seen_classes, vlm.logit_scale), proto_logits(dev_i, unseen_protos_full, seen_classes, vlm.logit_scale)
     zt_ur, zi_ur = proto_logits(dev_t_re, unseen_protos_full, seen_classes, vlm.logit_scale), proto_logits(dev_i_re, unseen_protos_full, seen_classes, vlm.logit_scale)
@@ -284,6 +329,8 @@ def score_arm_on_split(
         "retrieval_reanchored": eval_retrieval_r1(dev_t_re, dev_i_re),
     }
     out_arm: dict[str, Any] = {"cone_drift": {"text": measure_cone_drift(dev_t, eval0_t), "image": measure_cone_drift(dev_i, eval0_i)}, "regimes": regimes, "encoder_preservation": enc_pres}
+    if collect_uid_preds:
+        out_arm["_uid_preds"] = uid_preds
     if mg_heads is not None and getattr(mg_heads.get("text"), "mgp_trace", None):
         out_arm["mgp_trace"] = dict(mg_heads["text"].mgp_trace)
     return out_arm, boot_p

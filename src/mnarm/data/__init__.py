@@ -6,6 +6,12 @@ from mnarm.data.archive_ops import (
     hf_lfs_batch_download,
     is_valid_binary_archive,
 )
+from mnarm.data.dataset_inventory import (
+    audit_scienceqa_mm8_inventory,
+    is_disaster_m3_cache_complete,
+    is_incidents_vqa_cache_complete,
+    is_scienceqa_cache_complete,
+)
 from mnarm.data.crisismmd import (
     CRISISMMD_CLASSES,
     ORIGINAL_PROMPTS,
@@ -34,10 +40,14 @@ __all__ = [
     "UNSEEN_PROMPTS",
     "aria2_download_file",
     "assert_zero_split_overlap",
+    "audit_scienceqa_mm8_inventory",
     "build_p1_p4_contracts",
     "extract_archive_safe",
     "extract_contracts_from_a2z_zip",
     "hf_lfs_batch_download",
+    "is_disaster_m3_cache_complete",
+    "is_incidents_vqa_cache_complete",
+    "is_scienceqa_cache_complete",
     "is_valid_binary_archive",
     "load_benchmark_contracts",
     "load_crisismmd_contracts",

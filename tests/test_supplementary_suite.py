@@ -89,7 +89,20 @@ def test_scienceqa_mm8_loader_and_supplementary_aggregator(tmp_path: Path) -> No
             else:
                 regs["cal_bias"] = {"paired": {"macro_f1": 0.55 + boost, "early_recall": 0.32}, "summary": {"view3_mean_f1": 0.48}}
             arms[arm] = {"regimes": regs}
-        path.write_text(json.dumps({"schema": "mnarm-iccv-protocol-v4", "split": "test", "config": {"dataset": ds_name, "backbone": bb, "protocol": pr, "seed": seed_val, "mnar_missing_rate": mnar_r}, "arms": arms}), encoding="utf8")
+        rid = f"rid_{ds_name}_{bb}_{pr}_{seed_val}_{int(round(mnar_r * 100))}"
+        fp = f"fp_{rid}_test"
+        dh = {"dataset_manifest_sha256": f"m_{ds_name}", "stage_contract_sha256": f"s_{ds_name}_{pr}_{int(round(mnar_r * 100))}"}
+        path.write_text(json.dumps({
+            "schema": "mnarm-iccv-protocol-v4", "split": "test",
+            "config": {"dataset": ds_name, "backbone": bb, "protocol": pr, "seed": seed_val, "mnar_missing_rate": mnar_r},
+            "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
+            "arms": arms,
+        }), encoding="utf8")
+        (path.parent / "RUN_LOCK.json").write_text(json.dumps({
+            "schema": "mnarm-run-lock-v2", "status": "completed", "allow_test": True,
+            "completed_splits": ["test"], "run_id": rid, "run_fingerprint": fp,
+            "git_commit": "mock_commit_v4", "dataset_hashes": dh,
+        }), encoding="utf8")
 
     for s, b in ((11, 0.0), (22, 0.01), (33, -0.01), (44, 0.005), (55, -0.005)):
         for pr in ("P1", "P2", "P3", "P4"):
@@ -177,7 +190,20 @@ def test_merge_supplementary_zips_combines_part_a_and_part_b(tmp_path: Path) -> 
             }
             for arm in ("opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax", "seq_ft", "seq_magmax", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle")
         }
-        fp.write_text(json.dumps({"schema": "mnarm-iccv-protocol-v4", "split": "test", "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_val, "mnar_missing_rate": mnar_r}, "arms": arms}), encoding="utf8")
+        rid = f"rid_{ds}_{bb}_{pr}_{seed_val}_{int(round(mnar_r * 100))}"
+        fprint = f"fp_{rid}_test"
+        dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": f"s_{ds}_{pr}_{int(round(mnar_r * 100))}"}
+        fp.write_text(json.dumps({
+            "schema": "mnarm-iccv-protocol-v4", "split": "test",
+            "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_val, "mnar_missing_rate": mnar_r},
+            "provenance": {"run_id": rid, "run_fingerprint": fprint, "git_commit": "mock_commit_v4", **dh},
+            "arms": arms,
+        }), encoding="utf8")
+        (fp.parent / "RUN_LOCK.json").write_text(json.dumps({
+            "schema": "mnarm-run-lock-v2", "status": "completed", "allow_test": True,
+            "completed_splits": ["test"], "run_id": rid, "run_fingerprint": fprint,
+            "git_commit": "mock_commit_v4", "dataset_hashes": dh,
+        }), encoding="utf8")
 
     part_a_dir, part_b_dir = tmp_path / "pa_raw", tmp_path / "pb_raw"
     for s in (11, 22):

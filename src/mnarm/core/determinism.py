@@ -108,6 +108,7 @@ def compute_run_fingerprint(
         "split_seed": seed_val if config.get("split_seed") is None else config.get("split_seed"),
         "class_order_seed": seed_val if config.get("class_order_seed") is None else config.get("class_order_seed"),
         "mnar_missing_rate": round(float(config.get("mnar_missing_rate", 1.0)), 8),
+        "text_source_mode": str(config.get("text_source_mode", "annotated_report")),
         "lora_rank": config.get("lora_rank"),
         "lora_alpha": config.get("lora_alpha"),
         "epochs": config.get("epochs"),
@@ -125,8 +126,20 @@ def compute_run_fingerprint(
         "git_commit": git_commit or "nogit",
         "dataset_manifest_sha256": dh.get("dataset_manifest_sha256"),
         "stage_contract_sha256": dh.get("stage_contract_sha256"),
+        **({"arms_subset": sorted(str(a) for a in config["arms_subset"])} if config.get("arms_subset") else {}),
     }
     return sha256_bytes(json.dumps(payload, sort_keys=True).encode("utf8"))
+
+
+def compute_code_tree_sha256(repo_root: Path | None) -> str | None:
+    """Hash all Python modules under src/mnarm so uncommitted local code carries a verifiable digest."""
+    if repo_root is None:
+        return None
+    pkg_dir = repo_root / "src" / "mnarm"
+    if not pkg_dir.is_dir():
+        return None
+    entries = [[p.relative_to(pkg_dir).as_posix(), sha256_bytes(p.read_bytes())] for p in sorted(pkg_dir.rglob("*.py"))]
+    return sha256_bytes(json.dumps(entries, separators=(",", ":")).encode("utf8"))
 
 
 def build_run_lock(
@@ -159,6 +172,7 @@ def build_run_lock(
         "effective_deterministic": bool(config.get("deterministic", True)) and (not turbo),
         "git_commit": git_info["git_commit"],
         "git_dirty": git_info["git_dirty"],
+        "code_tree_sha256": compute_code_tree_sha256(repo_root),
         "python_version": sys.version.split()[0],
         "torch_version": torch.__version__,
         "cuda_version": torch.version.cuda,

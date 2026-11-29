@@ -68,6 +68,7 @@ def build_stages_from_splits(
     split_seed: int | None = None,
     class_order_seed: int | None = None,
     mnar_missing_rate: float = 1.0,
+    text_source_mode: str = "annotated_report",
     overlap_audit: dict[str, int] | None = None,
     lookup_override: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -238,12 +239,14 @@ def build_stages_from_splits(
         "early_classes": list(early_classes),
         "late_classes": list(late_classes),
         "mnar_missing_rate": round(float(miss_rate), 8),
+        "text_source_mode": str(text_source_mode),
     }
     hashes = compute_contract_hashes(tr_rows, dev_rows_raw, test_rows_raw, stage_plans, ov_audit, meta_contract=meta_contract)
 
     return {
         "name": dataset_name,
         "protocol": protocol,
+        "text_source_mode": str(text_source_mode),
         "allow_test": bool(allow_test),
         "num_classes": k_cls,
         "num_stages": num_stages,
@@ -275,6 +278,7 @@ def build_p1_p4_contracts(
     split_seed: int | None = None,
     class_order_seed: int | None = None,
     mnar_missing_rate: float = 1.0,
+    text_source_mode: str = "annotated_report",
 ) -> dict[str, Any]:
     """Construct zero-leakage P1-P4 continual stages & MNAR modality contracts for any disaster dataset."""
     k_cls = len(class_names)
@@ -298,4 +302,5 @@ def build_p1_p4_contracts(
         dataset_name=dataset_name, tr_rows=tr_rows, dev_rows_raw=dev_rows_raw, test_rows_raw=test_rows_raw,
         class_names=class_names, orig_prompts=orig_prompts, unseen_prompts=unseen_prompts,
         protocol=protocol, allow_test=allow_test, seed=seed, split_seed=sp_seed, class_order_seed=class_order_seed, mnar_missing_rate=mnar_missing_rate,
+        text_source_mode=text_source_mode,
     )

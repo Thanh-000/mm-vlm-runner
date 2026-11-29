@@ -12,6 +12,7 @@ from PIL import Image
 
 from mnarm.core.io import sha256_bytes
 from mnarm.data.archive_ops import aria2_download_file, extract_archive_safe
+from mnarm.data.dataset_inventory import audit_scienceqa_mm8_inventory, is_scienceqa_cache_complete, write_scienceqa_inventory
 
 SCIENCEQA_HF_REPO = "derek-thomas/ScienceQA"
 SCIENCEQA_HF_SHA = "f18b0a70359ebfb41f658fd564208d0355b013f4"
@@ -87,18 +88,19 @@ def prepare_scienceqa_mm8(dest_dir: Path, archive_path: Path | None = None) -> P
     dest_dir.mkdir(parents=True, exist_ok=True)
     jsonl_p = dest_dir / "scienceqa_mm8.jsonl"
     img_dir = dest_dir / "images"
-    if jsonl_p.is_file() and any(img_dir.glob("*.png")):
+    if is_scienceqa_cache_complete(dest_dir):
         return dest_dir
 
     if archive_path is not None and archive_path.is_file():
         extract_archive_safe(archive_path, dest_dir)
-        if any(dest_dir.rglob("scienceqa_mm8.jsonl")) and any(dest_dir.rglob("*.png")):
-            return dest_dir
+        audit_scienceqa_mm8_inventory(dest_dir, strict=True)
+        return dest_dir
 
     import pyarrow.parquet as pq
 
     img_dir.mkdir(parents=True, exist_ok=True)
     rows_out: list[str] = []
+    cls_counts: dict[str, int] = {}
     idx_global = 0
     for rel_pq in SCIENCEQA_PARQUETS:
         pq_local = dest_dir / Path(rel_pq).name
@@ -126,6 +128,7 @@ def prepare_scienceqa_mm8(dest_dir: Path, archive_path: Path | None = None) -> P
                 if not txt:
                     continue
                 idx_global += 1
+                cls_counts[str(int(cls_idx))] = cls_counts.get(str(int(cls_idx)), 0) + 1
                 rec = {
                     "uid": f"sqa:{idx_global:06d}_{img_sha}",
                     "group_id": img_sha,
@@ -138,33 +141,20 @@ def prepare_scienceqa_mm8(dest_dir: Path, archive_path: Path | None = None) -> P
 
     if not rows_out:
         raise RuntimeError(f"Zero valid ScienceQA-MM8 image-text records extracted into {dest_dir}")
-    jsonl_p.write_text("\n".join(rows_out) + "\n", encoding="utf8")
+    tmp_j = jsonl_p.with_suffix(".jsonl.tmp")
+    tmp_j.write_text("\n".join(rows_out) + "\n", encoding="utf8")
+    tmp_j.replace(jsonl_p)
+    write_scienceqa_inventory(dest_dir, len(rows_out), cls_counts)
+    audit_scienceqa_mm8_inventory(dest_dir, strict=True, expected_rows=len(rows_out))
     return dest_dir
 
 
-def scan_scienceqa_mm8_records(root: Path) -> list[dict[str, Any]]:
-    """Scan local materialized scienceqa_mm8.jsonl and images/ directory."""
-    jsonl_p = root / "scienceqa_mm8.jsonl"
-    if not jsonl_p.is_file():
-        hits = sorted(root.rglob("scienceqa_mm8.jsonl"))
-        if not hits:
-            raise FileNotFoundError(f"scienceqa_mm8.jsonl not found under {root}")
-        jsonl_p = hits[0]
-    base = jsonl_p.parent
-    records: list[dict[str, Any]] = []
-    for ln in jsonl_p.read_text(encoding="utf8").splitlines():
-        if not ln.strip():
-            continue
-        row = json.loads(ln)
-        img_p = base / str(row["image_rel"]).replace("\\", "/").lstrip("/")
-        if img_p.is_file() and img_p.stat().st_size > 0:
-            records.append(
-                {
-                    "uid": str(row["uid"]),
-                    "group_id": str(row["group_id"]),
-                    "label": int(row["label"]),
-                    "text": str(row["text"]),
-                    "image": img_p,
-                }
-            )
+def scan_scienceqa_mm8_records(
+    root: Path,
+    *,
+    expected_rows: int | None = None,
+    min_complete_ratio: float = 1.0,
+) -> list[dict[str, Any]]:
+    """Verify ScienceQA-MM8 manifest + PNG completeness and return verified records."""
+    records, _ = audit_scienceqa_mm8_inventory(root, strict=True, expected_rows=expected_rows, min_complete_ratio=min_complete_ratio)
     return records

@@ -44,6 +44,8 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             PART_TAG = {part_tag!r}  # @param {{type:"string"}}
             CONFIRM_FREEZE_TEST = False  # @param {{type:"boolean"}}
             SEEDS = {default_seeds!r}  # @param {{type:"string"}}
+            CLASS_ORDER_MODE = "coupled"  # @param ["coupled", "fixed_11"]
+            FIXED_ORDER_CORE_ONLY = False  # @param {{type:"boolean"}}
             SHARD_SPLIT = {default_shard!r}  # @param {{type:"string"}}
             RUN_CRISISMMD = True  # @param {{type:"boolean"}}
             RUN_DMD = True  # @param {{type:"boolean"}}
@@ -145,7 +147,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
             from mnarm.data import (
                 aria2_download_file,
+                audit_scienceqa_mm8_inventory,
                 hf_lfs_batch_download,
+                is_disaster_m3_cache_complete,
+                is_incidents_vqa_cache_complete,
                 is_valid_binary_archive,
                 load_benchmark_contracts,
                 prepare_disaster_m3,
@@ -277,17 +282,18 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 DATASET_PATHS["dmd"] = (dmd_d, dmd_d)
                 print("[READY] dmd:", dmd_d, flush=True)
             if RUN_INCIDENTS_VQA:
-                inc_d = _prep_ds("incidents_vqa", str(INCIDENTS_VQA_ARCHIVE_URL), prepare_incidents_vqa, lambda d: any(d.rglob("disastervqa_annotations.jsonl")) and any(d.rglob("*.jpg")))
+                inc_d = _prep_ds("incidents_vqa", str(INCIDENTS_VQA_ARCHIVE_URL), prepare_incidents_vqa, is_incidents_vqa_cache_complete)
                 DATASET_PATHS["incidents_vqa"] = (inc_d, inc_d)
                 print("[READY] incidents_vqa:", inc_d, flush=True)
             if RUN_DISASTER_M3:
-                m3_d = _prep_ds("disaster_m3", str(DISASTER_M3_ARCHIVE_URL), prepare_disaster_m3, lambda d: any(d.rglob("benchmark_release.json")) and any(d.rglob("*.png")))
+                m3_d = _prep_ds("disaster_m3", str(DISASTER_M3_ARCHIVE_URL), prepare_disaster_m3, is_disaster_m3_cache_complete)
                 DATASET_PATHS["disaster_m3"] = (m3_d, m3_d)
                 print("[READY] disaster_m3:", m3_d, flush=True)
             if RUN_SCIENCEQA_OOD:
                 sqa_d = prepare_scienceqa_mm8(DATA_ROOT / "scienceqa_mm8")
+                _, sqa_inv = audit_scienceqa_mm8_inventory(sqa_d, strict=True)
                 DATASET_PATHS["scienceqa_mm8"] = (sqa_d, sqa_d)
-                print("[READY] scienceqa_mm8:", sqa_d, flush=True)
+                print("[READY] scienceqa_mm8:", sqa_d, sqa_inv["valid_rows"], flush=True)
 
             hf_fut.result(); hf_pool.shutdown(wait=True)
             for ds_name, (sp, ip) in DATASET_PATHS.items():
@@ -437,7 +443,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             tasks, grp_rem, grp_info, skipped_cnt, hashes_cache = [], {}, {}, [0], {}
             split_group_protos = (max_slots >= 4)
 
-            def _proto_done(out_sub: str, bb_id: str, pr: str, cfg_rel: str, seed_val: int, mnar_r: float) -> bool:
+            def _proto_done(out_sub: str, bb_id: str, pr: str, cfg_rel: str, seed_val: int, mnar_r: float, cls_seed: int | None = None, arms_sub: list[str] | None = None) -> bool:
                 if not RESUME_COMPLETED:
                     return False
                 p_dir = SUPP_OUT / out_sub / f"{bb_id}_{pr.lower()}"
@@ -448,11 +454,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 ds_n = str(raw_cfg.get("dataset", "crisismmd"))
                 if ds_n not in DATASET_PATHS:
                     return False
+                c_ord = int(seed_val if cls_seed is None else cls_seed)
                 sp_d, ip_d = DATASET_PATHS[ds_n]
-                hk = (ds_n, pr, int(seed_val), round(float(mnar_r), 8), bool(CONFIRM_FREEZE_TEST))
+                hk = (ds_n, pr, int(seed_val), c_ord, round(float(mnar_r), 8), bool(CONFIRM_FREEZE_TEST))
                 if hk not in hashes_cache:
-                    hashes_cache[hk] = load_benchmark_contracts(ds_n, sp_d, ip_d, pr, allow_test=bool(CONFIRM_FREEZE_TEST), seed=int(seed_val), split_seed=11, class_order_seed=int(seed_val), mnar_missing_rate=float(mnar_r))["hashes"]
-                exp_cfg = {**raw_cfg, "protocol": pr, "revision": raw_cfg.get("revision"), "seed": int(seed_val), "split_seed": 11, "class_order_seed": int(seed_val), "mnar_missing_rate": float(mnar_r)}
+                    hashes_cache[hk] = load_benchmark_contracts(ds_n, sp_d, ip_d, pr, allow_test=bool(CONFIRM_FREEZE_TEST), seed=int(seed_val), split_seed=11, class_order_seed=c_ord, mnar_missing_rate=float(mnar_r))["hashes"]
+                exp_cfg = {**raw_cfg, "protocol": pr, "revision": raw_cfg.get("revision"), "seed": int(seed_val), "split_seed": 11, "class_order_seed": c_ord, "mnar_missing_rate": float(mnar_r), **({"arms_subset": arms_sub} if arms_sub else {})}
                 if not _LIVE_COMMIT_BOX:
                     _LIVE_COMMIT_BOX.append(_git_metadata(CODE_DIR)["git_commit"])
                 live_c = _LIVE_COMMIT_BOX[0]
@@ -461,8 +468,8 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO) is not None)
                 return ok_d and ok_t
 
-            def _add_group(grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost, seed_val=11, mnar_r=1.0):
-                rem = [pr for pr in protos if not _proto_done(out_sub, bb_id, pr, cfg_rel, seed_val, mnar_r)]
+            def _add_group(grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost, seed_val=11, mnar_r=1.0, cls_seed=None, arms_sub=None):
+                rem = [pr for pr in protos if not _proto_done(out_sub, bb_id, pr, cfg_rel, seed_val, mnar_r, cls_seed=cls_seed, arms_sub=arms_sub)]
                 skipped_cnt[0] += len(protos) - len(rem)
                 if not rem:
                     return
@@ -475,13 +482,18 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     grp_rem[grp_key] = 1
                     tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (grp_key, cfg_rel, sp, ip, out_sub, rem, flags, False)})
 
+            core_only = bool(globals().get("FIXED_ORDER_CORE_ONLY", False))
+            eff_cls_mode = "fixed_11" if core_only else str(globals().get("CLASS_ORDER_MODE", "coupled")).strip().lower()
+            arms_sub_list = ["tsvm", "mean", "theta0_frozen"] if core_only else None
             raw_groups = []
             for idx_s, s in enumerate(seeds):
+                cls_s = 11 if eff_cls_mode == "fixed_11" else int(s)
+                sub_root = "fixed_order_stability" if core_only else ("multiseed_fixed_order" if eff_cls_mode == "fixed_11" else "multiseed")
                 for ds in ds_order:
                     sp, ip = DATASET_PATHS[ds]
                     for bb_id, cfg_suf in bb_specs:
-                        fl = ["--seed", str(s), "--split-seed", "11", "--class-order-seed", str(s), "--mnar-missing-rate", "1.0"]
-                        raw_groups.append((f"s{s}_{ds}_{bb_id}", f"configs/iccv_{ds}_{cfg_suf}.yaml", sp, ip, f"multiseed/{ds}/seed_{s}/{bb_id}_same_bank", bb_id, ["P4", "P3", "P2", "P1"], fl, vram_tbl[bb_id][ds], s, 1.0))
+                        fl = ["--seed", str(s), "--split-seed", "11", "--class-order-seed", str(cls_s), "--mnar-missing-rate", "1.0", *(["--arms-subset", *arms_sub_list] if arms_sub_list else [])]
+                        raw_groups.append((f"s{s}_{ds}_{bb_id}", f"configs/iccv_{ds}_{cfg_suf}.yaml", sp, ip, f"{sub_root}/{ds}/seed_{s}/{bb_id}_same_bank", bb_id, ["P4", "P3", "P2", "P1"], fl, vram_tbl[bb_id][ds], s, 1.0, cls_s, arms_sub_list))
                 if idx_s == 0 and RUN_MNAR_SWEEP and "dmd" in DATASET_PATHS:
                     sp_d, ip_d = DATASET_PATHS["dmd"]
                     for r in rates:

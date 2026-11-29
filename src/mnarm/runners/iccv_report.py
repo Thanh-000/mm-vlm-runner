@@ -37,11 +37,14 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
     split_name = str(results.get("split", "dev"))
     split_tag = "Confirmatory Test, Frozen CSS-CT v4" if split_name == "test" else "dev-Only, Strict Cluster-Disjoint Split"
     ps = results.get("protocol_stats")
+    zs_tw = ps.get("zero_support_classes_by_tower", {}) if isinstance(ps, dict) else {}
+    zs_lbl = str(zs_tw) if (zs_tw.get("text") or zs_tw.get("image")) else "Not Applicable (paired completed)"
+    fc_m = ps.get("fit_obs_modality_counts", {}) if isinstance(ps, dict) else {}
     ps_line = (
         f"- **Schedule & Exposure:** `new_classes_per_stage = {ps['new_classes_per_stage']}`, `unique_fit_uids = {ps['unique_fit_uids']}`, "
-        f"`total_fit_observations = {ps['total_fit_observations']}` (`stage_fit_counts = {ps['stage_fit_counts']}`), "
-        f"`bank_mod_rows = {ps.get('bank_mod_rows')}`, `bank_text_uids = {ps.get('bank_text_uids')}`, `bank_image_uids = {ps.get('bank_image_uids')}`, "
-        f"`zero_support_classes_by_tower = {ps.get('zero_support_classes_by_tower')}`, `cal_count = {ps['cal_count']}`."
+        f"`total_fit_observations = {ps['total_fit_observations']}` (`fit_obs_modality = {fc_m}`), "
+        f"`bank_text_uids = {ps.get('bank_text_uids')}`, `bank_image_uids = {ps.get('bank_image_uids')}`, "
+        f"`zero_support_by_tower = {zs_lbl}`, `cal_count = {ps['cal_count']}`."
         if isinstance(ps, dict)
         else ""
     )
@@ -76,6 +79,21 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             f"{r1_raw:.2f}->{r1_re:.2f} | {th_t:.1f}/{th_i:.1f} |"
         )
 
+    fc = results.get("factorial_contrasts")
+    if isinstance(fc, dict):
+        _df = lambda node, k="paired_f1": f"{float(node[k])*100:+.2f}" if isinstance(node, dict) and node.get(k) is not None else "--"
+        rg_t = fc.get("readout_gain_under_tsvm", {})
+        mg_c = fc.get("merge_gain_under_css_ct", {})
+        sy_g = fc.get("system_gain_over_theta0_frozen", {})
+        dd_g = fc.get("merge_readout_interaction_did", {})
+        lines.append("\n## Merge vs. Readout 2x2 Factorial Contrasts (Matched Stream & Bank)\n")
+        lines.append("| Scientific Question | Contrast | Delta Paired F1 (pts) | Delta 3-View F1 (pts) | Delta Zero-Supp Rec (pts) |")
+        lines.append("|---|---|---:|---:|---:|")
+        lines.append(f"| CSS-CT readout gain (fixed `tsvm` weights) | `tsvm:zero_mnar - tsvm:ncm` | **{_df(rg_t)}** | {_df(rg_t, 'view3_mean_f1')} | {_df(rg_t, 'zero_support_unimodal_recall')} |")
+        lines.append(f"| `tsvm` merge gain (fixed `CSS-CT` readout) | `tsvm:zero_mnar - mean:zero_mnar` | **{_df(mg_c)}** | {_df(mg_c, 'view3_mean_f1')} | {_df(mg_c, 'zero_support_unimodal_recall')} |")
+        lines.append(f"| Full adapted system vs frozen `theta0` + bank | `tsvm:zero_mnar - theta0_frozen:zero_mnar` | **{_df(sy_g)}** | {_df(sy_g, 'view3_mean_f1')} | {_df(sy_g, 'zero_support_unimodal_recall')} |")
+        lines.append(f"| Merge x Readout Interaction DiD | `(tsvm[CSS-NCM]) - (mean[CSS-NCM])` | **{_df(dd_g)}** | {_df(dd_g, 'view3_mean_f1')} | N/A |")
+
     lines.append("\n## Component Ablation (`tsvm` Fixed Bank, 0 D_cal Labels)\n")
     lines.append("| Ablation Variant | Paired F1 | Text F1 | Image F1 | 3-View Mean | ECE (P) | Early / Late Rec |")
     lines.append("|---|---:|---:|---:|---:|---:|---|")
@@ -88,16 +106,17 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
 
     st_traj = results.get("stage_trajectory", {})
     if isinstance(st_traj, dict) and st_traj.get("summary"):
-        lines.append("\n## Stage-by-Stage Retention & Missing-Modality Trajectory (dev)\n")
-        lines.append("| Track | Stage-1 G1 F1 | Final G1 F1 | Max G1 Forgetting (F1) | Max G1 Forgetting (Rec) | Mean Seen F1 |")
-        lines.append("|---|---:|---:|---:|---:|---:|")
+        lines.append("\n## Stage-by-Stage Retention & Missing-Modality Trajectory (dev; G1=Stage-1 cohort only)\n")
+        lines.append("| Track | Stage-1 G1 F1 | Final G1 F1 | G1 Delta (vs S1) | Max G1 Peak-Drop (F1) | All-Cohorts Peak-Drop (F1) | Mean Seen F1 |")
+        lines.append("|---|---:|---:|---:|---:|---:|---:|")
         for tn, sr in st_traj["summary"].items():
             s1f = f"{sr['stage1_g1_f1']*100:.2f}" if sr.get("stage1_g1_f1") is not None else "--"
             fnf = f"{sr['final_g1_f1']*100:.2f}" if sr.get("final_g1_f1") is not None else "--"
-            fgf = f"{sr['max_g1_forgetting_f1']*100:.2f}" if sr.get("max_g1_forgetting_f1") is not None else "--"
-            fgr = f"{sr['max_g1_forgetting_recall']*100:.2f}" if sr.get("max_g1_forgetting_recall") is not None else "--"
+            dg1 = f"{sr['g1_delta_from_stage1_f1']*100:+.2f}" if sr.get("g1_delta_from_stage1_f1") is not None else "--"
+            fgf = f"{sr.get('max_g1_peak_drop_f1', sr.get('max_g1_forgetting_f1'))*100:.2f}" if sr.get("max_g1_forgetting_f1") is not None else "--"
+            ac_f = f"{sr['all_cohorts_max_peak_drop_f1']*100:.2f}" if sr.get("all_cohorts_max_peak_drop_f1") is not None else "--"
             msf = f"{sr['mean_seen_paired_f1']*100:.2f}" if sr.get("mean_seen_paired_f1") is not None else "--"
-            lines.append(f"| `{tn}` | {s1f} | {fnf} | {fgf} | {fgr} | {msf} |")
+            lines.append(f"| `{tn}` | {s1f} | {fnf} | {dg1} | {fgf} | {ac_f} | {msf} |")
 
     lines.append("\n## Paired Bootstrap Comparisons (1,000 resamples)\n")
     for bkey, brec in results.get("bootstrap", {}).items():
@@ -215,7 +234,7 @@ def write_same_bank_suite_outputs(
 def write_ecosystem_master_summary(out_root: Path) -> Path:
     """Aggregate 4-dataset x 2-backbone x 4-protocol dev & test results into ICCV master tables."""
     import json
-    master_data: dict[str, list[dict[str, Any]]] = {"dev": [], "test": []}
+    master_data: dict[str, Any] = {"dev": [], "test": [], "unverified_artifacts": []}
     for sp, fname in (("dev", "ICCV_PROTOCOL_RESULTS.json"), ("test", "ICCV_PROTOCOL_TEST_RESULTS.json")):
         for ds in ("crisismmd", "dmd", "incidents_vqa", "disaster_m3"):
             for bb in ("clip_b16", "siglip_b16"):
@@ -228,16 +247,27 @@ def write_ecosystem_master_summary(out_root: Path) -> Path:
                 v3 = {k: [] for k in ("ncm", "cal_bias", "zero_mnar")}
                 wins = {"raw": 0, "gr_clip": 0, "ncm": 0, "cal_bias": 0, "tot": 0}
                 refs = {k: [] for k in ("tsvm_css", "seq_mm_ncm", "lmnar_css", "mg_clip", "pal_rls", "joint_ncm")}
+                n_verified = 0
                 for _, jp in p_jsons:
                     res = json.loads(jp.read_text(encoding="utf8"))
                     lk_p = jp.parent / "RUN_LOCK.json"
-                    if res.get("schema") != "mnarm-iccv-protocol-v4" or str(res.get("split", sp)) != sp:
+                    if res.get("schema") != "mnarm-iccv-protocol-v4" or "split" not in res or str(res.get("split")) != sp:
+                        master_data["unverified_artifacts"].append(f"{jp.as_posix()}:schema_or_split")
                         continue
-                    if lk_p.is_file():
-                        lk = json.loads(lk_p.read_text(encoding="utf8"))
-                        pv = res.get("provenance", {})
-                        if lk.get("status") != "completed" or not isinstance(pv, dict) or pv.get("run_id") != lk.get("run_id") or pv.get("run_fingerprint") != lk.get("run_fingerprint"):
-                            continue
+                    if not lk_p.is_file():
+                        master_data["unverified_artifacts"].append(f"{jp.as_posix()}:missing_run_lock")
+                        continue
+                    lk = json.loads(lk_p.read_text(encoding="utf8"))
+                    pv, dh, c_sp = res.get("provenance"), lk.get("dataset_hashes", {}), lk.get("completed_splits")
+                    if (
+                        lk.get("status") != "completed" or not lk.get("run_id") or not lk.get("run_fingerprint")
+                        or not isinstance(c_sp, list) or sp not in c_sp or (sp == "test" and not bool(lk.get("allow_test")))
+                        or not isinstance(pv, dict) or pv.get("run_id") != lk.get("run_id") or pv.get("run_fingerprint") != lk.get("run_fingerprint")
+                        or not dh.get("dataset_manifest_sha256") or not dh.get("stage_contract_sha256")
+                    ):
+                        master_data["unverified_artifacts"].append(f"{jp.as_posix()}:lock_or_provenance_invalid")
+                        continue
+                    n_verified += 1
                     arms = res.get("arms", {})
                     for m in ALL_MERGE_METHODS:
                         rg = arms[m]["regimes"]
@@ -263,9 +293,11 @@ def write_ecosystem_master_summary(out_root: Path) -> Path:
                         refs["pal_rls"].append(arms["pal_rls"]["regimes"]["raw"]["paired"]["macro_f1"] * 100.0)
                     jn_rg = arms["joint_oracle"]["regimes"]
                     refs["joint_ncm"].append((jn_rg.get("ncm") or jn_rg["raw"])["paired"]["macro_f1"] * 100.0)
+                if n_verified == 0:
+                    continue
                 avg = lambda xs: (sum(xs) / len(xs)) if xs else 0.0
                 master_data[sp].append({
-                    "dataset": ds, "backbone": bb, "n_protocols": len(p_jsons),
+                    "dataset": ds, "backbone": bb, "n_protocols": n_verified,
                     "raw": avg(vals["raw"]), "gr_clip": avg(vals["gr_clip"]), "unlab_center": avg(vals["unlab_center"]),
                     "ncm": avg(vals["ncm"]), "oas_lda": avg(vals["oas_lda"]),
                     "cal_bias": avg(vals["cal_bias"]), "css_ct": avg(vals["zero_mnar"]),

@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from mnarm.core import write_json_atomic
-from mnarm.data.archive_ops import extract_archive_safe
+from mnarm.runners.provenance_audit import verify_and_extract_supplementary_zips
 from mnarm.runners.iccv_supp_fmt import (
     SUPP_ARMS,
     SWEEP_TRACKS,
+    aggregate_within_stream_contrasts,
     audit_group_method_balance,
     cell_val,
     collect_proto_jsons,
@@ -43,9 +44,10 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
     split_mode = select_strict_split([sd for s in seeds for sd in by_seed_all[s]])
     by_seed: dict[int, dict[tuple[str, str, str], dict[str, Any]]] = {s: {} for s in seeds}
     rejected: list[str] = []
+    unverified_1: list[str] = []
     for s in seeds:
         for sd in by_seed_all[s]:
-            by_seed[s].update(collect_proto_jsons(sd, split_name=split_mode, expected_seed=s, rejected_out=rejected))
+            by_seed[s].update(collect_proto_jsons(sd, split_name=split_mode, expected_seed=s, rejected_out=rejected, unverified_out=unverified_1))
 
     is_balanced, common_cells, all_cells, unbal_methods = audit_group_method_balance(by_seed, rejected_artifacts=rejected)
     per_seed_counts = {str(s): len(by_seed[s]) for s in seeds}
@@ -57,8 +59,9 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
             f"per_seed_counts={per_seed_counts}{u_tag}; restricted strictly to per-(arm, regime) common matched cells.\n\n"
         )
     exp_note = (
-        "> Note: `P1/P2` follow Delayed Completion (schedule `[3,0,3,2]`, Stage-1 UIDs re-observed paired at Stage 2); "
-        "`P3/P4` follow Persistent Zero-Support MNAR (schedule `[2,2,2,2]`, 1x single-pass fit).\n\n"
+        "> Note: `P1/P2` follow Delayed Completion (`[3,0,3,2]`, Stage-1 UIDs re-observed paired at Stage 2); "
+        "`P3/P4` follow Persistent Controlled-Mask MNAR (`[2,2,2,2]`, 1x single-pass fit under class/stage masking). "
+        "Coupling `class_order_seed = seed` changes early-class observation counts across seeds; see `within_stream_factorial_contrasts` and fixed-order runs for pure merge/readout separation.\n\n"
     )
     lines = [
         f"# Piece 1: Multi-Seed & Class-Order Permutation ({len(seeds)} seeds: {', '.join(map(str, seeds))}; split={split_mode}, balanced={is_balanced}, n_common={len(common_cells)}/{len(all_cells)})\n",
@@ -72,9 +75,11 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
         "balanced": is_balanced,
         "unbalanced_methods": unbal_methods,
         "rejected_artifacts": rejected,
+        "unverified_artifacts": unverified_1,
         "n_common_cells": len(common_cells),
         "n_union_cells": len(all_cells),
         "per_seed_counts": per_seed_counts,
+        "within_stream_factorial_contrasts": aggregate_within_stream_contrasts(by_seed, common_cells),
         "arms": {},
     }
     for arm in SUPP_ARMS:
@@ -118,7 +123,12 @@ def _summarize_piece1(ms_root: Path, out_dir: Path) -> dict[str, Any]:
     return summary_json
 
 
-def _collect_seeded_jsons(supp_root: Path, split_mode: str, rejected_out: list[str] | None = None) -> dict[tuple[int, str, str, str], dict[str, Any]]:
+def _collect_seeded_jsons(
+    supp_root: Path,
+    split_mode: str,
+    rejected_out: list[str] | None = None,
+    unverified_out: list[str] | None = None,
+) -> dict[tuple[int, str, str, str], dict[str, Any]]:
     seeded: dict[tuple[int, str, str, str], dict[str, Any]] = {}
     ms_root = supp_root / "multiseed"
     if ms_root.is_dir():
@@ -127,10 +137,10 @@ def _collect_seeded_jsons(supp_root: Path, split_mode: str, rejected_out: list[s
             if not m:
                 continue
             s_id = int(m.group(1))
-            for (ds, bb, pr), d in collect_proto_jsons(sd, split_name=split_mode, expected_seed=s_id, rejected_out=rejected_out).items():
+            for (ds, bb, pr), d in collect_proto_jsons(sd, split_name=split_mode, expected_seed=s_id, rejected_out=rejected_out, unverified_out=unverified_out).items():
                 seeded[(s_id, ds, bb, pr)] = d
     for sub in ("scaling_b32", "scaling_l14", "ood_general"):
-        for (ds, bb, pr), d in collect_proto_jsons(supp_root / sub, split_name=split_mode, expected_seed=11, rejected_out=rejected_out).items():
+        for (ds, bb, pr), d in collect_proto_jsons(supp_root / sub, split_name=split_mode, expected_seed=11, rejected_out=rejected_out, unverified_out=unverified_out).items():
             seeded.setdefault((11, ds, bb, pr), d)
     return seeded
 
@@ -139,7 +149,8 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
     sub_roots = [p for p in [supp_root / "scaling_b32", supp_root / "scaling_l14", supp_root / "ood_general"] if p.is_dir()]
     split_mode = select_strict_split(sub_roots or [supp_root])
     rejected_2: list[str] = []
-    seeded = _collect_seeded_jsons(supp_root, split_mode=split_mode, rejected_out=rejected_2)
+    unverified_2: list[str] = []
+    seeded = _collect_seeded_jsons(supp_root, split_mode=split_mode, rejected_out=rejected_2, unverified_out=unverified_2)
     b32_rows = {k: v for k, v in seeded.items() if k[2] == "clip_b32"}
     b16_rows = {k: v for k, v in seeded.items() if k[2] == "clip_b16"}
     l14_rows = {k: v for k, v in seeded.items() if k[2] == "clip_l14"}
@@ -149,7 +160,7 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
         return {}
 
     lines = [f"# Piece 2: Architecture Diversity & Out-of-Domain (`split={split_mode}`)\n"]
-    res_json: dict[str, Any] = {"split_mode": split_mode, "rejected_artifacts": rejected_2, "scaling_b32": {}, "scaling_l14": {}, "ood_scienceqa": {}}
+    res_json: dict[str, Any] = {"split_mode": split_mode, "rejected_artifacts": rejected_2, "unverified_artifacts": unverified_2, "scaling_b32": {}, "scaling_l14": {}, "ood_scienceqa": {}}
     if b32_rows or l14_rows:
         by_bb_2a = {
             bb_k: {(s, ds, pr): r for (s, ds, _, pr), r in d.items()}
@@ -181,7 +192,7 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
                 f"{fmt_f(l_r)} / {fmt_f(l_n)} / **{fmt_f(l_c)}** | **{fmt_f(s_c)}** | **{fmt_f(a34)}** / **{fmt_f(b34)}** / **{fmt_f(l34)}** / **{fmt_f(s34)}** |"
             )
     if ood_rows:
-        lines.append(f"\n## 2B. Out-of-Domain Generalization on ScienceQA-MM8 (`split={split_mode}`, n_cells={len(ood_rows)})\n")
+        lines.append(f"\n## 2B. Second-Domain In-Domain Continual Evaluation on ScienceQA-MM8 (Repartitioned 8-Topic Subset; `split={split_mode}`, n_cells={len(ood_rows)})\n")
         lines.append("| Arm | All P1-P4 Raw | +GR-CLIP | +NCM | +cal | **CSS-CT** | P3/P4 (+NCM -> **CSS-CT**) | 3-View CSS | P3/P4 ErRec (Raw -> CSS) |")
         lines.append("|---|---:|---:|---:|---:|---:|---|---:|---|")
         for arm in SUPP_ARMS:
@@ -232,9 +243,10 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     split_mode = select_strict_split([rd for r in rates for rd in rate_dirs[r]])
     by_rate: dict[int, dict[tuple[str, str, str], dict[str, Any]]] = {r: {} for r in rates}
     rejected_3: list[str] = []
+    unverified_3: list[str] = []
     for r in rates:
         for rd in rate_dirs[r]:
-            by_rate[r].update(collect_proto_jsons(rd, split_name=split_mode, expected_rate_pct=r, rejected_out=rejected_3))
+            by_rate[r].update(collect_proto_jsons(rd, split_name=split_mode, expected_rate_pct=r, rejected_out=rejected_3, unverified_out=unverified_3))
 
     track_pairs = tuple((a, rg) for a, rg, *_ in SWEEP_TRACKS)
     is_balanced, common_p34, all_p34, unbal_p34 = audit_group_method_balance(by_rate, proto_filter=("P3", "P4"), arm_reg_pairs=track_pairs, rejected_artifacts=rejected_3)
@@ -273,7 +285,7 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     (out_dir / "ICCV_SUPP_PIECE3_MNAR_SWEEP.tex").write_text(tex3, encoding="utf8")
     save_mnar_sweep_figure(rates, series, out_dir)
     json_series = {lbl: {k: [round(v, 4) if v == v else None for v in vs] for k, vs in d.items()} for lbl, d in series.items()}
-    return {"rates_pct": rates, "split_mode": split_mode, "balanced": is_balanced, "unbalanced_methods": unbal_p34, "rejected_artifacts": rejected_3, "n_common_p34": len(common_p34), "series": json_series}
+    return {"rates_pct": rates, "split_mode": split_mode, "balanced": is_balanced, "unbalanced_methods": unbal_p34, "rejected_artifacts": rejected_3, "unverified_artifacts": unverified_3, "n_common_p34": len(common_p34), "series": json_series}
 
 
 def write_supplementary_suite(supp_root: Path) -> Path:
@@ -287,14 +299,20 @@ def write_supplementary_suite(supp_root: Path) -> Path:
             if src_d.is_dir():
                 dst_d.mkdir(parents=True, exist_ok=True)
                 for fn in sync_files:
-                    if (src_d / fn).is_file() and not (dst_d / fn).is_file():
-                        shutil.copy2(src_d / fn, dst_d / fn)
+                    if (src_d / fn).is_file():
+                        if (dst_d / fn).is_file() and (src_d / fn).read_bytes() != (dst_d / fn).read_bytes():
+                            raise ValueError(f"Conflicting seed_11 vs rho_100 artifact for {bs}/{pr}/{fn}")
+                        if not (dst_d / fn).is_file():
+                            shutil.copy2(src_d / fn, dst_d / fn)
     p1 = _summarize_piece1(supp_root / "multiseed", supp_root)
     p2 = _summarize_piece2(supp_root, supp_root)
     p3 = _summarize_piece3(supp_root / "mnar_sweep", supp_root)
-    payload = {"schema": "mnarm-iccv-supplementary-v4", "piece1_multiseed": p1, "piece2_scaling_ood": p2, "piece3_mnar_sweep": p3}
+    all_unv = sorted({u for p in (p1, p2, p3) for u in p.get("unverified_artifacts", [])})
+    payload = {"schema": "mnarm-iccv-supplementary-v4", "unverified_artifacts": all_unv, "piece1_multiseed": p1, "piece2_scaling_ood": p2, "piece3_mnar_sweep": p3}
     write_json_atomic(supp_root / "ICCV_SUPPLEMENTARY_MASTER_RESULTS.json", payload)
     sections = ["# ICCV 3-Piece Supplementary Suite Summary (v4 Split-Pure)\n"]
+    if all_unv:
+        sections.append(f"> Excluded `{len(all_unv)}` unverified artifacts (missing/invalid `RUN_LOCK.json`, `split`, or `provenance`).\n")
     for fn in ("ICCV_SUPP_PIECE1_MULTISEED.md", "ICCV_SUPP_PIECE2_SCALING_OOD.md", "ICCV_SUPP_PIECE3_MNAR_SWEEP.md"):
         fp = supp_root / fn
         if fp.is_file():
@@ -307,10 +325,8 @@ def write_supplementary_suite(supp_root: Path) -> Path:
 
 
 def merge_supplementary_zips(zip_paths: list[Path], out_dir: Path) -> Path:
-    """Unpack disjoint shard zips and build unified split-pure reports."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for zp in zip_paths:
-        extract_archive_safe(zp, out_dir)
+    """Verify collision-free zip inventories, unpack shard zips, and build unified split-pure reports."""
+    verify_and_extract_supplementary_zips(zip_paths, out_dir)
     for stale in ("ICCV_SUPP_PIECE1_MULTISEED.md", "ICCV_SUPP_PIECE2_SCALING_OOD.md", "ICCV_SUPP_PIECE3_MNAR_SWEEP.md"):
         (out_dir / stale).unlink(missing_ok=True)
     return write_supplementary_suite(out_dir)

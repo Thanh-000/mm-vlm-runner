@@ -63,53 +63,68 @@ def collect_proto_jsons(
     expected_seed: int | None = None,
     expected_rate_pct: int | None = None,
     rejected_out: list[str] | None = None,
+    unverified_out: list[str] | None = None,
     required_schema: str = "mnarm-iccv-protocol-v4",
     raise_on_conflict: bool = True,
+    require_lock_and_provenance: bool = True,
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
     """Collect schema-verified, lock-verified, seed-matched protocol JSONs for ONE split ('test' or 'dev')."""
     if not root.is_dir():
         return {}
     fname = "ICCV_PROTOCOL_TEST_RESULTS.json" if split_name == "test" else "ICCV_PROTOCOL_RESULTS.json"
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def _reject(msg: str, *, unverified: bool = False) -> None:
+        if rejected_out is not None:
+            rejected_out.append(msg)
+        if unverified and unverified_out is not None:
+            unverified_out.append(msg)
+
     for p in sorted(root.rglob(fname)):
         d = json.loads(p.read_text(encoding="utf8"))
         if d.get("schema") != required_schema:
-            if rejected_out is not None:
-                rejected_out.append(f"{p.as_posix()}:schema={d.get('schema')!r}")
+            _reject(f"{p.as_posix()}:schema={d.get('schema')!r}", unverified=True)
             continue
-        if str(d.get("split", split_name)) != split_name:
-            if rejected_out is not None:
-                rejected_out.append(f"{p.as_posix()}:split={d.get('split')!r}")
+        if "split" not in d or str(d.get("split")) != split_name:
+            _reject(f"{p.as_posix()}:split={d.get('split')!r}", unverified=True)
             continue
         c = d.get("config", {})
         if expected_seed is not None and ("seed" not in c or int(c["seed"]) != int(expected_seed)):
-            if rejected_out is not None:
-                rejected_out.append(f"{p.as_posix()}:seed={c.get('seed')!r}!={expected_seed}")
+            _reject(f"{p.as_posix()}:seed={c.get('seed')!r}!={expected_seed}")
             continue
         if expected_rate_pct is not None and int(round(float(c.get("mnar_missing_rate", 1.0)) * 100)) != int(expected_rate_pct):
-            if rejected_out is not None:
-                rejected_out.append(f"{p.as_posix()}:rate!={expected_rate_pct}")
+            _reject(f"{p.as_posix()}:rate!={expected_rate_pct}")
             continue
         m_dir = re.match(r"^(.+)_(p[1-4])$", p.parent.name, re.I)
         if m_dir and (str(c.get("backbone", "")).lower() != m_dir.group(1).lower() or str(c.get("protocol", "")).lower() != m_dir.group(2).lower()):
-            if rejected_out is not None:
-                rejected_out.append(f"{p.as_posix()}:path_mismatch")
+            _reject(f"{p.as_posix()}:path_mismatch")
             continue
-        lk_p = p.parent / "RUN_LOCK.json"
-        if lk_p.is_file():
+        if require_lock_and_provenance:
+            lk_p = p.parent / "RUN_LOCK.json"
+            if not lk_p.is_file():
+                _reject(f"{p.as_posix()}:missing_run_lock", unverified=True)
+                continue
             lk = json.loads(lk_p.read_text(encoding="utf8"))
-            prov = d.get("provenance", {})
+            prov = d.get("provenance")
             c_sp = lk.get("completed_splits")
+            dh = lk.get("dataset_hashes", {})
             bad_lk = (
                 lk.get("status") != "completed"
-                or (isinstance(c_sp, list) and split_name not in c_sp)
-                or (isinstance(prov, dict) and prov.get("run_id") != lk.get("run_id"))
-                or (isinstance(prov, dict) and prov.get("run_fingerprint") != lk.get("run_fingerprint"))
+                or not lk.get("run_id")
+                or not lk.get("run_fingerprint")
+                or not isinstance(c_sp, list)
+                or split_name not in c_sp
+                or (split_name == "test" and not bool(lk.get("allow_test")))
                 or not isinstance(prov, dict)
+                or prov.get("run_id") != lk.get("run_id")
+                or prov.get("run_fingerprint") != lk.get("run_fingerprint")
+                or not dh.get("dataset_manifest_sha256")
+                or not dh.get("stage_contract_sha256")
+                or prov.get("dataset_manifest_sha256") != dh.get("dataset_manifest_sha256")
+                or prov.get("stage_contract_sha256") != dh.get("stage_contract_sha256")
             )
             if bad_lk:
-                if rejected_out is not None:
-                    rejected_out.append(f"{p.as_posix()}:lock_mismatch")
+                _reject(f"{p.as_posix()}:lock_or_provenance_invalid", unverified=True)
                 continue
         key = (str(c.get("dataset", "crisismmd")), str(c["backbone"]), str(c["protocol"]))
         if raise_on_conflict and key in out and out[key] != d:
@@ -118,10 +133,10 @@ def collect_proto_jsons(
     return out
 
 
-def select_strict_split(groups: list[Path]) -> str:
-    """Choose 'test' only if every non-empty group has test JSONs (or any test JSON exists without complete dev)."""
-    has_test = [bool(collect_proto_jsons(g, "test", raise_on_conflict=False)) for g in groups]
-    has_dev = [bool(collect_proto_jsons(g, "dev", raise_on_conflict=False)) for g in groups]
+def select_strict_split(groups: list[Path], *, require_lock_and_provenance: bool = True) -> str:
+    """Choose 'test' only if every non-empty group has verified test JSONs (or any test exists without complete dev)."""
+    has_test = [bool(collect_proto_jsons(g, "test", raise_on_conflict=False, require_lock_and_provenance=require_lock_and_provenance)) for g in groups]
+    has_dev = [bool(collect_proto_jsons(g, "dev", raise_on_conflict=False, require_lock_and_provenance=require_lock_and_provenance)) for g in groups]
     if any(has_test):
         if all(has_test):
             return "test"
@@ -200,6 +215,44 @@ def matched_group_cells(
         for k in common_cells
         if k[-1] in protos and all(cell_val(by_group[g][k], arm, reg, metric) is not None for g in groups)
     )
+
+
+def aggregate_within_stream_contrasts(
+    by_seed: dict[int, dict[Any, dict[str, Any]]],
+    common_cells: set[Any],
+) -> dict[str, dict[str, Any]]:
+    """Compute Paired Macro-F1 contrasts strictly inside each (seed, cell) before summarizing across cells."""
+    specs = (
+        ("tsvm_css_minus_ncm", "tsvm", "zero_mnar", "tsvm", "ncm", None),
+        ("tsvm_css_minus_oas", "tsvm", "zero_mnar", "tsvm", "oas_lda", None),
+        ("css_tsvm_minus_mean", "tsvm", "zero_mnar", "mean", "zero_mnar", None),
+        ("ncm_tsvm_minus_mean", "tsvm", "ncm", "mean", "ncm", None),
+        ("tsvm_css_minus_theta0_frozen", "tsvm", "zero_mnar", "theta0_frozen", "zero_mnar", None),
+        ("did_tsvm_vs_mean_css_minus_ncm", "tsvm", "zero_mnar", "tsvm", "ncm", ("mean", "zero_mnar", "mean", "ncm")),
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for cname, a1, r1, a0, r0, did_b in specs:
+        diffs: list[float] = []
+        for s in sorted(by_seed):
+            for k in sorted(common_cells):
+                rec = by_seed[s].get(k)
+                if rec is None:
+                    continue
+                v1, v0 = cell_val(rec, a1, r1), cell_val(rec, a0, r0)
+                if v1 is None or v0 is None:
+                    continue
+                if did_b is not None:
+                    b1, br1, b0, br0 = did_b
+                    w1, w0 = cell_val(rec, b1, br1), cell_val(rec, b0, br0)
+                    if w1 is None or w0 is None:
+                        continue
+                    diffs.append((v1 - v0) - (w1 - w0))
+                else:
+                    diffs.append(v1 - v0)
+        if diffs:
+            mu, sd = mean_std(diffs)
+            out[cname] = {"mean": round(mu, 4), "std": round(sd, 4), "min": round(min(diffs), 4), "max": round(max(diffs), 4), "pos_wins": sum(1 for d in diffs if d > 0.0), "n": len(diffs)}
+    return out
 
 
 def save_mnar_sweep_figure(rates: list[int], series: dict[str, dict[str, list[float]]], out_dir: Path) -> None:

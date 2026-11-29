@@ -99,6 +99,8 @@ def eval_classification_metrics(
     cm = torch.bincount(k * y_local + pred_local, minlength=k * k).reshape(k, k)
     denom = (cm.sum(dim=0) + cm.sum(dim=1)).double()
     tp = cm.diag().double()
+    supp_i, tp_i = cm.sum(dim=1), cm.diag()
+    fp_i, fn_i = cm.sum(dim=0) - tp_i, supp_i - tp_i
     per_cls_f1 = [float(2.0 * tp[i] / denom[i]) if denom[i] > 0 else 0.0 for i in range(k)]
     macro_f1 = sum(per_cls_f1) / max(k, 1)
     worst_class_f1 = min(per_cls_f1) if per_cls_f1 else 0.0
@@ -107,9 +109,9 @@ def eval_classification_metrics(
     recalls = {cls_list[i]: (float(cm[i, i] / cm[i].sum()) if cm[i].sum() > 0 else None) for i in range(k)}
     early_vals = [recalls[c] for c in (early_classes or []) if recalls.get(c) is not None]
     late_vals = [recalls[c] for c in (late_classes or []) if recalls.get(c) is not None]
-    mm_cls = early_classes if missing_mod_classes is None else missing_mod_classes
-    mm_rec_vals = [recalls[c] for c in (mm_cls or []) if recalls.get(c) is not None]
-    mm_f1_vals = [per_cls_f1[cls_map[c]] for c in (mm_cls or []) if c in cls_map]
+    mm_cls = list(missing_mod_classes) if missing_mod_classes is not None else []
+    mm_rec_vals = [recalls[c] for c in mm_cls if recalls.get(c) is not None]
+    mm_f1_vals = [per_cls_f1[cls_map[c]] for c in mm_cls if c in cls_map]
     early_rec = sum(early_vals) / len(early_vals) if early_vals else None
     late_rec = sum(late_vals) / len(late_vals) if late_vals else None
     missing_mod_rec = sum(mm_rec_vals) / len(mm_rec_vals) if mm_rec_vals else None
@@ -132,6 +134,10 @@ def eval_classification_metrics(
         "missing_mod_f1": float(missing_mod_f1) if missing_mod_f1 is not None else None,
         "per_class_recall": {str(c): (round(v, 6) if v is not None else None) for c, v in recalls.items()},
         "per_class_f1": {str(cls_list[i]): round(per_cls_f1[i], 6) for i in range(k)},
+        "per_class_support": {str(cls_list[i]): int(supp_i[i].item()) for i in range(k)},
+        "per_class_tp": {str(cls_list[i]): int(tp_i[i].item()) for i in range(k)},
+        "per_class_fp": {str(cls_list[i]): int(fp_i[i].item()) for i in range(k)},
+        "per_class_fn": {str(cls_list[i]): int(fn_i[i].item()) for i in range(k)},
         "worst_class_f1": float(worst_class_f1),
         "pred_gini": float(pred_gini),
         "excess_gini": float(excess_gini),
@@ -211,57 +217,63 @@ def measure_cone_drift(u_adapted: torch.Tensor | None, u_base: torch.Tensor | No
     }
 
 
-def paired_bootstrap_diff(
-    logits_a: torch.Tensor,
-    logits_b: torch.Tensor,
-    labels: torch.Tensor,
-    classes: list[int],
-    n_resamples: int = 1000,
-    seed: int = 11,
-) -> dict[str, float]:
-    """Paired bootstrap 95% CI and two-sided p-value for Macro-F1 difference (A minus B)."""
-    cls_map = {int(c): i for i, c in enumerate(classes)}
-    k = len(classes)
-    y_loc = torch.tensor([cls_map[int(v)] for v in labels.detach().cpu().tolist()], dtype=torch.long)
-    pred_a = logits_a.detach().cpu().argmax(dim=-1)
-    pred_b = logits_b.detach().cpu().argmax(dim=-1)
-    n = int(y_loc.shape[0])
-    idx_all = list(range(k))
-    cm_pa = torch.bincount(k * y_loc + pred_a, minlength=k * k).reshape(k, k)
-    cm_pb = torch.bincount(k * y_loc + pred_b, minlength=k * k).reshape(k, k)
-    point_diff = _macro_f1_from_cm(cm_pa, idx_all) - _macro_f1_from_cm(cm_pb, idx_all)
+def _batch_macro_f1(flat_idx: torch.Tensor, idx_c: torch.Tensor, k: int) -> torch.Tensor:
+    cur = idx_c.shape[0]
+    cm = torch.zeros((cur, k * k), dtype=torch.int64).scatter_add_(1, flat_idx[idx_c], torch.ones_like(idx_c, dtype=torch.int64)).view(cur, k, k).double()
+    den = cm.sum(dim=1) + cm.sum(dim=2)
+    return torch.where(den > 0, 2.0 * cm.diagonal(dim1=1, dim2=2) / den.clamp_min(1.0), 0.0).mean(dim=1)
 
-    flat_a = k * y_loc + pred_a
-    flat_b = k * y_loc + pred_b
-    gen = torch.Generator().manual_seed(int(seed))
-    boot_parts: list[torch.Tensor] = []
-    n_res = int(n_resamples)
-    chunk_sz = 250
-    for start in range(0, n_res, chunk_sz):
-        cur = min(chunk_sz, n_res - start)
-        idx_c = torch.stack([torch.randint(0, n, (n,), generator=gen) for _ in range(cur)], dim=0)
-        ones = torch.ones_like(idx_c, dtype=torch.int64)
-        cm_a = torch.zeros((cur, k * k), dtype=torch.int64).scatter_add_(1, flat_a[idx_c], ones).view(cur, k, k).double()
-        cm_b = torch.zeros((cur, k * k), dtype=torch.int64).scatter_add_(1, flat_b[idx_c], ones).view(cur, k, k).double()
-        den_a = (cm_a.sum(dim=1) + cm_a.sum(dim=2)).clamp_min(1.0)
-        den_b = (cm_b.sum(dim=1) + cm_b.sum(dim=2)).clamp_min(1.0)
-        f1_a = torch.where((cm_a.sum(dim=1) + cm_a.sum(dim=2)) > 0, 2.0 * cm_a.diagonal(dim1=1, dim2=2) / den_a, 0.0).mean(dim=1)
-        f1_b = torch.where((cm_b.sum(dim=1) + cm_b.sum(dim=2)) > 0, 2.0 * cm_b.diagonal(dim1=1, dim2=2) / den_b, 0.0).mean(dim=1)
-        boot_parts.append(f1_a - f1_b)
 
+def _summarize_boot(point_diff: float, boot_parts: list[torch.Tensor], n_resamples: int) -> dict[str, Any]:
     boot_t = torch.cat(boot_parts, dim=0).sort().values if boot_parts else torch.zeros(0, dtype=torch.float64)
     ci_lo = float(torch.quantile(boot_t, 0.025).item())
     ci_hi = float(torch.quantile(boot_t, 0.975).item())
     p_pos = float(((boot_t <= 0.0).sum().item() + 1.0) / float(n_resamples + 1))
     p_neg = float(((boot_t >= 0.0).sum().item() + 1.0) / float(n_resamples + 1))
-    p_two = min(1.0, 2.0 * min(p_pos, p_neg))
     return {
-        "delta_macro_f1": float(point_diff),
-        "ci95_low": float(ci_lo),
-        "ci95_high": float(ci_hi),
-        "p_value": float(p_two),
-        "n_resamples": int(n_resamples),
+        "delta_macro_f1": float(point_diff), "ci95_low": ci_lo, "ci95_high": ci_hi,
+        "p_value": min(1.0, 2.0 * min(p_pos, p_neg)), "n_resamples": int(n_resamples),
+        "estimand": "fixed_trained_models_row_resample",
     }
+
+
+def paired_bootstrap_diff(
+    logits_a: torch.Tensor, logits_b: torch.Tensor, labels: torch.Tensor, classes: list[int],
+    n_resamples: int = 1000, seed: int = 11,
+) -> dict[str, Any]:
+    """Paired bootstrap 95% CI and two-sided p-value for Macro-F1 difference (A minus B)."""
+    cls_map, k = {int(c): i for i, c in enumerate(classes)}, len(classes)
+    y_loc = torch.tensor([cls_map[int(v)] for v in labels.detach().cpu().tolist()], dtype=torch.long)
+    pa, pb = logits_a.detach().cpu().argmax(dim=-1), logits_b.detach().cpu().argmax(dim=-1)
+    idx_all, n = list(range(k)), int(y_loc.shape[0])
+    pt = lambda p: _macro_f1_from_cm(torch.bincount(k * y_loc + p, minlength=k * k).reshape(k, k), idx_all)
+    flat_a, flat_b = k * y_loc + pa, k * y_loc + pb
+    gen, boot_parts, n_res = torch.Generator().manual_seed(int(seed)), [], int(n_resamples)
+    for start in range(0, n_res, 250):
+        idx_c = torch.stack([torch.randint(0, n, (n,), generator=gen) for _ in range(min(250, n_res - start))], dim=0)
+        boot_parts.append(_batch_macro_f1(flat_a, idx_c, k) - _batch_macro_f1(flat_b, idx_c, k))
+    return _summarize_boot(pt(pa) - pt(pb), boot_parts, n_resamples)
+
+
+def paired_bootstrap_interaction_diff(
+    logits_a1: torch.Tensor, logits_a0: torch.Tensor, logits_b1: torch.Tensor, logits_b0: torch.Tensor,
+    labels: torch.Tensor, classes: list[int], n_resamples: int = 1000, seed: int = 11,
+) -> dict[str, Any]:
+    """Paired bootstrap CI for interaction DiD: (F1(A1)-F1(A0)) - (F1(B1)-F1(B0))."""
+    cls_map, k = {int(c): i for i, c in enumerate(classes)}, len(classes)
+    y_loc = torch.tensor([cls_map[int(v)] for v in labels.detach().cpu().tolist()], dtype=torch.long)
+    preds = [z.detach().cpu().argmax(dim=-1) for z in (logits_a1, logits_a0, logits_b1, logits_b0)]
+    idx_all, n = list(range(k)), int(y_loc.shape[0])
+    pt = lambda p: _macro_f1_from_cm(torch.bincount(k * y_loc + p, minlength=k * k).reshape(k, k), idx_all)
+    point_did = (pt(preds[0]) - pt(preds[1])) - (pt(preds[2]) - pt(preds[3]))
+    flats = [k * y_loc + p for p in preds]
+    gen, boot_parts, n_res = torch.Generator().manual_seed(int(seed)), [], int(n_resamples)
+    for start in range(0, n_res, 250):
+        idx_c = torch.stack([torch.randint(0, n, (n,), generator=gen) for _ in range(min(250, n_res - start))], dim=0)
+        d_a = _batch_macro_f1(flats[0], idx_c, k) - _batch_macro_f1(flats[1], idx_c, k)
+        d_b = _batch_macro_f1(flats[2], idx_c, k) - _batch_macro_f1(flats[3], idx_c, k)
+        boot_parts.append(d_a - d_b)
+    return _summarize_boot(point_did, boot_parts, n_resamples)
 
 
 def holm_bonferroni_adjust(boot_map: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:

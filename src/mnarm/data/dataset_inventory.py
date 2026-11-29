@@ -1,0 +1,157 @@
+"""Strict dataset cache completeness and manifest inventory audits."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageFile
+
+from mnarm.core.io import sha256_file, write_json_atomic
+
+
+def _valid_image_file(p: Path) -> bool:
+    if not p.is_file() or p.stat().st_size <= 0:
+        return False
+    try:
+        ImageFile.LOAD_TRUNCATED_IMAGES = True
+        with Image.open(p) as im:
+            return im.width > 0 and im.height > 0
+    except Exception:
+        return False
+
+
+def audit_scienceqa_mm8_inventory(
+    root: Path,
+    *,
+    strict: bool = True,
+    expected_rows: int | None = None,
+    min_complete_ratio: float = 1.0,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Audit ScienceQA-MM8 manifest against on-disk PNGs and fail loudly when incomplete."""
+    jsonl_p = root / "scienceqa_mm8.jsonl"
+    if not jsonl_p.is_file():
+        hits = sorted(root.rglob("scienceqa_mm8.jsonl"))
+        if not hits:
+            raise FileNotFoundError(f"scienceqa_mm8.jsonl not found under {root}")
+        jsonl_p = hits[0]
+    base = jsonl_p.parent
+    inv_meta_p = base / "scienceqa_inventory.json"
+    inv_meta = json.loads(inv_meta_p.read_text(encoding="utf8")) if inv_meta_p.is_file() else {}
+    exp_n = expected_rows if expected_rows is not None else inv_meta.get("expected_rows")
+
+    records: list[dict[str, Any]] = []
+    class_counts: dict[str, int] = defaultdict(int)
+    reasons_by_class: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    total_rows = missing_rows = corrupt_rows = 0
+
+    for ln in jsonl_p.read_text(encoding="utf8").splitlines():
+        if not ln.strip():
+            continue
+        total_rows += 1
+        row = json.loads(ln)
+        c_key = str(row.get("label", "unknown"))
+        img_p = base / str(row["image_rel"]).replace("\\", "/").lstrip("/")
+        if not img_p.is_file() or img_p.stat().st_size <= 0:
+            missing_rows += 1
+            reasons_by_class[c_key]["missing_image"] += 1
+            continue
+        if not _valid_image_file(img_p):
+            corrupt_rows += 1
+            reasons_by_class[c_key]["corrupt_image"] += 1
+            continue
+        class_counts[c_key] += 1
+        records.append({
+            "uid": str(row["uid"]),
+            "group_id": str(row["group_id"]),
+            "label": int(row["label"]),
+            "text": str(row["text"]),
+            "image": img_p,
+        })
+
+    valid_rows = len(records)
+    sha_ok = (not inv_meta.get("jsonl_sha256")) or (sha256_file(jsonl_p) == inv_meta.get("jsonl_sha256"))
+    ok = bool(
+        valid_rows > 0
+        and missing_rows == 0
+        and corrupt_rows == 0
+        and sha_ok
+        and (valid_rows / max(total_rows, 1)) >= float(min_complete_ratio)
+        and (exp_n is None or total_rows == int(exp_n))
+    )
+    inv = {
+        "schema": "mnarm-scienceqa-inventory-v1",
+        "ok": ok,
+        "total_rows": total_rows,
+        "valid_rows": valid_rows,
+        "missing_rows": missing_rows,
+        "corrupt_rows": corrupt_rows,
+        "expected_rows": int(exp_n) if exp_n is not None else None,
+        "jsonl_sha256_match": sha_ok,
+        "class_counts": dict(sorted(class_counts.items())),
+        "reasons_by_class": {k: dict(v) for k, v in sorted(reasons_by_class.items())},
+    }
+    if strict and not ok:
+        raise RuntimeError(
+            f"Incomplete ScienceQA-MM8 cache under {base}: "
+            f"valid={valid_rows}/{total_rows}, expected={exp_n}, missing={missing_rows}, corrupt={corrupt_rows}, sha_ok={sha_ok}"
+        )
+    return records, inv
+
+
+def write_scienceqa_inventory(dest_dir: Path, records_count: int, class_counts: dict[str, int]) -> Path:
+    """Persist verified ScienceQA-MM8 inventory metadata atomically after extraction finishes."""
+    jsonl_p = dest_dir / "scienceqa_mm8.jsonl"
+    payload = {
+        "schema": "mnarm-scienceqa-inventory-v1",
+        "expected_rows": int(records_count),
+        "class_counts": dict(sorted(class_counts.items())),
+        "jsonl_sha256": sha256_file(jsonl_p),
+    }
+    return write_json_atomic(dest_dir / "scienceqa_inventory.json", payload)
+
+
+def is_scienceqa_cache_complete(dest_dir: Path) -> bool:
+    """Return True only when ScienceQA-MM8 manifest + inventory + every referenced PNG are intact."""
+    try:
+        if any(dest_dir.glob("*.parquet")):
+            return False
+        _, inv = audit_scienceqa_mm8_inventory(dest_dir, strict=False)
+        return bool(inv.get("ok"))
+    except Exception:
+        return False
+
+
+def is_incidents_vqa_cache_complete(dest_dir: Path) -> bool:
+    """Return True only when DisasterVQA annotations and all referenced incidents1m images exist."""
+    hits = sorted(dest_dir.rglob("disastervqa_annotations.jsonl"))
+    if not hits:
+        return False
+    ann_p = hits[0]
+    base_dir = ann_p.parent
+    img_rels: set[str] = set()
+    for ln in ann_p.read_text(encoding="utf8").splitlines():
+        if not ln.strip():
+            continue
+        row = json.loads(ln)
+        if row.get("dataset_source") == "incidents1m":
+            img_rels.add(str(row["image_path"]).replace("\\", "/").lstrip("/"))
+    return bool(img_rels) and all((base_dir / rel).is_file() and (base_dir / rel).stat().st_size > 0 for rel in img_rels)
+
+
+def is_disaster_m3_cache_complete(dest_dir: Path) -> bool:
+    """Return True only when DisasterM3 benchmark_release.json and all referenced post images exist."""
+    hits = sorted(dest_dir.rglob("benchmark_release.json"))
+    if not hits:
+        return False
+    bench_p = hits[0]
+    base_dir = bench_p.parent
+    rows = json.loads(bench_p.read_text(encoding="utf8"))
+    img_rels = {
+        str(r.get("post_image_path", "")).replace("\\", "/").lstrip("/")
+        for r in rows
+        if r.get("task") == "Disaster Report" and str(r.get("post_image_path", "")).strip()
+    }
+    return bool(img_rels) and all((base_dir / rel).is_file() and (base_dir / rel).stat().st_size > 0 for rel in img_rels)

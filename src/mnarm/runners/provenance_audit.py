@@ -10,7 +10,93 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from mnarm.core.io import write_json_atomic
+from mnarm.core.io import sha256_bytes, write_json_atomic
+
+DERIVED_SUPP_FILES: frozenset[str] = frozenset({
+    "ICCV_SUPPLEMENTARY_MASTER_RESULTS.json",
+    "ICCV_SUPPLEMENTARY_MASTER_SUMMARY.md",
+    "ICCV_SUPP_PIECE1_MULTISEED.md",
+    "ICCV_SUPP_PIECE1_MULTISEED.tex",
+    "ICCV_SUPP_PIECE2_SCALING_OOD.md",
+    "ICCV_SUPP_PIECE2_SCALING_OOD.tex",
+    "ICCV_SUPP_PIECE3_MNAR_SWEEP.md",
+    "ICCV_SUPP_PIECE3_MNAR_SWEEP.tex",
+    "figures/fig_mnar_severity_sweep.png",
+    "figures/fig_mnar_severity_sweep.pdf",
+})
+
+
+def _safe_rel(name: str) -> str:
+    p = Path(name)
+    if p.is_absolute() or ".." in p.parts or (len(name) > 1 and name[1] == ":"):
+        raise ValueError(f"Unsafe archive entry path: {name!r}")
+    return p.as_posix().lstrip("./")
+
+
+def _semantic_cell_key(rel: str, raw: bytes) -> tuple[str, ...] | None:
+    p = Path(rel)
+    if p.name not in ("ICCV_PROTOCOL_RESULTS.json", "ICCV_PROTOCOL_TEST_RESULTS.json"):
+        return None
+    try:
+        d = json.loads(raw.decode("utf8"))
+    except Exception:
+        return None
+    c = d.get("config", {})
+    top = p.parts[0] if len(p.parts) > 1 else ""
+    sp = str(d.get("split") or ("test" if p.name.endswith("TEST_RESULTS.json") else "dev"))
+    rate = str(int(round(float(c.get("mnar_missing_rate", 1.0)) * 100)))
+    return (top, str(c.get("seed", "")), rate, str(c.get("dataset", "")), str(c.get("backbone", "")), str(c.get("protocol", "")), sp)
+
+
+def verify_and_extract_supplementary_zips(zip_paths: list[Path], out_dir: Path) -> None:
+    """Pre-audit all ZIP inventories and existing target files before extracting a single byte."""
+    existing: dict[str, tuple[str, bytes]] = {}
+    cells: dict[tuple[str, ...], tuple[str, str, bytes]] = {}
+    if out_dir.exists():
+        for fp in sorted(out_dir.rglob("*")):
+            if not fp.is_file():
+                continue
+            rel = fp.relative_to(out_dir).as_posix()
+            if rel in DERIVED_SUPP_FILES:
+                continue
+            raw = fp.read_bytes()
+            existing[rel] = (f"existing:{out_dir.name}", raw)
+            ck = _semantic_cell_key(rel, raw)
+            if ck is not None:
+                cells[ck] = (rel, sha256_bytes(raw), raw)
+
+    planned: dict[str, tuple[str, bytes]] = {}
+    for zp in zip_paths:
+        with zipfile.ZipFile(zp, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                rel = _safe_rel(info.filename)
+                if not rel or rel in DERIVED_SUPP_FILES:
+                    continue
+                raw = zf.read(info.filename)
+                digest = sha256_bytes(raw)
+                prev = planned.get(rel) or existing.get(rel)
+                if prev is not None and sha256_bytes(prev[1]) != digest:
+                    raise ValueError(f"Zip conflict on {rel}: {prev[0]} vs {zp.name}")
+                ck = _semantic_cell_key(rel, raw)
+                if ck is not None and ck in cells:
+                    prev_rel, prev_digest, _ = cells[ck]
+                    if prev_digest != digest:
+                        raise ValueError(f"Semantic cell conflict {ck} ({prev_rel} vs {rel} in {zp.name})")
+                elif ck is not None:
+                    cells[ck] = (rel, digest, raw)
+                planned[rel] = (zp.name, raw)
+
+    out_root = out_dir.resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    for rel, (_, raw) in planned.items():
+        if rel in existing:
+            continue
+        dst = (out_root / rel).resolve()
+        dst.relative_to(out_root)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(raw)
 
 
 def _iter_source_files(src: Path) -> tuple[str, dict[str, bytes]]:
@@ -44,6 +130,7 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
 
         cells: list[dict[str, Any]] = []
         src_counts = Counter()
+        unverified_missing: list[str] = []
         for dkey in sorted(dirs):
             files = dirs[dkey]
             lk = files.get("RUN_LOCK.json")
@@ -73,7 +160,8 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
                 and lk.get("run_fingerprint")
             )
             prov_ok = lk_ok and all(
-                r.get("provenance", {}).get("run_id") == lk.get("run_id")
+                isinstance(r.get("provenance"), dict)
+                and r.get("provenance", {}).get("run_id") == lk.get("run_id")
                 and r.get("provenance", {}).get("run_fingerprint") == lk.get("run_fingerprint")
                 for r in (res_dev, res_tst) if r is not None
             )
@@ -94,6 +182,8 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
             else:
                 status = "quarantined_incomplete_or_mismatched"
 
+            if status != "v4_verified":
+                unverified_missing.append(f"{dkey}:status={status},reasons={reasons}")
             src_counts[status] += 1
             totals[status] += 1
             cells.append({
@@ -105,8 +195,9 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
                 "has_v4_controls": has_v4_controls,
                 "reasons": reasons,
             })
-        reports.append({"source": label, "counts": dict(src_counts), "cells": cells})
-    return {"schema": "mnarm-provenance-audit-v1", "total_counts": dict(totals), "sources": reports}
+        reports.append({"source": label, "counts": dict(src_counts), "unverified_missing_lock_or_provenance": unverified_missing, "cells": cells})
+    all_unverified = [f"{r['source']}::{u}" for r in reports for u in r["unverified_missing_lock_or_provenance"]]
+    return {"schema": "mnarm-provenance-audit-v1", "total_counts": dict(totals), "unverified_count": len(all_unverified), "unverified_missing_lock_or_provenance": all_unverified, "sources": reports}
 
 
 def main() -> None:

@@ -9,8 +9,10 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from mnarm.core.io import sha256_bytes
 from mnarm.data.archive_ops import aria2_download_file, extract_archive_safe, hf_lfs_batch_download
 from mnarm.data.crisismmd import load_crisismmd_contracts
+from mnarm.data.dataset_inventory import is_disaster_m3_cache_complete, is_incidents_vqa_cache_complete
 from mnarm.data.general_suite import (
     SCIENCEQA_CLASSES,
     SCIENCEQA_ORIG_PROMPTS,
@@ -122,7 +124,7 @@ def prepare_dmd(dest_dir: Path, archive_path: Path | None = None) -> Path:
 def prepare_incidents_vqa(dest_dir: Path, archive_path: Path | None = None) -> Path:
     """Unpack (.tar/.zip) or fetch 0%-overlapping QCRI/DisasterVQA incidents1m subset."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    if any(dest_dir.rglob("disastervqa_annotations.jsonl")) and any(dest_dir.rglob("*.jpg")):
+    if is_incidents_vqa_cache_complete(dest_dir):
         return dest_dir
     if archive_path is not None and archive_path.is_file():
         extract_archive_safe(archive_path, dest_dir)
@@ -156,7 +158,7 @@ def prepare_incidents_vqa(dest_dir: Path, archive_path: Path | None = None) -> P
 def prepare_disaster_m3(dest_dir: Path, archive_path: Path | None = None) -> Path:
     """Unpack (.tar/.zip) or fetch NeurIPS'25 DisasterM3 Optical+SAR tiles via LFS Batch CDN."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    if any(dest_dir.rglob("benchmark_release.json")) and any(dest_dir.rglob("*.png")):
+    if is_disaster_m3_cache_complete(dest_dir):
         return dest_dir
     if archive_path is not None and archive_path.is_file():
         extract_archive_safe(archive_path, dest_dir)
@@ -211,7 +213,9 @@ def _scan_dmd_records(root: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _scan_incidents_vqa_records(root: Path) -> list[dict[str, Any]]:
+def _scan_incidents_vqa_records(root: Path, text_source_mode: str = "annotated_report") -> list[dict[str, Any]]:
+    if text_source_mode not in ("annotated_report", "pre_annotation_only"):
+        raise ValueError(f"Unsupported text_source_mode={text_source_mode!r}")
     ann_p = root / "disastervqa_annotations.jsonl"
     if not ann_p.is_file():
         ann_hits = sorted(root.rglob("disastervqa_annotations.jsonl"))
@@ -240,18 +244,25 @@ def _scan_incidents_vqa_records(root: Path) -> list[dict[str, Any]]:
             if r.get("crisis_info_code") == "SA-1":
                 continue
             ch = r.get("choices") or {}
-            raw_ans = r.get("groundtruth_answer")
-            ans_items = raw_ans if isinstance(raw_ans, (list, tuple)) else ([raw_ans] if raw_ans not in (None, "") else [])
-            ans_list = [str(ch.get(a, a)) if isinstance(ch, dict) else str(a) for a in ans_items]
             q_clean = _VQA_BOILER_RE.sub("", _M3_MASK_RE.sub("hazard event", str(r.get("question", "")))).strip()
-            a_clean = _M3_MASK_RE.sub("hazard event", ", ".join(ans_list)).strip()
-            qa_parts.append(f"{q_clean} {a_clean}".strip())
+            if text_source_mode == "pre_annotation_only":
+                c_txt = ", ".join(str(v) for v in ch.values()) if isinstance(ch, dict) else ""
+                c_clean = _M3_MASK_RE.sub("hazard event", c_txt).strip()
+                qa_parts.append(f"{q_clean} {c_clean}".strip())
+            else:
+                raw_ans = r.get("groundtruth_answer")
+                ans_items = raw_ans if isinstance(raw_ans, (list, tuple)) else ([raw_ans] if raw_ans not in (None, "") else [])
+                ans_list = [str(ch.get(a, a)) if isinstance(ch, dict) else str(a) for a in ans_items]
+                a_clean = _M3_MASK_RE.sub("hazard event", ", ".join(ans_list)).strip()
+                qa_parts.append(f"{q_clean} {a_clean}".strip())
         if qa_parts:
             records.append({"uid": f"incvqa:{img_id}", "group_id": img_id, "label": _INC_MAP[dtype], "text": " | ".join(qa_parts), "image": img_p})
     return records
 
 
-def _scan_disaster_m3_records(root: Path) -> list[dict[str, Any]]:
+def _scan_disaster_m3_records(root: Path, text_source_mode: str = "annotated_report") -> list[dict[str, Any]]:
+    if text_source_mode not in ("annotated_report", "pre_annotation_only"):
+        raise ValueError(f"Unsupported text_source_mode={text_source_mode!r}")
     bench_p = root / "DisasterM3_Bench" / "benchmark_release.json"
     if not bench_p.is_file():
         bench_p = root / "benchmark_release.json"
@@ -281,9 +292,13 @@ def _scan_disaster_m3_records(root: Path) -> list[dict[str, Any]]:
         img_p = img_base / rel
         if not _is_valid_image(img_p):
             continue
-        rep_body = re.sub(r"^DISASTER:[^\n\r]*[\n\r]*", "", raw_rep, flags=re.IGNORECASE)
-        adv_body = advice_by_img.get(str(r.get("post_image_path", "")).replace("\\", "/"), "")
-        txt = _M3_MASK_RE.sub("hazard event", " ".join(f"{rep_body} {adv_body}".split()))
+        if text_source_mode == "pre_annotation_only":
+            raw_pre = str(r.get("pre_caption") or r.get("prompt") or f"Satellite EO-SAR observation tile {sha256_bytes(rel.encode('utf8'))[:10]}")
+            txt = _M3_MASK_RE.sub("hazard event", " ".join(raw_pre.split()))
+        else:
+            rep_body = re.sub(r"^DISASTER:[^\n\r]*[\n\r]*", "", raw_rep, flags=re.IGNORECASE)
+            adv_body = advice_by_img.get(str(r.get("post_image_path", "")).replace("\\", "/"), "")
+            txt = _M3_MASK_RE.sub("hazard event", " ".join(f"{rep_body} {adv_body}".split()))
         pre_gid = str(r.get("pre_image_path", rel)).replace("\\", "/")
         records.append({"uid": f"m3:{rel}", "group_id": pre_gid, "label": cls_idx, "text": txt, "image": img_p})
     return records
@@ -299,15 +314,18 @@ def load_benchmark_contracts(
     split_seed: int | None = None,
     class_order_seed: int | None = None,
     mnar_missing_rate: float = 1.0,
+    text_source_mode: str = "annotated_report",
 ) -> dict[str, Any]:
     """Unified dispatcher loading CrisisMMD, DMD, DisasterVQA-Incidents, DisasterM3, or ScienceQA-MM8."""
     ds_key = str(dataset_name).strip().lower()
+    if text_source_mode not in ("annotated_report", "pre_annotation_only"):
+        raise ValueError(f"Unsupported text_source_mode={text_source_mode!r}")
     if ds_key == "crisismmd":
         return load_crisismmd_contracts(
             seq_inputs_dir, images_dir, protocol, allow_test=allow_test,
             seed=int(seed), split_seed=split_seed, class_order_seed=class_order_seed, mnar_missing_rate=float(mnar_missing_rate),
         )
-    kw_ext = {"split_seed": split_seed, "class_order_seed": class_order_seed, "mnar_missing_rate": float(mnar_missing_rate)}
+    kw_ext = {"split_seed": split_seed, "class_order_seed": class_order_seed, "mnar_missing_rate": float(mnar_missing_rate), "text_source_mode": text_source_mode}
     if ds_key == "dmd":
         return build_p1_p4_contracts(
             dataset_name="dmd", raw_records=_scan_dmd_records(images_dir), class_names=DMD_CLASSES,
@@ -315,12 +333,12 @@ def load_benchmark_contracts(
         )
     if ds_key == "incidents_vqa":
         return build_p1_p4_contracts(
-            dataset_name="incidents_vqa", raw_records=_scan_incidents_vqa_records(images_dir), class_names=INCIDENTS_CLASSES,
+            dataset_name="incidents_vqa", raw_records=_scan_incidents_vqa_records(images_dir, text_source_mode=text_source_mode), class_names=INCIDENTS_CLASSES,
             orig_prompts=INCIDENTS_ORIG_PROMPTS, unseen_prompts=INCIDENTS_UNSEEN_PROMPTS, protocol=protocol, allow_test=allow_test, seed=seed, **kw_ext,
         )
     if ds_key == "disaster_m3":
         return build_p1_p4_contracts(
-            dataset_name="disaster_m3", raw_records=_scan_disaster_m3_records(images_dir), class_names=M3_CLASSES,
+            dataset_name="disaster_m3", raw_records=_scan_disaster_m3_records(images_dir, text_source_mode=text_source_mode), class_names=M3_CLASSES,
             orig_prompts=M3_ORIG_PROMPTS, unseen_prompts=M3_UNSEEN_PROMPTS, protocol=protocol, allow_test=allow_test, seed=seed, **kw_ext,
         )
     if ds_key == "scienceqa_mm8":

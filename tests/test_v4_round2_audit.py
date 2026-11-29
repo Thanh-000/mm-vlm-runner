@@ -76,7 +76,20 @@ def test_supplementary_rejects_disjoint_per_method_cells_across_pieces(tmp_path:
         }
         if mg_f1 is not None:
             arms["mg_clip"] = {"regimes": {"raw": {"paired": {"macro_f1": mg_f1, "early_recall": 0.4}, "summary": {"view3_mean_f1": mg_f1}}}}
-        path.write_text(json.dumps({"schema": "mnarm-iccv-protocol-v4", "split": "test", "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_v, "mnar_missing_rate": mnar_r}, "arms": arms}), encoding="utf8")
+        rid = f"rid_{ds}_{bb}_{pr}_{seed_v}_{int(round(mnar_r * 100))}"
+        fp = f"fp_{rid}_test"
+        dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": f"s_{ds}_{pr}_{int(round(mnar_r * 100))}"}
+        path.write_text(json.dumps({
+            "schema": "mnarm-iccv-protocol-v4", "split": "test",
+            "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_v, "mnar_missing_rate": mnar_r},
+            "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
+            "arms": arms,
+        }), encoding="utf8")
+        (path.parent / "RUN_LOCK.json").write_text(json.dumps({
+            "schema": "mnarm-run-lock-v2", "status": "completed", "allow_test": True,
+            "completed_splits": ["test"], "run_id": rid, "run_fingerprint": fp,
+            "git_commit": "mock_commit_v4", "dataset_hashes": dh,
+        }), encoding="utf8")
 
     # Piece 1: Both seeds have P1 & P2 files, but mg_clip exists ONLY on P1 in seed 11 (90%) and ONLY on P2 in seed 22 (10%)
     ms = tmp_path / "supp" / "multiseed" / "dmd"

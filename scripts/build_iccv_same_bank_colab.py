@@ -188,6 +188,8 @@ def build() -> None:
                 aria2_download_file,
                 extract_contracts_from_a2z_zip,
                 hf_lfs_batch_download,
+                is_disaster_m3_cache_complete,
+                is_incidents_vqa_cache_complete,
                 is_valid_binary_archive,
                 load_benchmark_contracts,
                 prepare_disaster_m3,
@@ -388,12 +390,12 @@ def build() -> None:
                 print("[READY] dmd:", dmd_dir, flush=True)
 
             if RUN_INCIDENTS_VQA:
-                inc_dir = _prepare_from_link("incidents_vqa", str(INCIDENTS_VQA_ARCHIVE_URL), prepare_incidents_vqa, lambda d: any(d.rglob("disastervqa_annotations.jsonl")) and any(d.rglob("*.jpg")))
+                inc_dir = _prepare_from_link("incidents_vqa", str(INCIDENTS_VQA_ARCHIVE_URL), prepare_incidents_vqa, is_incidents_vqa_cache_complete)
                 DATASET_PATHS["incidents_vqa"] = (inc_dir, inc_dir)
                 print("[READY] incidents_vqa:", inc_dir, flush=True)
 
             if RUN_DISASTER_M3:
-                m3_dir = _prepare_from_link("disaster_m3", str(DISASTER_M3_ARCHIVE_URL), prepare_disaster_m3, lambda d: any(d.rglob("benchmark_release.json")) and any(d.rglob("*.png")))
+                m3_dir = _prepare_from_link("disaster_m3", str(DISASTER_M3_ARCHIVE_URL), prepare_disaster_m3, is_disaster_m3_cache_complete)
                 DATASET_PATHS["disaster_m3"] = (m3_dir, m3_dir)
                 print("[READY] disaster_m3:", m3_dir, flush=True)
 

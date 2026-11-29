@@ -233,6 +233,12 @@ def is_resume_config_and_lock_valid(
             return False
         if abs(float(cached_cfg.get("mnar_missing_rate", 1.0)) - float(expected_cfg.get("mnar_missing_rate", 1.0))) > 1e-12:
             return False
+        if str(cached_cfg.get("text_source_mode", "annotated_report")) != str(expected_cfg.get("text_source_mode", "annotated_report")):
+            return False
+        c_sub = sorted(str(a) for a in cached_cfg["arms_subset"]) if cached_cfg.get("arms_subset") else None
+        e_sub = sorted(str(a) for a in expected_cfg["arms_subset"]) if expected_cfg.get("arms_subset") else None
+        if c_sub != e_sub:
+            return False
         if "lr" in cached_cfg or "lr" in expected_cfg:
             if abs(float(cached_cfg.get("lr", -1.0)) - float(expected_cfg.get("lr", -2.0))) > 1e-12:
                 return False
