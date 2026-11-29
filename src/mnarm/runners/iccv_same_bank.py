@@ -11,7 +11,7 @@ from typing import Any
 
 import torch
 
-from mnarm.core import _git_metadata, build_run_lock, load_yaml, seed_everything, write_json_atomic
+from mnarm.core import _git_metadata, build_run_lock, compute_code_tree_sha256, load_yaml, seed_everything, write_json_atomic
 from mnarm.data import PreprocessedTensorStore, load_benchmark_contracts
 from mnarm.data.replay_and_hashes import is_resume_config_and_lock_valid
 from mnarm.methods import PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
@@ -214,12 +214,14 @@ def _is_v21_valid(
     expected_split: str | None = None,
     expected_git_commit: str | None = None,
     expected_turbo: bool | None = None,
+    expected_code_tree_sha256: str | None = None,
 ) -> dict[str, Any] | None:
     if not p_json.is_file():
         return None
     cached_p = json.loads(p_json.read_text(encoding="utf8"))
     arms, tsvm_rg = cached_p.get("arms", {}), cached_p.get("arms", {}).get("tsvm", {}).get("regimes", {})
-    sub = set(expected_cfg["arms_subset"]) if (expected_cfg and expected_cfg.get("arms_subset")) else None
+    cfg_sub = expected_cfg.get("arms_subset") if expected_cfg is not None else cached_p.get("config", {}).get("arms_subset")
+    sub = {str(a) for a in cfg_sub} if cfg_sub else None
     req_full = (sub is None)
     ok = (
         cached_p.get("schema") == "mnarm-iccv-protocol-v4"
@@ -233,7 +235,12 @@ def _is_v21_valid(
             and "cone_scale_p" in tsvm_rg.get("zero_mnar", {}).get("diagnostics", {}).get("towers", {}).get("text", {})
         ))
     )
-    if ok and not is_resume_config_and_lock_valid(cached_p.get("config", {}), expected_cfg, expected_hashes, run_lock_path, cached_provenance=cached_p.get("provenance"), expected_split=expected_split, expected_git_commit=expected_git_commit, expected_turbo=expected_turbo):
+    if ok and not is_resume_config_and_lock_valid(
+        cached_p.get("config", {}), expected_cfg, expected_hashes, run_lock_path,
+        cached_provenance=cached_p.get("provenance"), expected_split=expected_split,
+        expected_git_commit=expected_git_commit, expected_turbo=expected_turbo,
+        expected_code_tree_sha256=expected_code_tree_sha256,
+    ):
         return None
     return cached_p if ok else None
 
@@ -258,21 +265,23 @@ def run_iccv_same_bank(
     protos_full, unseen_protos = vlm.encode_prompts(base_ds["orig_prompts"]), vlm.encode_prompts(base_ds["unseen_prompts"])
     store = store or PreprocessedTensorStore(base_ds["lookup"], vlm, max_cached_images=int(config.get("max_cached_images", 25000)), workers=int(config.get("workers", 0)))
     dev_cache, base0_cache, per_proto, per_proto_test = {}, {"text": {}, "image": {}}, {}, {}
-    git_c, turbo_b = _git_metadata(Path(__file__).resolve().parents[3])["git_commit"], os.environ.get("MNARM_TURBO_KERNELS", "0") == "1"
+    repo_root = Path(__file__).resolve().parents[3]
+    git_c, code_sha, turbo_b = _git_metadata(repo_root)["git_commit"], compute_code_tree_sha256(repo_root), os.environ.get("MNARM_TURBO_KERNELS", "0") == "1"
 
     for p in protos:
         p_out = out_dir / f"{backbone}_{p.lower()}"
         pcfg = {**config, "protocol": p, "revision": eff_rev, "use_amp": bool(config.get("use_amp", True)), "experiment": f"iccv_same_bank_{ds_name}_{backbone}_{p.lower()}", **({"model_override": model_override} if model_override else {})}
-        p_hashes = (base_ds["hashes"] if p == "P4" else load_benchmark_contracts(ds_name, seq_inputs, images_dir, p, allow_test=allow_test, seed=seed_i, split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=mnar_r, text_source_mode=txt_mode)["hashes"]) if resume else None
-        c_dev = _is_v21_valid(p_out / "ICCV_PROTOCOL_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="dev", expected_git_commit=git_c, expected_turbo=turbo_b) if resume else None
-        c_tst = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b) if (resume and allow_test) else None
+        p_hashes = base_ds["hashes"] if p == "P4" else load_benchmark_contracts(ds_name, seq_inputs, images_dir, p, allow_test=allow_test, seed=seed_i, split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=mnar_r, text_source_mode=txt_mode)["hashes"]
+        c_dev = _is_v21_valid(p_out / "ICCV_PROTOCOL_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="dev", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha) if resume else None
+        tcfg = {**pcfg, "allow_test": True, "method_freeze": "CSS-CT-v4"}
+        c_tst = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha) if (resume and allow_test) else None
         if c_dev is not None and ((not allow_test) or (c_tst is not None)):
             per_proto[p] = c_dev
             if c_tst is not None:
                 per_proto_test[p] = c_tst
         else:
             per_proto[p] = run_single_protocol_same_bank(pcfg, seq_inputs, images_dir, p_out, vlm, protos_full, unseen_protos, store, dev_cache, base0_cache=base0_cache, confirm_freeze=allow_test)
-            if allow_test and (loaded_t := _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json")):
+            if allow_test and (loaded_t := _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha)):
                 per_proto_test[p] = loaded_t
         if write_suite:
             write_same_bank_suite_outputs(config, per_proto, out_dir, split_name="dev")

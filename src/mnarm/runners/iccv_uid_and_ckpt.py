@@ -7,8 +7,9 @@ from typing import Any
 import torch
 
 from mnarm.data import PreprocessedTensorStore
-from mnarm.methods import StreamingClassBank
-from mnarm.models import MultimodalVLM
+from mnarm.eval import eval_retrieval_r1, eval_view_suite
+from mnarm.methods import PALRLSClassifier, StreamingClassBank, fit_cal_bias, fit_unlabeled_center
+from mnarm.models import MultimodalVLM, proto_logits
 from mnarm.runners.stage_ops import collect_train_features_by_modality
 
 TRACKED_UID_ARMS: tuple[str, ...] = (
@@ -208,3 +209,50 @@ def build_uid_predictions_artifact(
         "labels": [int(r["label"]) for r in eval_rows],
         "predictions": uid_preds_map,
     }
+
+
+def compute_theta0_preservation(
+    e0_t: torch.Tensor, e0_i: torch.Tensor, y: torch.Tensor,
+    unseen_protos_full: torch.Tensor, seen: list[int], early: list[int], late: list[int], scale: float,
+) -> dict[str, Any]:
+    """Compute true frozen pretrained theta_0 encoder preservation metrics independent of adapted arms."""
+    zt_u, zi_u = proto_logits(e0_t, unseen_protos_full, seen, scale), proto_logits(e0_i, unseen_protos_full, seen, scale)
+    r1 = eval_retrieval_r1(e0_t, e0_i)
+    ood_f1 = float(eval_view_suite({"text": zt_u, "image": zi_u, "paired": 0.5 * (zt_u + zi_u)}, y, seen, early, late)["paired"]["macro_f1"])
+    return {"unseen_prompt_paired_f1": ood_f1, "unseen_prompt_reanchored_f1": ood_f1, "retrieval": r1, "retrieval_reanchored": r1}
+
+
+def fit_pal_cal_biases(
+    pal: PALRLSClassifier, seen: list[int], cal_recs: list[dict[str, Any]],
+    vlm: MultimodalVLM, store: PreprocessedTensorStore, eval_bs: int, use_amp: bool,
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+    if not cal_recs:
+        return {}, {}
+    vlm.restore_base_weights()
+    vlm.zero_lora()
+    vlm.clip.eval()
+    amp_on = bool(use_amp and vlm.device == "cuda")
+    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    cal_sc_p: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
+    cal_lb_p: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
+    with torch.inference_mode():
+        for views, batch in store.iter_batches(cal_recs, batch_size=eval_bs, shuffle=False):
+            dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
+            lbl = batch["label"].clone()
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
+                ut = vlm.encode_text(dev_inp).float().cpu() if "text" in views else None
+                ui = vlm.encode_image(dev_inp).float().cpu() if "image" in views else None
+            if ut is not None:
+                cal_sc_p["text"].append(pal.predict_batch(ut, None, ("text",), seen)); cal_lb_p["text"].append(lbl)
+            if ui is not None:
+                cal_sc_p["image"].append(pal.predict_batch(None, ui, ("image",), seen)); cal_lb_p["image"].append(lbl)
+            if ut is not None or ui is not None:
+                cal_sc_p["paired"].append(pal.predict_batch(ut, ui, views, seen)); cal_lb_p["paired"].append(lbl)
+    if not cal_sc_p["paired"]:
+        return {}, {}
+    cal_sc = {vw: torch.cat(ps, dim=0) for vw, ps in cal_sc_p.items() if ps}
+    cal_lb = {vw: torch.cat(ls, dim=0) for vw, ls in cal_lb_p.items() if ls}
+    return (
+        {vw: fit_unlabeled_center(cal_sc[vw])["bias"] for vw in cal_sc},
+        {vw: fit_cal_bias(cal_sc[vw], cal_lb[vw], seen)["bias"] for vw in cal_sc},
+    )

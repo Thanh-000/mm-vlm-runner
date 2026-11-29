@@ -35,21 +35,42 @@ SWEEP_TRACKS = (
 )
 
 
-def mean_std(vals: list[float]) -> tuple[float, float]:
+def mean_std(vals: list[float]) -> tuple[float, float | None]:
     if not vals:
-        return float("nan"), float("nan")
+        return float("nan"), None
     m = sum(vals) / float(len(vals))
     if len(vals) < 2:
-        return m, 0.0
+        return m, None
     var = sum((v - m) ** 2 for v in vals) / float(len(vals) - 1)
     return m, math.sqrt(max(0.0, var))
 
 
-def fmt_ms(m: float, s: float, tex: bool = False) -> str:
+def fmt_ms(m: float, s: float | None, tex: bool = False) -> str:
     if m != m:
         return "--"
+    if s is None or s != s:
+        return f"{m:.2f} (\\text{{N/A}})" if tex else f"{m:.2f} (chưa ước lượng std, n=1)"
     sep = " \\ensuremath{\\pm} " if tex else " ± "
     return f"{m:.2f}{sep}{s:.2f}"
+
+
+def protocol_coverage_by_prefix(
+    cells: dict[tuple[Any, ...], Any] | set[tuple[Any, ...]],
+    expected_protos: tuple[str, ...] = ("P1", "P2", "P3", "P4"),
+) -> dict[str, str]:
+    by_pfx: dict[str, set[str]] = {}
+    for k in cells:
+        if len(k) < 3:
+            continue
+        pfx = f"{k[-3]}:{k[-2]}"
+        by_pfx.setdefault(pfx, set()).add(str(k[-1]))
+    out: dict[str, str] = {}
+    for pfx in sorted(by_pfx):
+        pres = [p for p in expected_protos if p in by_pfx[pfx]]
+        extras = sorted(p for p in by_pfx[pfx] if p not in expected_protos)
+        all_p = pres + extras
+        out[pfx] = f"{len(pres)}/{len(expected_protos)} protocol ({','.join(all_p)})"
+    return out
 
 
 def fmt_f(x: float | None) -> str:
@@ -61,9 +82,12 @@ def collect_proto_jsons(
     split_name: str = "test",
     *,
     expected_seed: int | None = None,
+    expected_class_order_seed: int | None = None,
     expected_rate_pct: int | None = None,
+    expected_code_tree_sha256: str | None = None,
     rejected_out: list[str] | None = None,
     unverified_out: list[str] | None = None,
+    provenance_ledger_out: dict[str, dict[str, Any]] | None = None,
     required_schema: str = "mnarm-iccv-protocol-v4",
     raise_on_conflict: bool = True,
     require_lock_and_provenance: bool = True,
@@ -92,6 +116,11 @@ def collect_proto_jsons(
         if expected_seed is not None and ("seed" not in c or int(c["seed"]) != int(expected_seed)):
             _reject(f"{p.as_posix()}:seed={c.get('seed')!r}!={expected_seed}")
             continue
+        if expected_class_order_seed is not None:
+            cos_val = c.get("class_order_seed", c.get("seed"))
+            if cos_val is None or int(cos_val) != int(expected_class_order_seed):
+                _reject(f"{p.as_posix()}:class_order_seed={cos_val!r}!={expected_class_order_seed}")
+                continue
         if expected_rate_pct is not None and int(round(float(c.get("mnar_missing_rate", 1.0)) * 100)) != int(expected_rate_pct):
             _reject(f"{p.as_posix()}:rate!={expected_rate_pct}")
             continue
@@ -118,6 +147,11 @@ def collect_proto_jsons(
                 or not isinstance(prov, dict)
                 or prov.get("run_id") != lk.get("run_id")
                 or prov.get("run_fingerprint") != lk.get("run_fingerprint")
+                or lk.get("code_tree_sha256") != prov.get("code_tree_sha256")
+                or (
+                    expected_code_tree_sha256 is not None
+                    and (not prov.get("code_tree_sha256") or prov.get("code_tree_sha256") != expected_code_tree_sha256)
+                )
                 or not dh.get("dataset_manifest_sha256")
                 or not dh.get("stage_contract_sha256")
                 or prov.get("dataset_manifest_sha256") != dh.get("dataset_manifest_sha256")
@@ -130,6 +164,19 @@ def collect_proto_jsons(
         if raise_on_conflict and key in out and out[key] != d:
             raise ValueError(f"Conflicting duplicate protocol JSONs for {key} under {root}: {p}")
         out[key] = d
+        if provenance_ledger_out is not None:
+            pv = d.get("provenance") or {}
+            provenance_ledger_out[f"{key[0]}:{key[1]}:{key[2]}"] = {
+                "path": p.as_posix(),
+                "split": split_name,
+                "seed": c.get("seed"),
+                "class_order_seed": c.get("class_order_seed", c.get("seed")),
+                "run_id": pv.get("run_id"),
+                "run_fingerprint": pv.get("run_fingerprint"),
+                "git_commit": pv.get("git_commit"),
+                "code_tree_sha256": pv.get("code_tree_sha256"),
+                "dataset_manifest_sha256": pv.get("dataset_manifest_sha256"),
+            }
     return out
 
 
@@ -161,8 +208,10 @@ def audit_group_method_balance(
     proto_filter: tuple[str, ...] | None = None,
     arm_reg_pairs: tuple[tuple[str, str], ...] | None = None,
     rejected_artifacts: list[str] | None = None,
+    min_groups: int = 2,
+    required_protos: tuple[str, ...] = ("P1", "P2", "P3", "P4"),
 ) -> tuple[bool, set[Any], set[Any], list[str]]:
-    """Verify exact cell intersection, per-(arm, regime) completeness, and cross-run provenance consistency."""
+    """Verify exact cell intersection, protocol completeness, per-(arm, regime) completeness, and provenance."""
     groups = list(by_group.keys())
     if not groups:
         return False, set(), set(), (["rejected_artifacts"] if rejected_artifacts else [])
@@ -173,13 +222,23 @@ def audit_group_method_balance(
     sets = [set(filt[g].keys()) for g in groups]
     all_cells = set.union(*sets)
     common_cells = set.intersection(*sets)
-    cells_ok = bool(common_cells) and all(s == all_cells for s in sets)
     unbalanced: list[str] = []
+    if len(groups) < min_groups:
+        unbalanced.append(f"insufficient_groups:{len(groups)}<{min_groups}")
+    req_ps = proto_filter if proto_filter is not None else required_protos
+    for pfx in sorted({k[:-1] for k in all_cells}):
+        n_ok = sum(1 for rp in req_ps if (*pfx, rp) in common_cells)
+        if n_ok < len(req_ps):
+            unbalanced.append(f"incomplete_protocols:{':'.join(map(str, pfx))}:{n_ok}/{len(req_ps)}")
+    cells_ok = bool(common_cells) and all(s == all_cells for s in sets) and len(groups) >= min_groups and not any(u.startswith("incomplete_protocols:") for u in unbalanced)
     if rejected_artifacts:
         unbalanced.append(f"rejected_count:{len(rejected_artifacts)}")
     commits = {str(r.get("provenance", {}).get("git_commit")) for d in filt.values() for r in d.values() if r.get("provenance", {}).get("git_commit")}
     if len(commits) > 1:
         unbalanced.append("provenance:mixed_git_commit")
+    code_shas = {str(r.get("provenance", {}).get("code_tree_sha256")) for d in filt.values() for r in d.values() if r.get("provenance", {}).get("code_tree_sha256")}
+    if len(code_shas) > 1:
+        unbalanced.append("provenance:mixed_code_tree_sha256")
     by_ds_manifest: dict[str, set[str]] = {}
     for d in filt.values():
         for r in d.values():
@@ -205,16 +264,22 @@ def matched_group_cells(
     reg: str,
     protos: tuple[str, ...],
     metric: str = "macro_f1",
+    require_complete_protos: bool = True,
 ) -> list[Any]:
-    """Return sorted common cells where every group has non-null scores for (arm, reg, metric)."""
+    """Return sorted common cells where every group has non-null scores for (arm, reg, metric) and full protocol coverage."""
     groups = list(by_group.keys())
     if not groups or not common_cells:
         return []
-    return sorted(
-        k
-        for k in common_cells
+    matched = [
+        k for k in common_cells
         if k[-1] in protos and all(cell_val(by_group[g][k], arm, reg, metric) is not None for g in groups)
-    )
+    ]
+    if require_complete_protos and len(protos) > 1:
+        by_pfx: dict[tuple[Any, ...], set[str]] = {}
+        for k in matched:
+            by_pfx.setdefault(k[:-1], set()).add(str(k[-1]))
+        matched = [k for k in matched if all(pr in by_pfx.get(k[:-1], set()) for pr in protos)]
+    return sorted(matched)
 
 
 def aggregate_within_stream_contrasts(
@@ -251,8 +316,15 @@ def aggregate_within_stream_contrasts(
                     diffs.append(v1 - v0)
         if diffs:
             mu, sd = mean_std(diffs)
-            out[cname] = {"mean": round(mu, 4), "std": round(sd, 4), "min": round(min(diffs), 4), "max": round(max(diffs), 4), "pos_wins": sum(1 for d in diffs if d > 0.0), "n": len(diffs)}
+            out[cname] = {"mean": round(mu, 4), "std": (round(sd, 4) if sd is not None else None), "min": round(min(diffs), 4), "max": round(max(diffs), 4), "pos_wins": sum(1 for d in diffs if d > 0.0), "n": len(diffs)}
     return out
+
+
+def resolve_eval_arms(records: list[dict[str, Any]]) -> tuple[str, ...]:
+    present = {a for r in records for a in r.get("arms", {})}
+    ordered = tuple(a for a in SUPP_ARMS if a in present)
+    extras = tuple(sorted(a for a in present if a not in SUPP_ARMS))
+    return ordered + extras if (ordered or extras) else SUPP_ARMS
 
 
 def save_mnar_sweep_figure(rates: list[int], series: dict[str, dict[str, list[float]]], out_dir: Path) -> None:

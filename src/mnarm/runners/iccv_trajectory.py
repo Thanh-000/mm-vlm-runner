@@ -86,7 +86,10 @@ def record_stage_dev_snapshot(
 
     g1_cls = [int(c) for c in ds["stages"][0]["seen_classes"] if int(c) in seen_set]
     old_c = [int(c) for c in old_classes if int(c) in seen_set]
-    stages_upto = ds["stages"][: int(stage_idx) + 1]
+    st_i = int(stage_idx)
+    if st_i < 1 or st_i > len(ds["stages"]):
+        raise ValueError(f"stage_idx must be 1..{len(ds['stages'])}, got {stage_idx}")
+    stages_upto = [st for st in ds["stages"] if int(st["stage"]) <= st_i]
     bm_upto = [r for st in stages_upto for r in st.get("bank_new_mod", st.get("fit", ()))]
     supp_cls = {str(c): {"text": 0, "image": 0} for c in seen}
     for r in bm_upto:

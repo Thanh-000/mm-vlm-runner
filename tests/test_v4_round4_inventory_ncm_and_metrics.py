@@ -242,7 +242,7 @@ def test_stage_trajectory_ncm_parity_under_non_identity_rotation(tmp_path: Path)
     assert diff_logits < 1e-5
 
     snap = record_stage_dev_snapshot(
-        stage_idx=3, ds=ds, seen_so_far=seen, old_classes=ds["early_classes"], cal_recs_t=cal_recs,
+        stage_idx=4, ds=ds, seen_so_far=seen, old_classes=ds["early_classes"], cal_recs_t=cal_recs,
         exp_deltas=[non_id_delta], bank=bank, seq_ft_state=None, seq_bank=bank, seq_tce_state=None,
         seq_lmnar_state=None, seq_lmnar_bank=bank, seq_rep_state=None, mg_state=None, mg_heads=None,
         vlm=vlm, protos_full=protos_full, store=store, dev_cache={}, eff_eval_bs=8, use_amp=False, shrinkage=None,

@@ -262,10 +262,24 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
             _write_locked_p1(ms_root / ds_n / f"seed_{s}" / "clip_b16_p4" / "ICCV_PROTOCOL_TEST_RESULTS.json", ds_n, s, 0.80 if ds_n == "dmd" else 0.10)
     p1 = _summarize_piece1(ms_root, tmp_path)
     assert p1["balanced"] is False and p1["n_common_cells"] == 1 and p1["n_union_cells"] == 2
-    assert abs(p1["arms"]["tsvm"]["all_css"]["mean"] - 80.0) < 1e-6
-    _write_locked_p1(ms_root / "crisismmd" / "seed_22" / "clip_b16_p4" / "ICCV_PROTOCOL_TEST_RESULTS.json", "crisismmd", 22, 0.10)
+    assert "all_css" not in p1["arms"]["tsvm"]
+    assert abs(p1["arms"]["tsvm"]["per_protocol"]["P4"]["zero_mnar"]["mean"] - 80.0) < 1e-6
+    for s in (11, 22):
+        for ds_n in ("dmd", "crisismmd"):
+            val_ds = 0.80 if ds_n == "dmd" else 0.10
+            for pr in ("P1", "P2", "P3", "P4"):
+                p_out = ms_root / ds_n / f"seed_{s}" / f"clip_b16_{pr.lower()}" / "ICCV_PROTOCOL_TEST_RESULTS.json"
+                _write_locked_p1(p_out, ds_n, s, val_ds)
+                d_tmp = json.loads(p_out.read_text(encoding="utf8"))
+                d_tmp["config"]["protocol"] = pr
+                d_tmp["provenance"]["stage_contract_sha256"] = f"s_{ds_n}_{pr}"
+                p_out.write_text(json.dumps(d_tmp), encoding="utf8")
+                lk_p = p_out.parent / "RUN_LOCK.json"
+                lk_tmp = json.loads(lk_p.read_text(encoding="utf8"))
+                lk_tmp["dataset_hashes"]["stage_contract_sha256"] = f"s_{ds_n}_{pr}"
+                lk_p.write_text(json.dumps(lk_tmp), encoding="utf8")
     p1_full = _summarize_piece1(ms_root, tmp_path)
-    assert p1_full["balanced"] is True and p1_full["n_common_cells"] == 2
+    assert p1_full["balanced"] is True and p1_full["n_common_cells"] == 8 and p1_full["is_complete_4_protocols"] is True
 
     lk = build_run_lock({"allow_test": False, "deterministic": True})
     assert "turbo_kernels" in lk and "effective_deterministic" in lk

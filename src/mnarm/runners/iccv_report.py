@@ -8,6 +8,7 @@ from typing import Any
 from mnarm.core import write_json_atomic
 from mnarm.eval import generate_iccv_suite_figures
 from mnarm.methods import ALL_MERGE_METHODS
+from mnarm.runners.iccv_master_table import write_ecosystem_master_summary
 
 SEQ_ORACLE_ARMS = ("theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle")
 ARM_REGIME_TAG = {
@@ -139,13 +140,16 @@ def write_same_bank_suite_outputs(
     is_test = str(split_name) == "test"
     split_hdr = "`test` Confirmatory, Same Source Bank" if is_test else "`dev`, Same Source Bank"
     protos = [p for p in ("P1", "P2", "P3", "P4") if p in per_proto] + [p for p in per_proto if p not in ("P1", "P2", "P3", "P4")]
+    complete_4 = all(p in protos for p in ("P1", "P2", "P3", "P4"))
+    cov_str = f"{sum(1 for p in ('P1', 'P2', 'P3', 'P4') if p in protos)}/4 protocol ({','.join(protos)})"
     hdr_cols = " | ".join(f"{p} (Raw / +NCM / +cal / **CSS-CT**)" for p in protos)
     sep_cols = " | ".join("---:" for _ in protos)
+    mean_hdr = "Mean (Raw / +NCM / +cal / **CSS-CT**)" if complete_4 else "All P1-P4 (chưa đủ 4 protocol)"
     lines = [
         f"# ICCV Same-Bank Summary — {ds_name} {backbone} ({split_hdr})\n",
-        f"- **Protocols:** `{', '.join(protos)}` | **Zero `D_cal` labels & O(|Y|d + d^2) moments** in `CSS-CT` (`zero_mnar`)",
+        f"- **Protocols:** `{', '.join(protos)}` (`{cov_str}`) | **Zero `D_cal` labels & O(|Y|d + d^2) moments** in `CSS-CT` (`zero_mnar`)",
         "- **Protocol Schedule & Exposure Note:** `P1/P2` (Delayed Completion) use class schedule `[3,0,3,2]` with Stage-1 UIDs re-observed paired at Stage 2 (`21,569` fit observations on `11,986` unique CrisisMMD UIDs; bank deduplicated via `bank_new_mod`), whereas `P3/P4` (Persistent Zero-Support MNAR) use `[2,2,2,2]` with `11,986` single-pass fit observations. Missingness-rate causal attribution at fixed `[2,2,2,2]` schedule and fixed `1x` observations is isolated by Piece 3 (`P3/P4` `rho` sweep `0%..100%`).\n",
-        f"| Arm | {hdr_cols} | Mean (Raw / +NCM / +cal / **CSS-CT**) |",
+        f"| Arm | {hdr_cols} | {mean_hdr} |",
         f"|---|{sep_cols}|---:|",
     ]
     tex_rows: list[str] = []
@@ -154,9 +158,18 @@ def write_same_bank_suite_outputs(
         for p in protos
     }
     proto_stats_map = {p: per_proto[p]["protocol_stats"] for p in protos if isinstance(per_proto[p].get("protocol_stats"), dict)}
+    ledger = {
+        p: {k: pv.get(k) for k in ("run_id", "run_fingerprint", "git_commit", "code_tree_sha256", "dataset_manifest_sha256", "stage_contract_sha256")}
+        for p in protos
+        for pv in (per_proto[p].get("provenance"),) if isinstance(pv, dict)
+    }
     p12_p34_means: dict[str, Any] = {}
+    present_arms = {a for p in protos for a in per_proto[p]["arms"]}
+    arms_order = [a for a in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS) if a in present_arms]
+    arms_order += sorted(present_arms - set(arms_order))
+    last_merge_in_order = next((a for a in reversed(list(ALL_MERGE_METHODS)) if a in present_arms), None)
 
-    for arm in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS):
+    for arm in arms_order:
         cells, raw_vals, ncm_vals, cal_vals, our_vals, tex_cells = [], [], [], [], [], []
         for p in protos:
             arec = per_proto[p]["arms"].get(arm)
@@ -176,22 +189,21 @@ def write_same_bank_suite_outputs(
             rn_s, r2_s, r1_s = (f"{rn:.2f}" if rn == rn else "--"), (f"{r2:.2f}" if r2 == r2 else "--"), (f"**{r1:.2f}**" if r1 == r1 else "--")
             cells.append(f"{r0:.2f} / {rn_s} / {r2_s} / {r1_s}")
             tex_cells.extend([f"{r0:.2f}", rn_s, r2_s, f"\\textbf{{{r1:.2f}}}" if r1 == r1 else "--"])
-        m_raw = f"{sum(raw_vals)/len(raw_vals):.2f}" if raw_vals else "--"
-        m_ncm = f"{sum(ncm_vals)/len(ncm_vals):.2f}" if ncm_vals else "--"
-        m_cal = f"{sum(cal_vals)/len(cal_vals):.2f}" if cal_vals else "--"
-        m_our = f"**{sum(our_vals)/len(our_vals):.2f}**" if our_vals else "--"
+        m_raw = f"{sum(raw_vals)/len(raw_vals):.2f}" if (complete_4 and len(raw_vals) == 4) else "--"
+        m_ncm = f"{sum(ncm_vals)/len(ncm_vals):.2f}" if (complete_4 and len(ncm_vals) == 4) else "--"
+        m_cal = f"{sum(cal_vals)/len(cal_vals):.2f}" if (complete_4 and len(cal_vals) == 4) else "--"
+        m_our = f"**{sum(our_vals)/len(our_vals):.2f}**" if (complete_4 and len(our_vals) == 4) else "--"
         lines.append(f"| `{arm}` | {' | '.join(cells)} | {m_raw} / {m_ncm} / {m_cal} / {m_our} |")
         p12_css = [compact_protocols[p][arm]["zero_mnar"] * 100.0 for p in ("P1", "P2") if p in compact_protocols and arm in compact_protocols[p] and "zero_mnar" in compact_protocols[p][arm]]
         p34_css = [compact_protocols[p][arm]["zero_mnar"] * 100.0 for p in ("P3", "P4") if p in compact_protocols and arm in compact_protocols[p] and "zero_mnar" in compact_protocols[p][arm]]
-        if p12_css or p34_css:
-            p12_p34_means[arm] = {
-                "p12_css": round(sum(p12_css) / len(p12_css), 4) if p12_css else None,
-                "p34_css": round(sum(p34_css) / len(p34_css), 4) if p34_css else None,
-            }
+        p12_val = round(sum(p12_css) / 2.0, 4) if len(p12_css) == 2 else None
+        p34_val = round(sum(p34_css) / 2.0, 4) if len(p34_css) == 2 else None
+        if p12_val is not None or p34_val is not None:
+            p12_p34_means[arm] = {"p12_css": p12_val, "p34_css": p34_val}
         tex_label = arm.replace("_", "\\_")
-        m_our_tex = f"\\textbf{{{sum(our_vals)/len(our_vals):.2f}}}" if our_vals else "--"
+        m_our_tex = f"\\textbf{{{sum(our_vals)/len(our_vals):.2f}}}" if (complete_4 and len(our_vals) == 4) else "--"
         tex_rows.append(f"\\texttt{{{tex_label}}} & {' & '.join(tex_cells)} & {m_raw} & {m_ncm} & {m_cal} & {m_our_tex} \\\\")
-        if arm == ALL_MERGE_METHODS[-1]:
+        if last_merge_in_order is not None and arm == last_merge_in_order:
             tex_rows.append("\\midrule")
 
     md_text = "\n".join(lines) + "\n"
@@ -222,6 +234,9 @@ def write_same_bank_suite_outputs(
         "backbone": backbone,
         "split": str(split_name),
         "allow_test": bool(is_test),
+        "protocol_coverage": cov_str,
+        "is_complete_4_protocols": complete_4,
+        "cell_provenance_ledger": ledger,
         "protocols": compact_protocols,
         "protocol_stats": proto_stats_map,
         "p12_vs_p34_means": p12_p34_means,
@@ -229,109 +244,3 @@ def write_same_bank_suite_outputs(
     }
     write_json_atomic(out_dir / f"ICCV_SAME_BANK_{backbone}{suf}_RESULTS.json", payload)
     return payload
-
-
-def write_ecosystem_master_summary(out_root: Path) -> Path:
-    """Aggregate 4-dataset x 2-backbone x 4-protocol dev & test results into ICCV master tables."""
-    import json
-    master_data: dict[str, Any] = {"dev": [], "test": [], "unverified_artifacts": []}
-    for sp, fname in (("dev", "ICCV_PROTOCOL_RESULTS.json"), ("test", "ICCV_PROTOCOL_TEST_RESULTS.json")):
-        for ds in ("crisismmd", "dmd", "incidents_vqa", "disaster_m3"):
-            for bb in ("clip_b16", "siglip_b16"):
-                bdir = "clip_same_bank" if bb == "clip_b16" else "siglip_same_bank"
-                sdir = (out_root / bdir) if (ds == "crisismmd" and (out_root / bdir).is_dir()) else (out_root / ds / bdir)
-                p_jsons = [(p, sdir / f"{bb}_{p.lower()}" / fname) for p in ("P1", "P2", "P3", "P4") if (sdir / f"{bb}_{p.lower()}" / fname).is_file()]
-                if not p_jsons:
-                    continue
-                vals = {k: [] for k in ("raw", "gr_clip", "unlab_center", "ncm", "oas_lda", "cal_bias", "zero_mnar")}
-                v3 = {k: [] for k in ("ncm", "cal_bias", "zero_mnar")}
-                wins = {"raw": 0, "gr_clip": 0, "ncm": 0, "cal_bias": 0, "tot": 0}
-                refs = {k: [] for k in ("tsvm_css", "seq_mm_ncm", "lmnar_css", "mg_clip", "pal_rls", "joint_ncm")}
-                n_verified = 0
-                for _, jp in p_jsons:
-                    res = json.loads(jp.read_text(encoding="utf8"))
-                    lk_p = jp.parent / "RUN_LOCK.json"
-                    if res.get("schema") != "mnarm-iccv-protocol-v4" or "split" not in res or str(res.get("split")) != sp:
-                        master_data["unverified_artifacts"].append(f"{jp.as_posix()}:schema_or_split")
-                        continue
-                    if not lk_p.is_file():
-                        master_data["unverified_artifacts"].append(f"{jp.as_posix()}:missing_run_lock")
-                        continue
-                    lk = json.loads(lk_p.read_text(encoding="utf8"))
-                    pv, dh, c_sp = res.get("provenance"), lk.get("dataset_hashes", {}), lk.get("completed_splits")
-                    if (
-                        lk.get("status") != "completed" or not lk.get("run_id") or not lk.get("run_fingerprint")
-                        or not isinstance(c_sp, list) or sp not in c_sp or (sp == "test" and not bool(lk.get("allow_test")))
-                        or not isinstance(pv, dict) or pv.get("run_id") != lk.get("run_id") or pv.get("run_fingerprint") != lk.get("run_fingerprint")
-                        or not dh.get("dataset_manifest_sha256") or not dh.get("stage_contract_sha256")
-                    ):
-                        master_data["unverified_artifacts"].append(f"{jp.as_posix()}:lock_or_provenance_invalid")
-                        continue
-                    n_verified += 1
-                    arms = res.get("arms", {})
-                    for m in ALL_MERGE_METHODS:
-                        rg = arms[m]["regimes"]
-                        zp = rg["zero_mnar"]["paired"]["macro_f1"]
-                        wins["tot"] += 1
-                        for wk in ("raw", "gr_clip", "ncm", "cal_bias"):
-                            if wk in rg and zp > rg[wk]["paired"]["macro_f1"]:
-                                wins[wk] += 1
-                        for k in vals:
-                            if k in rg:
-                                vals[k].append(rg[k]["paired"]["macro_f1"] * 100.0)
-                        for k in v3:
-                            if k in rg:
-                                v3[k].append(rg[k]["summary"]["view3_mean_f1"] * 100.0)
-                    refs["tsvm_css"].append(arms["tsvm"]["regimes"]["zero_mnar"]["paired"]["macro_f1"] * 100.0)
-                    if "seq_magmax" in arms:
-                        mm_rg = arms["seq_magmax"]["regimes"]
-                        refs["seq_mm_ncm"].append((mm_rg.get("ncm") or mm_rg["raw"])["paired"]["macro_f1"] * 100.0)
-                    refs["lmnar_css"].append(arms["seq_lmnar"]["regimes"]["zero_mnar"]["paired"]["macro_f1"] * 100.0)
-                    if "mg_clip" in arms:
-                        refs["mg_clip"].append(arms["mg_clip"]["regimes"]["raw"]["paired"]["macro_f1"] * 100.0)
-                    if "pal_rls" in arms:
-                        refs["pal_rls"].append(arms["pal_rls"]["regimes"]["raw"]["paired"]["macro_f1"] * 100.0)
-                    jn_rg = arms["joint_oracle"]["regimes"]
-                    refs["joint_ncm"].append((jn_rg.get("ncm") or jn_rg["raw"])["paired"]["macro_f1"] * 100.0)
-                if n_verified == 0:
-                    continue
-                avg = lambda xs: (sum(xs) / len(xs)) if xs else 0.0
-                master_data[sp].append({
-                    "dataset": ds, "backbone": bb, "n_protocols": n_verified,
-                    "raw": avg(vals["raw"]), "gr_clip": avg(vals["gr_clip"]), "unlab_center": avg(vals["unlab_center"]),
-                    "ncm": avg(vals["ncm"]), "oas_lda": avg(vals["oas_lda"]),
-                    "cal_bias": avg(vals["cal_bias"]), "css_ct": avg(vals["zero_mnar"]),
-                    "v3_cal": avg(v3["cal_bias"]), "v3_css": avg(v3["zero_mnar"]),
-                    "wins": wins, **{k: avg(v) for k, v in refs.items()},
-                })
-
-    md_lines = ["# ICCV 4-Benchmark Multi-Altitude Ecosystem Master Summary (`CSS-CT` v4)\n"]
-    tex_lines = ["% Auto-generated 4-benchmark ICCV Master Booktabs Table", "\\begin{tabular}{llrrrrrrrrrrrr}", "\\toprule", "Split / Dataset & Backbone & Raw & +GR & +NCM & +OAS & +cal & **CSS-CT** & TSV+CSS & SeqMM+NCM & MG-CLIP & PAL-RLS & Joint+NCM \\\\", "\\midrule"]
-    for sp in ("test", "dev"):
-        rows = master_data[sp]
-        if not rows:
-            continue
-        md_lines.append(f"## Split: `{sp}` ({'Confirmatory Frozen Test' if sp == 'test' else 'Validation Dev'})\n")
-        md_lines.append("| Dataset | Backbone | Raw | +GR-CLIP | +NCM (0 D_cal) | +OAS-LDA (0 D_cal) | +cal (100% D_cal) | **CSS-CT (0 D_cal)** | 3-View (+cal -> CSS) | Wins (vs Raw / NCM / cal) | TSV+CSS | SeqMM+NCM | LMNAR+CSS | MG-CLIP | PAL-RLS | Joint+NCM |")
-        md_lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|")
-        for r in rows:
-            w = r["wins"]
-            md_lines.append(
-                f"| `{r['dataset']}` | `{r['backbone']}` | {r['raw']:.2f} | {r['gr_clip']:.2f} | {r['ncm']:.2f} | {r['oas_lda']:.2f} | {r['cal_bias']:.2f} | **{r['css_ct']:.2f}** | "
-                f"{r['v3_cal']:.2f} -> **{r['v3_css']:.2f}** | {w['raw']}/{w['tot']} · {w['ncm']}/{w['tot']} · {w['cal_bias']}/{w['tot']} | "
-                f"{r['tsvm_css']:.2f} | {r['seq_mm_ncm']:.2f} | {r['lmnar_css']:.2f} | {r['mg_clip']:.2f} | {r['pal_rls']:.2f} | {r['joint_ncm']:.2f} |"
-            )
-            ds_tex, bb_tex = r["dataset"].replace("_", "\\_"), r["backbone"].replace("_", "\\_")
-            tex_lines.append(
-                f"{sp}:\\texttt{{{ds_tex}}} & \\texttt{{{bb_tex}}} & {r['raw']:.2f} & {r['gr_clip']:.2f} & {r['ncm']:.2f} & {r['oas_lda']:.2f} & {r['cal_bias']:.2f} & \\textbf{{{r['css_ct']:.2f}}} & {r['tsvm_css']:.2f} & {r['seq_mm_ncm']:.2f} & {r['mg_clip']:.2f} & {r['pal_rls']:.2f} & {r['joint_ncm']:.2f} \\\\"
-            )
-        md_lines.append("")
-    tex_lines.extend(["\\bottomrule", "\\end{tabular}", ""])
-    md_text = "\n".join(md_lines) + "\n"
-    if "$" in md_text:
-        raise AssertionError("Forbidden dollar character detected in ICCV_ECOSYSTEM_MASTER_SUMMARY.md")
-    md_path = out_root / "ICCV_ECOSYSTEM_MASTER_SUMMARY.md"
-    md_path.write_text(md_text, encoding="utf8")
-    (out_root / "ICCV_ECOSYSTEM_MASTER_TABLE.tex").write_text("\n".join(tex_lines), encoding="utf8")
-    write_json_atomic(out_root / "ICCV_ECOSYSTEM_MASTER_RESULTS.json", master_data)
-    return md_path

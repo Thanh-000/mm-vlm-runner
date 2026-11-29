@@ -17,13 +17,42 @@ DERIVED_SUPP_FILES: frozenset[str] = frozenset({
     "ICCV_SUPPLEMENTARY_MASTER_SUMMARY.md",
     "ICCV_SUPP_PIECE1_MULTISEED.md",
     "ICCV_SUPP_PIECE1_MULTISEED.tex",
+    "ICCV_SUPP_PIECE1B_FIXED_ORDER_STABILITY.md",
+    "ICCV_SUPP_PIECE1B_FIXED_ORDER_STABILITY.tex",
     "ICCV_SUPP_PIECE2_SCALING_OOD.md",
     "ICCV_SUPP_PIECE2_SCALING_OOD.tex",
     "ICCV_SUPP_PIECE3_MNAR_SWEEP.md",
     "ICCV_SUPP_PIECE3_MNAR_SWEEP.tex",
+    "ICCV_ECOSYSTEM_MASTER_RESULTS.json",
+    "ICCV_ECOSYSTEM_MASTER_SUMMARY.md",
+    "ICCV_ECOSYSTEM_MASTER_TABLE.tex",
     "figures/fig_mnar_severity_sweep.png",
     "figures/fig_mnar_severity_sweep.pdf",
 })
+
+
+def _is_derived_supp_file(rel: str) -> bool:
+    if rel in DERIVED_SUPP_FILES:
+        return True
+    p = Path(rel)
+    if p.name.startswith("ICCV_SAME_BANK_") and p.name.endswith(("_SUMMARY.md", "_TABLE.tex", "_RESULTS.json", "_TEST_RESULTS.json", "_TEST_SUMMARY.md")):
+        return True
+    return p.parent.name in ("figures", "figures_test") and p.suffix.lower() in (".png", ".pdf")
+
+
+def restore_checkpoint_zips_safe(zip_candidates: list[Path | None], dst_root: Path) -> list[Path]:
+    """Safely pre-audit and restore existing checkpoint ZIPs without silent overwrites."""
+    seen: set[Path] = set()
+    valid: list[Path] = []
+    for zp in zip_candidates:
+        if zp is not None and zp.is_file() and zipfile.is_zipfile(zp):
+            rz = zp.resolve()
+            if rz not in seen:
+                seen.add(rz)
+                valid.append(zp)
+    if valid:
+        verify_and_extract_supplementary_zips(valid, dst_root)
+    return valid
 
 
 def _safe_rel(name: str) -> str:
@@ -57,7 +86,7 @@ def verify_and_extract_supplementary_zips(zip_paths: list[Path], out_dir: Path) 
             if not fp.is_file():
                 continue
             rel = fp.relative_to(out_dir).as_posix()
-            if rel in DERIVED_SUPP_FILES:
+            if _is_derived_supp_file(rel):
                 continue
             raw = fp.read_bytes()
             existing[rel] = (f"existing:{out_dir.name}", raw)
@@ -72,7 +101,7 @@ def verify_and_extract_supplementary_zips(zip_paths: list[Path], out_dir: Path) 
                 if info.is_dir():
                     continue
                 rel = _safe_rel(info.filename)
-                if not rel or rel in DERIVED_SUPP_FILES:
+                if not rel or _is_derived_supp_file(rel):
                     continue
                 raw = zf.read(info.filename)
                 digest = sha256_bytes(raw)

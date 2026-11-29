@@ -328,11 +328,13 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             print_lock = threading.Lock()
             proc_lock = threading.Lock()
             active_procs = set()
-            from mnarm.core import _git_metadata, load_yaml
+            from mnarm.core import _git_metadata, compute_code_tree_sha256, load_yaml
             from mnarm.data import load_benchmark_contracts
             from mnarm.runners.iccv_same_bank import _is_v21_valid
             from mnarm.runners.iccv_supplementary import write_supplementary_suite
+            from mnarm.runners.provenance_audit import restore_checkpoint_zips_safe
             _LIVE_COMMIT_BOX = []
+            _LIVE_CODE_SHA = compute_code_tree_sha256(CODE_DIR)
             _LIVE_TURBO = run_env.get("MNARM_TURBO_KERNELS", "0") == "1"
 
             seeds = [int(x.strip()) for x in str(SEEDS).split(",") if x.strip()]
@@ -343,16 +345,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 colab_drive.mount("/content/drive", force_remount=False)
                 DRIVE_CKPT = Path(f"/content/drive/MyDrive/ICCV_FULL_MATRIX_{part_tag_norm}_CHECKPOINT.zip")
 
-            def _restore_zip_into(zp: Path, dst_root: Path, tag_label: str) -> None:
-                if zp.is_file() and zipfile.is_zipfile(zp):
-                    with zipfile.ZipFile(zp, "r") as zin:
-                        zin.extractall(dst_root)
-                    print(f"[RESTORED CHECKPOINT] {tag_label}: {zp}", flush=True)
-
             if RESUME_COMPLETED:
-                for z_cand in (DRIVE_CKPT, CKPT_ZIP, LEGACY_CKPT):
-                    if z_cand is not None:
-                        _restore_zip_into(z_cand, SUPP_OUT, part_tag_norm)
+                restored_z = restore_checkpoint_zips_safe([DRIVE_CKPT, CKPT_ZIP, LEGACY_CKPT], SUPP_OUT)
+                for rzp in restored_z:
+                    print(f"[RESTORED CHECKPOINT SAFELY] {part_tag_norm}: {rzp}", flush=True)
 
             def _pack_zip(target: Path) -> None:
                 tmp = target.with_suffix(".tmp.zip")
@@ -464,8 +460,8 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     _LIVE_COMMIT_BOX.append(_git_metadata(CODE_DIR)["git_commit"])
                 live_c = _LIVE_COMMIT_BOX[0]
                 exp_h, lk_p = hashes_cache[hk], p_dir / "RUN_LOCK.json"
-                ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="dev", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO) is not None
-                ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO) is not None)
+                ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="dev", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA) is not None
+                ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg={**exp_cfg, "allow_test": True, "method_freeze": "CSS-CT-v4"}, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA) is not None)
                 return ok_d and ok_t
 
             def _add_group(grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost, seed_val=11, mnar_r=1.0, cls_seed=None, arms_sub=None):

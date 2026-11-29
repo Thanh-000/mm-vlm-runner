@@ -39,6 +39,8 @@ from mnarm.runners.iccv_uid_and_ckpt import (
     build_uid_predictions_artifact,
     compute_factorial_contrasts,
     compute_stream_exposure_stats,
+    compute_theta0_preservation,
+    fit_pal_cal_biases,
 )
 from mnarm.runners.stage_ops import extract_paired_features_cached
 
@@ -66,42 +68,6 @@ def evaluate_arm_all_regimes(
         seen_classes=seen_classes, early_classes=early_classes, late_classes=late_classes,
         eval_rows=dev_rows, eval_cache=dev_cache, eval0_t=dev0_t, eval0_i=dev0_i, store=store,
         eval_batch_size=eval_batch_size, use_amp=use_amp, profiler=profiler, mg_heads=mg_heads,
-    )
-
-
-def _fit_pal_cal_biases(
-    pal: PALRLSClassifier, seen: list[int], cal_recs: list[dict[str, Any]],
-    vlm: MultimodalVLM, store: PreprocessedTensorStore, eval_bs: int, use_amp: bool,
-) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-    if not cal_recs:
-        return {}, {}
-    vlm.restore_base_weights()
-    vlm.zero_lora()
-    vlm.clip.eval()
-    amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
-    cal_sc_p: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
-    cal_lb_p: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
-    with torch.inference_mode():
-        for views, batch in store.iter_batches(cal_recs, batch_size=eval_bs, shuffle=False):
-            dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
-            lbl = batch["label"].clone()
-            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
-                ut = vlm.encode_text(dev_inp).float().cpu() if "text" in views else None
-                ui = vlm.encode_image(dev_inp).float().cpu() if "image" in views else None
-            if ut is not None:
-                cal_sc_p["text"].append(pal.predict_batch(ut, None, ("text",), seen)); cal_lb_p["text"].append(lbl)
-            if ui is not None:
-                cal_sc_p["image"].append(pal.predict_batch(None, ui, ("image",), seen)); cal_lb_p["image"].append(lbl)
-            if ut is not None or ui is not None:
-                cal_sc_p["paired"].append(pal.predict_batch(ut, ui, views, seen)); cal_lb_p["paired"].append(lbl)
-    if not cal_sc_p["paired"]:
-        return {}, {}
-    cal_sc = {vw: torch.cat(ps, dim=0) for vw, ps in cal_sc_p.items() if ps}
-    cal_lb = {vw: torch.cat(ls, dim=0) for vw, ls in cal_lb_p.items() if ls}
-    return (
-        {vw: fit_unlabeled_center(cal_sc[vw])["bias"] for vw in cal_sc},
-        {vw: fit_cal_bias(cal_sc[vw], cal_lb[vw], seen)["bias"] for vw in cal_sc},
     )
 
 
@@ -135,7 +101,7 @@ def eval_pal_rls_arm(
     cal_recs: list[dict[str, Any]], vlm: MultimodalVLM, store: PreprocessedTensorStore, eval_bs: int, use_amp: bool,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     """Evaluate frozen-feature PAL-RLS analytic baseline across raw and masked cal regimes."""
-    unlab_b, cal_b = _fit_pal_cal_biases(pal, seen, cal_recs, vlm, store, eval_bs, use_amp)
+    unlab_b, cal_b = fit_pal_cal_biases(pal, seen, cal_recs, vlm, store, eval_bs, use_amp)
     return _score_pal_rls_on_split(pal, dev0_t, dev0_i, dev_y, seen, early, late, unseen_protos, scale, unlab_b, cal_b)
 
 
@@ -267,7 +233,7 @@ def evaluate_protocol_splits(
         _run_arm(aname, akind, apayload, bnk, mgh)
 
     run_pal = want_arm("pal_rls")
-    unlab_pal, cal_pal = _fit_pal_cal_biases(pal, seen, cal_recs, vlm, store, eff_eval_bs, use_amp) if run_pal else ({}, {})
+    unlab_pal, cal_pal = fit_pal_cal_biases(pal, seen, cal_recs, vlm, store, eff_eval_bs, use_amp) if run_pal else ({}, {})
     out_by_split: dict[str, dict[str, Any]] = {}
     for sp_name, _, cfg, _ in splits:
         st = sp_state[sp_name]
@@ -281,9 +247,9 @@ def evaluate_protocol_splits(
                 for rk, rv in u_pal.items():
                     st["uid_preds"][f"pal_rls:{rk}"] = rv
             st["arms"]["pal_rls"], st["boot"]["pal_rls"] = pal_rec, pal_boot
-            enc_pres_sp = dict(pal_rec["encoder_preservation"])
-        else:
-            enc_pres_sp = dict(next(iter(st["arms"].values()))["encoder_preservation"]) if st["arms"] else {}
+        enc_pres_sp = compute_theta0_preservation(
+            st["e0_t"], st["e0_i"], st["y"], unseen_protos_full, seen, ds["early_classes"], ds["late_classes"], vlm.logit_scale,
+        )
         boot_map = st["boot"]
         boot_in: dict[str, dict[str, Any]] = {}
         if "tsvm" in boot_map and "zero_mnar" in boot_map["tsvm"]:

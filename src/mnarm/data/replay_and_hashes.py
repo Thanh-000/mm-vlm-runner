@@ -212,6 +212,7 @@ def is_resume_config_and_lock_valid(
     expected_split: str | None = None,
     expected_git_commit: str | None = None,
     expected_turbo: bool | None = None,
+    expected_code_tree_sha256: str | None = None,
 ) -> bool:
     """Strictly validate cached run config, completed RUN_LOCK status, run_id, and run_fingerprint provenance."""
     if expected_cfg is not None:
@@ -275,6 +276,12 @@ def is_resume_config_and_lock_valid(
             or cached_provenance.get("dataset_manifest_sha256") != exp_m
             or cached_provenance.get("stage_contract_sha256") != exp_s
         ):
+            return False
+        lk_ct, pv_ct = lock.get("code_tree_sha256"), cached_provenance.get("code_tree_sha256")
+        if lk_ct is not None or pv_ct is not None:
+            if not (isinstance(lk_ct, str) and lk_ct and lk_ct == pv_ct):
+                return False
+        if expected_code_tree_sha256 is not None and lk_ct != expected_code_tree_sha256:
             return False
         if expected_cfg is not None:
             eff_commit = lock.get("git_commit") if expected_git_commit is None else expected_git_commit

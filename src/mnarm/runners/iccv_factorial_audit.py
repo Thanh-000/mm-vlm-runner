@@ -10,7 +10,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from mnarm.core.io import write_json_atomic
+from mnarm.core.determinism import compute_run_fingerprint
+from mnarm.core.io import sha256_bytes, write_json_atomic
 from mnarm.data.crisismmd import CRISISMMD_CLASSES
 from mnarm.data.protocol_builder import build_stages_from_splits
 from mnarm.runners.iccv_uid_and_ckpt import compute_stream_exposure_stats
@@ -73,9 +74,37 @@ def _pf1(rec: dict[str, Any], arm: str, reg: str) -> float | None:
     return float(v) * 100.0 if v is not None else None
 
 
-def audit_dev_factorial_sources(sources: list[Path]) -> dict[str, Any]:
-    """Extract matched within-cell dev-ONLY 2x2 factorial contrasts and test-file exposure counts."""
+def _is_verified_v4_dev(d: dict[str, Any], lk: dict[str, Any] | None) -> bool:
+    if d.get("schema") != "mnarm-iccv-protocol-v4" or str(d.get("split")) != "dev" or not lk:
+        return False
+    if lk.get("schema") != "mnarm-run-lock-v2" or lk.get("status") != "completed":
+        return False
+    if "dev" not in (lk.get("completed_splits") or []):
+        return False
+    rid, fp = lk.get("run_id"), lk.get("run_fingerprint")
+    pv, dh = d.get("provenance"), lk.get("dataset_hashes", {})
+    if not (isinstance(rid, str) and rid and isinstance(fp, str) and fp and isinstance(pv, dict)):
+        return False
+    if pv.get("run_id") != rid or pv.get("run_fingerprint") != fp:
+        return False
+    m_sha, s_sha = dh.get("dataset_manifest_sha256"), dh.get("stage_contract_sha256")
+    if not (isinstance(m_sha, str) and m_sha and isinstance(s_sha, str) and s_sha):
+        return False
+    if pv.get("dataset_manifest_sha256") != m_sha or pv.get("stage_contract_sha256") != s_sha:
+        return False
+    lk_ct, pv_ct = lk.get("code_tree_sha256"), pv.get("code_tree_sha256")
+    if (lk_ct is not None or pv_ct is not None) and (not isinstance(lk_ct, str) or not lk_ct or lk_ct != pv_ct):
+        return False
+    exp_fp = compute_run_fingerprint(d.get("config", {}), dh, git_commit=lk.get("git_commit"), turbo_kernels=bool(lk.get("turbo_kernels", False)))
+    return fp == exp_fp
+
+
+def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool = True) -> dict[str, Any]:
+    """Extract matched within-cell dev-ONLY 2x2 factorial contrasts with deduplication and strict provenance gates."""
     tier_rows: dict[str, list[dict[str, Any]]] = {"v4_verified": [], "legacy_pre_v4_complete_cluster_disjoint": [], "legacy_pre_v4_crisismmd_plans_overlap": []}
+    seen_cells: dict[tuple[Any, ...], tuple[str, str]] = {}
+    quarantined_v4: list[str] = []
+    dup_skipped = 0
     test_exposure: list[dict[str, Any]] = []
     missing_diag = Counter()
 
@@ -110,12 +139,14 @@ def audit_dev_factorial_sources(sources: list[Path]) -> dict[str, Any]:
         test_exposure.append({"source": src.name, "dev_files_read": len(dev_js), "test_files_present_unread": n_test_files})
 
         for dkey, d in sorted(dev_js.items()):
-            if str(d.get("split", "dev")) != "dev":
+            if "split" in d and str(d.get("split")) != "dev":
                 continue
             lk = locks.get(dkey)
             dh = (lk or {}).get("dataset_hashes", {})
-            pv = d.get("provenance", {})
-            if d.get("schema") == "mnarm-iccv-protocol-v4" and lk and lk.get("status") == "completed" and pv.get("run_fingerprint") == lk.get("run_fingerprint") and dh.get("stage_contract_sha256") and dh.get("dataset_manifest_sha256"):
+            if d.get("schema") == "mnarm-iccv-protocol-v4":
+                if not _is_verified_v4_dev(d, lk):
+                    quarantined_v4.append(f"{src.name}::{dkey}")
+                    continue
                 tier = "v4_verified"
             elif lk and dh.get("dataset_manifest_sha256"):
                 tier = "legacy_pre_v4_complete_cluster_disjoint"
@@ -123,11 +154,29 @@ def audit_dev_factorial_sources(sources: list[Path]) -> dict[str, Any]:
                 tier = "legacy_pre_v4_crisismmd_plans_overlap"
             else:
                 continue
+            cfg = d.get("config", {})
+            cell_key = (
+                tier, str(cfg.get("dataset", "crisismmd")), str(cfg.get("backbone", "")),
+                str(cfg.get("protocol", "")).upper(), int(cfg.get("seed", 11)),
+                int(cfg.get("class_order_seed", cfg.get("seed", 11))),
+                round(float(cfg.get("mnar_missing_rate", 1.0)), 8),
+                tuple(sorted(str(a) for a in cfg["arms_subset"])) if cfg.get("arms_subset") else None,
+            )
+            digest = sha256_bytes(json.dumps(d, sort_keys=True).encode("utf8"))
+            if cell_key in seen_cells:
+                prev_src, prev_digest = seen_cells[cell_key]
+                if prev_digest == digest:
+                    dup_skipped += 1
+                    continue
+                if raise_on_conflict:
+                    raise ValueError(f"Conflicting duplicate dev cell {cell_key}: {prev_src} vs {src.name}::{dkey}")
+                quarantined_v4.append(f"conflict:{src.name}::{dkey}")
+                continue
+            seen_cells[cell_key] = (f"{src.name}::{dkey}", digest)
             if dkey not in uid_files:
                 missing_diag[f"{tier}:missing_uid_predictions"] += 1
             if "theta0_frozen" not in d.get("arms", {}):
                 missing_diag[f"{tier}:missing_theta0_frozen"] += 1
-            cfg = d.get("config", {})
             tz, tn, to = _pf1(d, "tsvm", "zero_mnar"), _pf1(d, "tsvm", "ncm"), _pf1(d, "tsvm", "oas_lda")
             mz, mn, pr = _pf1(d, "mean", "zero_mnar"), _pf1(d, "mean", "ncm"), _pf1(d, "pal_rls", "raw")
             f0 = _pf1(d, "theta0_frozen", "zero_mnar")
@@ -153,7 +202,14 @@ def audit_dev_factorial_sources(sources: list[Path]) -> dict[str, Any]:
             if vs:
                 agg[mk] = {"n": len(vs), "mean": round(sum(vs) / len(vs), 3), "min": round(min(vs), 3), "max": round(max(vs), 3), "pos_wins": sum(1 for v in vs if v > 0.0)}
         summary[tier] = {"n_dev_cells": len(rows), "contrasts_pts": agg}
-    return {"schema": "mnarm-pre-freeze-dev-audit-v1", "test_exposure_ledger": test_exposure, "missing_diagnostics": dict(missing_diag), "tiers": summary}
+    return {
+        "schema": "mnarm-pre-freeze-dev-audit-v1",
+        "test_exposure_ledger": test_exposure,
+        "duplicate_cells_skipped": dup_skipped,
+        "quarantined_unverified_v4": quarantined_v4,
+        "missing_diagnostics": dict(missing_diag),
+        "tiers": summary,
+    }
 
 
 def main() -> None:

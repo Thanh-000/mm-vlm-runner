@@ -137,7 +137,7 @@ def _plot_mnar_hubness(backbone: str, anchor_name: str, anchor: dict[str, Any], 
 def _plot_encoder_preservation(backbone: str, anchor_name: str, anchor: dict[str, Any], fig_dir: Path) -> list[Path]:
     arms = anchor["arms"]
     fig, ax = plt.subplots(figsize=(7.6, 5.2), layout="constrained")
-    enc_arms = [a for a in ("tsvm", "knots", "iso_cts", "wudi", "dop", "dc_lora", "seq_ft", "seq_lmnar", "mg_clip") if a in arms]
+    enc_arms = [a for a in ("mean", "tsvm", "knots", "iso_cts", "wudi", "dop", "dc_lora", "seq_ft", "seq_lmnar", "mg_clip") if a in arms]
     raw_lbl, re_lbl = "Raw Adapted Encoder", "After O(d) Isometric Re-Anchor"
     for idx, arm in enumerate(enc_arms):
         ep = arms[arm]["encoder_preservation"]
