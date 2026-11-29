@@ -272,10 +272,14 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
                 _write_locked_p1(p_out, ds_n, s, val_ds)
                 d_tmp = json.loads(p_out.read_text(encoding="utf8"))
                 d_tmp["config"]["protocol"] = pr
+                d_tmp["provenance"]["run_id"] = f"rid_{ds_n}_{pr}_{s}"
+                d_tmp["provenance"]["run_fingerprint"] = f"fp_{ds_n}_{pr}_{s}"
                 d_tmp["provenance"]["stage_contract_sha256"] = f"s_{ds_n}_{pr}"
                 p_out.write_text(json.dumps(d_tmp), encoding="utf8")
                 lk_p = p_out.parent / "RUN_LOCK.json"
                 lk_tmp = json.loads(lk_p.read_text(encoding="utf8"))
+                lk_tmp["run_id"] = f"rid_{ds_n}_{pr}_{s}"
+                lk_tmp["run_fingerprint"] = f"fp_{ds_n}_{pr}_{s}"
                 lk_tmp["dataset_hashes"]["stage_contract_sha256"] = f"s_{ds_n}_{pr}"
                 lk_p.write_text(json.dumps(lk_tmp), encoding="utf8")
     p1_full = _summarize_piece1(ms_root, tmp_path)

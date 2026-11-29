@@ -10,11 +10,11 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.core.io import sha256_bytes, write_json_atomic
 from mnarm.data.crisismmd import CRISISMMD_CLASSES
 from mnarm.data.protocol_builder import build_stages_from_splits
 from mnarm.runners.iccv_uid_and_ckpt import compute_stream_exposure_stats
+from mnarm.runners.provenance_audit import verify_v4_protocol_artifact
 
 
 def _read_manifest_from_tar(tar_path: Path) -> dict[str, Any]:
@@ -75,28 +75,7 @@ def _pf1(rec: dict[str, Any], arm: str, reg: str) -> float | None:
 
 
 def _is_verified_v4_dev(d: dict[str, Any], lk: dict[str, Any] | None) -> bool:
-    if d.get("schema") != "mnarm-iccv-protocol-v4" or str(d.get("split")) != "dev" or not lk:
-        return False
-    if lk.get("schema") != "mnarm-run-lock-v2" or lk.get("status") != "completed":
-        return False
-    if "dev" not in (lk.get("completed_splits") or []):
-        return False
-    rid, fp = lk.get("run_id"), lk.get("run_fingerprint")
-    pv, dh = d.get("provenance"), lk.get("dataset_hashes", {})
-    if not (isinstance(rid, str) and rid and isinstance(fp, str) and fp and isinstance(pv, dict)):
-        return False
-    if pv.get("run_id") != rid or pv.get("run_fingerprint") != fp:
-        return False
-    m_sha, s_sha = dh.get("dataset_manifest_sha256"), dh.get("stage_contract_sha256")
-    if not (isinstance(m_sha, str) and m_sha and isinstance(s_sha, str) and s_sha):
-        return False
-    if pv.get("dataset_manifest_sha256") != m_sha or pv.get("stage_contract_sha256") != s_sha:
-        return False
-    lk_ct, pv_ct = lk.get("code_tree_sha256"), pv.get("code_tree_sha256")
-    if (lk_ct is not None or pv_ct is not None) and (not isinstance(lk_ct, str) or not lk_ct or lk_ct != pv_ct):
-        return False
-    exp_fp = compute_run_fingerprint(d.get("config", {}), dh, git_commit=lk.get("git_commit"), turbo_kernels=bool(lk.get("turbo_kernels", False)))
-    return fp == exp_fp
+    return verify_v4_protocol_artifact(d, lk, expected_split="dev", check_fingerprint=True) == []
 
 
 def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool = True) -> dict[str, Any]:

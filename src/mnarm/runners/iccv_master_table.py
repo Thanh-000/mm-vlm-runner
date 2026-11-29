@@ -8,36 +8,50 @@ from typing import Any
 
 from mnarm.core import write_json_atomic
 from mnarm.methods import ALL_MERGE_METHODS
+from mnarm.runners.provenance_audit import verify_v4_protocol_artifact
+
+_REGIMES = ("raw", "gr_clip", "unlab_center", "ncm", "oas_lda", "cal_bias", "zero_mnar")
 
 
 def _fm(v: float | None) -> str:
     return f"{v:.2f}" if v is not None else "--"
 
 
-def _verify_protocol_json(jp: Path, sp: str, unv_out: list[str]) -> dict[str, Any] | None:
+def _verify_protocol_json(
+    jp: Path, sp: str, unv_out: list[str], *, ds: str, bb: str, p_name: str,
+) -> dict[str, Any] | None:
     res = json.loads(jp.read_text(encoding="utf8"))
     lk_p = jp.parent / "RUN_LOCK.json"
-    if res.get("schema") != "mnarm-iccv-protocol-v4" or "split" not in res or str(res.get("split")) != sp:
-        unv_out.append(f"{jp.as_posix()}:schema_or_split")
-        return None
-    if not lk_p.is_file():
-        unv_out.append(f"{jp.as_posix()}:missing_run_lock")
-        return None
-    lk = json.loads(lk_p.read_text(encoding="utf8"))
-    pv, dh, c_sp = res.get("provenance"), lk.get("dataset_hashes", {}), lk.get("completed_splits")
-    bad = (
-        lk.get("status") != "completed" or not lk.get("run_id") or not lk.get("run_fingerprint")
-        or not isinstance(c_sp, list) or sp not in c_sp or (sp == "test" and not bool(lk.get("allow_test")))
-        or not isinstance(pv, dict) or pv.get("run_id") != lk.get("run_id") or pv.get("run_fingerprint") != lk.get("run_fingerprint")
-        or lk.get("code_tree_sha256") != pv.get("code_tree_sha256")
-        or not dh.get("dataset_manifest_sha256") or not dh.get("stage_contract_sha256")
-        or pv.get("dataset_manifest_sha256") != dh.get("dataset_manifest_sha256")
-        or pv.get("stage_contract_sha256") != dh.get("stage_contract_sha256")
+    lk = json.loads(lk_p.read_text(encoding="utf8")) if lk_p.is_file() else None
+    rel_tag = Path(ds) / jp.parent.parent.name / jp.parent.name / jp.name
+    errs = verify_v4_protocol_artifact(
+        res, lk, expected_split=sp, rel_path=rel_tag,
+        expected_dataset=ds, expected_backbone=bb, expected_protocol=p_name,
     )
-    if bad:
-        unv_out.append(f"{jp.as_posix()}:lock_or_provenance_invalid")
+    if errs:
+        unv_out.append(f"{jp.as_posix()}:{','.join(errs)}")
         return None
     return res
+
+
+def _four_proto_cell(
+    proto_records: dict[str, dict[str, Any]], arm: str, reg: str, metric: str = "macro_f1", *, stream_ok: bool = True,
+) -> tuple[float | None, str, dict[str, str]]:
+    p_vals: dict[str, float] = {}
+    for p in ("P1", "P2", "P3", "P4"):
+        rec = proto_records.get(p)
+        if not rec:
+            continue
+        rg = rec.get("arms", {}).get(arm, {}).get("regimes", {}).get(reg)
+        if not isinstance(rg, dict):
+            continue
+        raw_v = rg.get("summary", {}).get("view3_mean_f1") if metric == "view3" else rg.get("paired", {}).get("macro_f1")
+        if raw_v is not None:
+            p_vals[p] = float(raw_v) * 100.0
+    cov = f"{len(p_vals)}/4 protocol ({','.join(p_vals)})"
+    rids = {p: str((proto_records[p].get("provenance") or {}).get("run_id", "")) for p in p_vals}
+    valid = stream_ok and len(p_vals) == 4 and len(set(rids.values()) - {""}) == 4
+    return (round(sum(p_vals.values()) / 4.0, 4) if valid else None), cov, (rids if valid else {})
 
 
 def _extract_group_stats(
@@ -46,76 +60,111 @@ def _extract_group_stats(
     p_jsons = [(p, sdir / f"{bb}_{p.lower()}" / fname) for p in ("P1", "P2", "P3", "P4") if (sdir / f"{bb}_{p.lower()}" / fname).is_file()]
     if not p_jsons:
         return None
-    vals = {k: [] for k in ("raw", "gr_clip", "unlab_center", "ncm", "oas_lda", "cal_bias", "zero_mnar")}
-    v3 = {k: [] for k in ("ncm", "cal_bias", "zero_mnar")}
-    wins = {"raw": 0, "gr_clip": 0, "ncm": 0, "cal_bias": 0, "tot": 0}
-    refs = {k: [] for k in ("tsvm_css", "seq_mm_ncm", "lmnar_css", "mg_clip", "pal_rls", "joint_ncm")}
-    verified_protos: list[str] = []
+    proto_records: dict[str, dict[str, Any]] = {}
     per_proto: dict[str, Any] = {}
     ledger: dict[str, dict[str, Any]] = {}
+    seen_rids, seen_fps, seen_shas = set(), set(), set()
+
     for p_name, jp in p_jsons:
-        res = _verify_protocol_json(jp, sp, unv_out)
+        res = _verify_protocol_json(jp, sp, unv_out, ds=ds, bb=bb, p_name=p_name)
         if res is None:
             continue
-        verified_protos.append(p_name)
         pv = res.get("provenance") or {}
-        ledger[p_name] = {
-            "path": jp.as_posix(),
-            "run_id": pv.get("run_id"),
-            "run_fingerprint": pv.get("run_fingerprint"),
-            "git_commit": pv.get("git_commit"),
-            "code_tree_sha256": pv.get("code_tree_sha256"),
-        }
-        arms = res.get("arms", {})
+        rid, fp, s_sha = pv.get("run_id"), pv.get("run_fingerprint"), pv.get("stage_contract_sha256")
+        if (rid and rid in seen_rids) or (fp and fp in seen_fps) or (s_sha and s_sha in seen_shas):
+            unv_out.append(f"{jp.as_posix()}:duplicate_run_across_protocols")
+            continue
+        if rid:
+            seen_rids.add(rid)
+        if fp:
+            seen_fps.add(fp)
+        if s_sha:
+            seen_shas.add(s_sha)
+        proto_records[p_name] = res
+        ledger[p_name] = {k: pv.get(k) for k in ("run_id", "run_fingerprint", "git_commit", "code_tree_sha256")} | {"path": jp.as_posix()}
         per_proto[p_name] = {
             arm_k: {rk: round(rv["paired"]["macro_f1"] * 100.0, 4) for rk, rv in arec.get("regimes", {}).items() if isinstance(rv, dict) and "paired" in rv}
-            for arm_k, arec in arms.items()
+            for arm_k, arec in res.get("arms", {}).items()
         }
-        for m in ALL_MERGE_METHODS:
-            if m not in arms:
-                continue
-            rg = arms[m]["regimes"]
-            if "zero_mnar" not in rg:
-                continue
-            zp = rg["zero_mnar"]["paired"]["macro_f1"]
-            wins["tot"] += 1
-            for wk in ("raw", "gr_clip", "ncm", "cal_bias"):
-                if wk in rg and zp > rg[wk]["paired"]["macro_f1"]:
-                    wins[wk] += 1
-            for k in vals:
-                if k in rg:
-                    vals[k].append(rg[k]["paired"]["macro_f1"] * 100.0)
-            for k in v3:
-                if k in rg:
-                    v3[k].append(rg[k]["summary"]["view3_mean_f1"] * 100.0)
-        if "tsvm" in arms and "zero_mnar" in arms["tsvm"].get("regimes", {}):
-            refs["tsvm_css"].append(arms["tsvm"]["regimes"]["zero_mnar"]["paired"]["macro_f1"] * 100.0)
-        if "seq_magmax" in arms:
-            mm_rg = arms["seq_magmax"]["regimes"]
-            refs["seq_mm_ncm"].append((mm_rg.get("ncm") or mm_rg["raw"])["paired"]["macro_f1"] * 100.0)
-        if "seq_lmnar" in arms and "zero_mnar" in arms["seq_lmnar"].get("regimes", {}):
-            refs["lmnar_css"].append(arms["seq_lmnar"]["regimes"]["zero_mnar"]["paired"]["macro_f1"] * 100.0)
-        if "mg_clip" in arms:
-            refs["mg_clip"].append(arms["mg_clip"]["regimes"]["raw"]["paired"]["macro_f1"] * 100.0)
-        if "pal_rls" in arms:
-            refs["pal_rls"].append(arms["pal_rls"]["regimes"]["raw"]["paired"]["macro_f1"] * 100.0)
-        if "joint_oracle" in arms:
-            jn_rg = arms["joint_oracle"]["regimes"]
-            refs["joint_ncm"].append((jn_rg.get("ncm") or jn_rg["raw"])["paired"]["macro_f1"] * 100.0)
-    if not verified_protos:
+    if not proto_records:
         return None
-    is_complete_4 = len(verified_protos) == 4 and set(verified_protos) == {"P1", "P2", "P3", "P4"}
-    cov = f"{len(verified_protos)}/4 protocol ({','.join(verified_protos)})"
-    avg = lambda xs: (round(sum(xs) / len(xs), 4) if (is_complete_4 and xs) else None)
+
+    sigs = {
+        (
+            r.get("config", {}).get("seed"),
+            r.get("config", {}).get("class_order_seed", r.get("config", {}).get("seed")),
+            round(float(r.get("config", {}).get("mnar_missing_rate", 1.0)), 8),
+            (r.get("provenance") or {}).get("dataset_manifest_sha256"),
+            (r.get("provenance") or {}).get("git_commit"),
+            (r.get("provenance") or {}).get("code_tree_sha256"),
+        )
+        for r in proto_records.values()
+    }
+    stream_ok = len(sigs) == 1
+    files_4 = len(proto_records) == 4 and set(proto_records) == {"P1", "P2", "P3", "P4"}
+    all_arms = sorted({a for r in proto_records.values() for a in r.get("arms", {})})
+    per_method_p1_p4: dict[str, dict[str, float | None]] = {}
+    method_coverage: dict[str, str] = {}
+    four_proto_prov: dict[str, dict[str, str]] = {}
+    partial_methods: set[str] = set()
+    for arm in all_arms:
+        for rg in _REGIMES:
+            if not any(rg in proto_records[p].get("arms", {}).get(arm, {}).get("regimes", {}) for p in proto_records):
+                continue
+            v4, cov_m, rids_m = _four_proto_cell(proto_records, arm, rg, stream_ok=stream_ok)
+            per_method_p1_p4.setdefault(arm, {})[rg] = v4
+            method_coverage[f"{arm}:{rg}:macro_f1"] = cov_m
+            if rids_m:
+                four_proto_prov[f"{arm}:{rg}:macro_f1"] = rids_m
+            elif files_4:
+                partial_methods.add(f"{arm}:{rg}={cov_m.split()[0]}")
+
+    present_merge = [m for m in ALL_MERGE_METHODS if any(m in proto_records[p].get("arms", {}) for p in proto_records)]
+    def _pool(rg: str, metric: str = "macro_f1") -> float | None:
+        if not (files_4 and stream_ok and present_merge):
+            return None
+        vals_m = [_four_proto_cell(proto_records, m, rg, metric, stream_ok=stream_ok)[0] for m in present_merge]
+        return round(sum(vals_m) / len(vals_m), 4) if all(v is not None for v in vals_m) else None
+
+    wins: dict[str, int] | None = None
+    if files_4 and stream_ok and present_merge and all(_four_proto_cell(proto_records, m, "zero_mnar", stream_ok=stream_ok)[0] is not None for m in present_merge):
+        w = {"raw": 0, "gr_clip": 0, "ncm": 0, "cal_bias": 0, "tot": 0}
+        for p in ("P1", "P2", "P3", "P4"):
+            for m in present_merge:
+                rg = proto_records[p]["arms"][m]["regimes"]
+                zp = rg["zero_mnar"]["paired"]["macro_f1"]
+                w["tot"] += 1
+                for wk in ("raw", "gr_clip", "ncm", "cal_bias"):
+                    if wk in rg and zp > rg[wk]["paired"]["macro_f1"]:
+                        w[wk] += 1
+        wins = w
+
+    def _ref(arm: str, rg: str, fb_raw: bool = False) -> float | None:
+        val, cov_r, _ = _four_proto_cell(proto_records, arm, rg, stream_ok=stream_ok)
+        if val is None and fb_raw and cov_r.startswith("0/4"):
+            return _four_proto_cell(proto_records, arm, "raw", stream_ok=stream_ok)[0]
+        return val
+
+    is_complete_4 = bool(files_4 and stream_ok and not partial_methods)
+    p_list = [p for p in ("P1", "P2", "P3", "P4") if p in proto_records]
+    cov = f"{len(p_list)}/4 protocol ({','.join(p_list)})"
+    if files_4 and not is_complete_4:
+        tag = f"partial: {','.join(sorted(partial_methods)[:4])}" if partial_methods else "inhomogeneous_stream"
+        cov = f"4/4 files ({','.join(p_list)}; {tag})"
     return {
-        "dataset": ds, "backbone": bb, "n_protocols": len(verified_protos),
-        "coverage": cov, "is_complete_4_protocols": is_complete_4,
-        "per_protocol": per_proto, "cell_provenance_ledger": ledger,
-        "raw": avg(vals["raw"]), "gr_clip": avg(vals["gr_clip"]), "unlab_center": avg(vals["unlab_center"]),
-        "ncm": avg(vals["ncm"]), "oas_lda": avg(vals["oas_lda"]),
-        "cal_bias": avg(vals["cal_bias"]), "css_ct": avg(vals["zero_mnar"]),
-        "v3_cal": avg(v3["cal_bias"]), "v3_css": avg(v3["zero_mnar"]),
-        "wins": (wins if is_complete_4 else None), **{k: avg(v) for k, v in refs.items()},
+        "dataset": ds, "backbone": bb, "n_protocols": len(p_list), "coverage": cov,
+        "files_complete_4_protocols": files_4, "is_complete_4_protocols": is_complete_4,
+        "stream_homogeneous": stream_ok, "partial_methods": sorted(partial_methods),
+        "per_protocol": per_proto, "per_method_p1_p4": per_method_p1_p4,
+        "method_coverage": method_coverage, "four_proto_provenance": four_proto_prov,
+        "cell_provenance_ledger": ledger,
+        "raw": _pool("raw"), "gr_clip": _pool("gr_clip"), "unlab_center": _pool("unlab_center"),
+        "ncm": _pool("ncm"), "oas_lda": _pool("oas_lda"), "cal_bias": _pool("cal_bias"),
+        "css_ct": _pool("zero_mnar"), "v3_cal": _pool("cal_bias", "view3"), "v3_css": _pool("zero_mnar", "view3"),
+        "wins": wins, "tsvm_css": _ref("tsvm", "zero_mnar"),
+        "seq_mm_ncm": _ref("seq_magmax", "ncm", fb_raw=True), "lmnar_css": _ref("seq_lmnar", "zero_mnar"),
+        "mg_clip": _ref("mg_clip", "raw"), "pal_rls": _ref("pal_rls", "raw"),
+        "joint_ncm": _ref("joint_oracle", "ncm", fb_raw=True),
     }
 
 

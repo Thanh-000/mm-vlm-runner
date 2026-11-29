@@ -72,12 +72,12 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
         return {}
 
     eval_arms_2 = resolve_eval_arms(list(seeded.values()))
-    cov_2 = protocol_coverage_by_prefix({(ds, bb, pr): r for (_, ds, bb, pr), r in seeded.items()})
+    cov_2 = protocol_coverage_by_prefix({(f"{ds}:seed_{s}", bb, pr): r for (s, ds, bb, pr), r in seeded.items()})
     lines = [f"# Piece 2: Architecture Diversity & Out-of-Domain (`split={split_mode}`)\n"]
     res_json: dict[str, Any] = {
         "split_mode": split_mode, "protocol_coverage": cov_2, "rejected_artifacts": rejected_2,
         "unverified_artifacts": unverified_2, "cell_provenance_ledger": ledger_2,
-        "scaling_b32": {}, "scaling_l14": {}, "ood_scienceqa": {},
+        "scaling_b32": {}, "scaling_l14": {}, "ood_scienceqa": {}, "ood_scienceqa_by_stream": {},
     }
     if b32_rows or l14_rows:
         by_bb_2a = {
@@ -110,16 +110,39 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
                 f"{fmt_f(l_r)} / {fmt_f(l_n)} / **{fmt_f(l_c)}** | **{fmt_f(s_c)}** | **{fmt_f(a34)}** / **{fmt_f(b34)}** / **{fmt_f(l34)}** / **{fmt_f(s34)}** |"
             )
     if ood_rows:
-        lines.append(f"\n## 2B. Second-Domain In-Domain Continual Evaluation on ScienceQA-MM8 (Repartitioned 8-Topic Subset; `split={split_mode}`, n_cells={len(ood_rows)})\n")
+        ood_by_sb: dict[tuple[int, str], dict[str, dict[str, Any]]] = defaultdict(dict)
+        for (s_id, _, bb_k, pr), r in ood_rows.items():
+            ood_by_sb[(s_id, bb_k)][pr] = r
+        by_sb_grp = {f"seed_{s_i}:{bb_k}": {("scienceqa_mm8", bb_k, pr): r for pr, r in pm.items()} for (s_i, bb_k), pm in sorted(ood_by_sb.items())}
+        bal_2b, _, _, unbal_2b = audit_group_method_balance(by_sb_grp, arms=eval_arms_2, min_groups=1, rejected_artifacts=rejected_2)
+        res_json["balanced_2b"], res_json["unbalanced_methods_2b"] = bal_2b, unbal_2b
+        unique_bbs_2b = sorted({bb_k for _, bb_k in ood_by_sb})
+        lines.append(f"\n## 2B. Second-Domain In-Domain Continual Evaluation on ScienceQA-MM8 (Repartitioned 8-Topic Subset; `split={split_mode}`, n_cells={len(ood_rows)}, backbones={unique_bbs_2b}, balanced_2b={bal_2b})\n")
         lines.append("| Arm | All P1-P4 Raw | +GR-CLIP | +NCM | +cal | **CSS-CT** | P3/P4 (+NCM -> **CSS-CT**) | 3-View CSS | P3/P4 ErRec (Raw -> CSS) |")
         lines.append("|---|---:|---:|---:|---:|---:|---|---:|---|")
+
+        def _stream_mo(pmap: dict[str, dict[str, Any]], arm_n: str, prs: tuple[str, ...], rg: str, mt: str = "macro_f1") -> float:
+            recs = [(pr, pmap[pr], cell_val(pmap[pr], arm_n, rg, mt)) for pr in prs if pr in pmap and cell_val(pmap[pr], arm_n, rg, mt) is not None]
+            if len(recs) != len(prs):
+                return float("nan")
+            rids = [(r.get("provenance") or {}).get("run_id") for _, r, _ in recs if (r.get("provenance") or {}).get("run_id")]
+            shas = [(r.get("provenance") or {}).get("stage_contract_sha256") for _, r, _ in recs if (r.get("provenance") or {}).get("stage_contract_sha256")]
+            if (rids and len(set(rids)) != len(prs)) or (shas and len(set(shas)) != len(prs)):
+                return float("nan")
+            return sum(float(v) for _, _, v in recs) / float(len(prs))
+
         for arm in eval_arms_2:
+            for (s_id, bb_k), pmap in sorted(ood_by_sb.items()):
+                sr, sn, sz, sz34 = _stream_mo(pmap, arm, ("P1", "P2", "P3", "P4"), "raw"), _stream_mo(pmap, arm, ("P1", "P2", "P3", "P4"), "ncm"), _stream_mo(pmap, arm, ("P1", "P2", "P3", "P4"), "zero_mnar"), _stream_mo(pmap, arm, ("P3", "P4"), "zero_mnar")
+                res_json["ood_scienceqa_by_stream"].setdefault(f"seed_{s_id}:{bb_k}", {})[arm] = {
+                    k: (round(v, 4) if v == v else None) for k, v in (("raw", sr), ("ncm", sn), ("css", sz), ("p34_css", sz34))
+                }
+
             def _mo(prs: tuple[str, ...], rg: str, mt: str = "macro_f1") -> float:
-                by_p = {pr: val for (_, _, _, pr), r in ood_rows.items() if pr in prs and (val := cell_val(r, arm, rg, mt)) is not None}
-                if len(prs) > 1 and not all(p in by_p for p in prs):
+                if len(unique_bbs_2b) != 1:
                     return float("nan")
-                vc = [cell_val(r, arm, rg, mt) for (_, _, _, pr), r in ood_rows.items() if pr in prs and cell_val(r, arm, rg, mt) is not None]
-                return sum(float(v) for v in vc) / float(len(vc)) if vc else float("nan")
+                sv = [_stream_mo(pmap, arm, prs, rg, mt) for pmap in ood_by_sb.values()]
+                return (sum(sv) / float(len(sv))) if (sv and all(v == v for v in sv)) else float("nan")
 
             r_all, gr_all, n_all, c_all, z_all = _mo(("P1", "P2", "P3", "P4"), "raw"), _mo(("P1", "P2", "P3", "P4"), "gr_clip"), _mo(("P1", "P2", "P3", "P4"), "ncm"), _mo(("P1", "P2", "P3", "P4"), "cal_bias"), _mo(("P1", "P2", "P3", "P4"), "zero_mnar")
             n34, z34 = _mo(("P3", "P4"), "ncm"), _mo(("P3", "P4"), "zero_mnar")
@@ -176,7 +199,7 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     is_balanced, common_p34, all_p34, unbal_p34 = audit_group_method_balance(
         by_rate, proto_filter=("P3", "P4"), arm_reg_pairs=track_pairs, rejected_artifacts=rejected_3, min_groups=2,
     )
-    cov_3 = protocol_coverage_by_prefix(all_p34, expected_protos=("P3", "P4"))
+    cov_3 = protocol_coverage_by_prefix(common_p34, expected_protos=("P3", "P4"), all_prefixes={f"{k[-3]}:{k[-2]}" for k in all_p34})
     lines = [
         f"# Piece 3: MNAR Missingness Severity Sweep (split={split_mode}, balanced={is_balanced}, n_common_p34={len(common_p34)}/{len(all_p34)})\n",
         "> Schedule- and Exposure-Matched Causal Control (`P3/P4`): class schedule `[2,2,2,2]` and `1x` fit observations per unique UID stay strictly constant across `rho`.\n",

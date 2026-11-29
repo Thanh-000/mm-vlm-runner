@@ -70,7 +70,9 @@ def summarize_piece1(
     is_balanced, common_cells, all_cells, unbal_methods = audit_group_method_balance(
         by_seed, arms=eval_arms, min_groups=2, rejected_artifacts=rejected,
     )
-    coverage = protocol_coverage_by_prefix(all_cells)
+    all_pfxs = {f"{k[-3]}:{k[-2]}" for k in all_cells}
+    coverage = protocol_coverage_by_prefix(common_cells, all_prefixes=all_pfxs)
+    union_cov = protocol_coverage_by_prefix(all_cells)
     is_complete_4 = bool(coverage) and all(v.startswith("4/4 ") for v in coverage.values())
     std_estimated = len(seeds) >= 2
     per_seed_counts = {str(s): len(by_seed[s]) for s in seeds}
@@ -102,7 +104,9 @@ def summarize_piece1(
         "std_estimated": std_estimated,
         "std_status": ("estimated" if std_estimated else "unestimated_single_seed"),
         "protocol_coverage": coverage,
+        "union_protocol_coverage": union_cov,
         "is_complete_4_protocols": is_complete_4,
+        "method_coverage": {},
         "unbalanced_methods": unbal_methods,
         "rejected_artifacts": rejected,
         "unverified_artifacts": unverified_1,
@@ -151,6 +155,13 @@ def summarize_piece1(
         per_pr = {pr: pv for pr, pv in per_pr.items() if pv}
         if per_pr:
             arm_d["per_protocol"] = per_pr
+        summary_json["method_coverage"][arm] = {
+            rg_k: protocol_coverage_by_prefix(
+                set(matched_group_cells(by_seed, common_cells, arm, rg_k, ("P1", "P2", "P3", "P4"), require_complete_protos=False)),
+                all_prefixes=all_pfxs,
+            )
+            for rg_k in ("raw", "ncm", "cal_bias", "zero_mnar")
+        }
         summary_json["arms"][arm] = arm_d
         lines.append(
             f"| `{arm}` | {fmt_ms(*stats['all_raw'])} | {fmt_ms(*stats['all_ncm'])} | {fmt_ms(*stats['all_cal'])} | "

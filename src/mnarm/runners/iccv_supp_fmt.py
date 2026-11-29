@@ -14,6 +14,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from mnarm.eval.iccv_figures import _configure_style, _save_pair
+from mnarm.runners.provenance_audit import verify_v4_protocol_artifact
 
 SUPP_ARMS = (
     "opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax",
@@ -57,20 +58,25 @@ def fmt_ms(m: float, s: float | None, tex: bool = False) -> str:
 def protocol_coverage_by_prefix(
     cells: dict[tuple[Any, ...], Any] | set[tuple[Any, ...]],
     expected_protos: tuple[str, ...] = ("P1", "P2", "P3", "P4"),
+    all_prefixes: set[str] | None = None,
 ) -> dict[str, str]:
-    by_pfx: dict[str, set[str]] = {}
+    by_pfx: dict[str, set[str]] = {p: set() for p in (all_prefixes or set())}
     for k in cells:
         if len(k) < 3:
             continue
-        pfx = f"{k[-3]}:{k[-2]}"
-        by_pfx.setdefault(pfx, set()).add(str(k[-1]))
+        by_pfx.setdefault(f"{k[-3]}:{k[-2]}", set()).add(str(k[-1]))
     out: dict[str, str] = {}
     for pfx in sorted(by_pfx):
         pres = [p for p in expected_protos if p in by_pfx[pfx]]
         extras = sorted(p for p in by_pfx[pfx] if p not in expected_protos)
-        all_p = pres + extras
-        out[pfx] = f"{len(pres)}/{len(expected_protos)} protocol ({','.join(all_p)})"
+        out[pfx] = f"{len(pres)}/{len(expected_protos)} protocol ({','.join(pres + extras)})"
     return out
+
+
+_PATH_ONLY_ERRS: tuple[str, ...] = (
+    "seed_mismatch", "class_order_seed_mismatch", "rate_mismatch",
+    "path_mismatch", "path_seed_mismatch", "path_rate_mismatch", "path_dataset_mismatch",
+)
 
 
 def fmt_f(x: float | None) -> str:
@@ -97,6 +103,8 @@ def collect_proto_jsons(
         return {}
     fname = "ICCV_PROTOCOL_TEST_RESULTS.json" if split_name == "test" else "ICCV_PROTOCOL_RESULTS.json"
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    seen_rids: dict[str, tuple[str, str, str]] = {}
+    seen_stage_shas: dict[tuple[str, str, Any, str], str] = {}
 
     def _reject(msg: str, *, unverified: bool = False) -> None:
         if rejected_out is not None:
@@ -109,72 +117,46 @@ def collect_proto_jsons(
         if d.get("schema") != required_schema:
             _reject(f"{p.as_posix()}:schema={d.get('schema')!r}", unverified=True)
             continue
-        if "split" not in d or str(d.get("split")) != split_name:
-            _reject(f"{p.as_posix()}:split={d.get('split')!r}", unverified=True)
+        lk_p = p.parent / "RUN_LOCK.json"
+        lk = json.loads(lk_p.read_text(encoding="utf8")) if lk_p.is_file() else None
+        errs = verify_v4_protocol_artifact(
+            d, lk, expected_split=split_name, rel_path=p.relative_to(root),
+            expected_seed=expected_seed, expected_class_order_seed=expected_class_order_seed,
+            expected_rate_pct=expected_rate_pct, expected_code_tree_sha256=expected_code_tree_sha256,
+            require_lock_and_provenance=require_lock_and_provenance,
+        )
+        if errs:
+            is_unv = any(not e.startswith(_PATH_ONLY_ERRS) for e in errs)
+            has_lp = any(not e.startswith(("schema_mismatch", "split_mismatch", *_PATH_ONLY_ERRS)) for e in errs)
+            tag = f"lock_or_provenance_invalid({','.join(errs)})" if has_lp else ",".join(errs)
+            _reject(f"{p.as_posix()}:{tag}", unverified=is_unv)
             continue
         c = d.get("config", {})
-        if expected_seed is not None and ("seed" not in c or int(c["seed"]) != int(expected_seed)):
-            _reject(f"{p.as_posix()}:seed={c.get('seed')!r}!={expected_seed}")
+        pv = d.get("provenance") or {}
+        key = (str(c.get("dataset", "crisismmd")), str(c["backbone"]), str(c["protocol"]).upper())
+        if key in out:
+            if raise_on_conflict and out[key] != d:
+                raise ValueError(f"Conflicting duplicate protocol JSONs for {key} under {root}: {p}")
             continue
-        if expected_class_order_seed is not None:
-            cos_val = c.get("class_order_seed", c.get("seed"))
-            if cos_val is None or int(cos_val) != int(expected_class_order_seed):
-                _reject(f"{p.as_posix()}:class_order_seed={cos_val!r}!={expected_class_order_seed}")
-                continue
-        if expected_rate_pct is not None and int(round(float(c.get("mnar_missing_rate", 1.0)) * 100)) != int(expected_rate_pct):
-            _reject(f"{p.as_posix()}:rate!={expected_rate_pct}")
+        rid, st_sha = pv.get("run_id"), pv.get("stage_contract_sha256")
+        if isinstance(rid, str) and rid and rid in seen_rids and seen_rids[rid] != key:
+            _reject(f"{p.as_posix()}:duplicate_run_id:{rid}", unverified=True)
             continue
-        m_dir = re.match(r"^(.+)_(p[1-4])$", p.parent.name, re.I)
-        if m_dir and (str(c.get("backbone", "")).lower() != m_dir.group(1).lower() or str(c.get("protocol", "")).lower() != m_dir.group(2).lower()):
-            _reject(f"{p.as_posix()}:path_mismatch")
+        st_ctx = (key[0], key[1], c.get("seed"), str(st_sha))
+        if isinstance(st_sha, str) and st_sha and st_ctx in seen_stage_shas and seen_stage_shas[st_ctx] != key[2]:
+            _reject(f"{p.as_posix()}:duplicate_stage_contract_sha256", unverified=True)
             continue
-        if require_lock_and_provenance:
-            lk_p = p.parent / "RUN_LOCK.json"
-            if not lk_p.is_file():
-                _reject(f"{p.as_posix()}:missing_run_lock", unverified=True)
-                continue
-            lk = json.loads(lk_p.read_text(encoding="utf8"))
-            prov = d.get("provenance")
-            c_sp = lk.get("completed_splits")
-            dh = lk.get("dataset_hashes", {})
-            bad_lk = (
-                lk.get("status") != "completed"
-                or not lk.get("run_id")
-                or not lk.get("run_fingerprint")
-                or not isinstance(c_sp, list)
-                or split_name not in c_sp
-                or (split_name == "test" and not bool(lk.get("allow_test")))
-                or not isinstance(prov, dict)
-                or prov.get("run_id") != lk.get("run_id")
-                or prov.get("run_fingerprint") != lk.get("run_fingerprint")
-                or lk.get("code_tree_sha256") != prov.get("code_tree_sha256")
-                or (
-                    expected_code_tree_sha256 is not None
-                    and (not prov.get("code_tree_sha256") or prov.get("code_tree_sha256") != expected_code_tree_sha256)
-                )
-                or not dh.get("dataset_manifest_sha256")
-                or not dh.get("stage_contract_sha256")
-                or prov.get("dataset_manifest_sha256") != dh.get("dataset_manifest_sha256")
-                or prov.get("stage_contract_sha256") != dh.get("stage_contract_sha256")
-            )
-            if bad_lk:
-                _reject(f"{p.as_posix()}:lock_or_provenance_invalid", unverified=True)
-                continue
-        key = (str(c.get("dataset", "crisismmd")), str(c["backbone"]), str(c["protocol"]))
-        if raise_on_conflict and key in out and out[key] != d:
-            raise ValueError(f"Conflicting duplicate protocol JSONs for {key} under {root}: {p}")
+        if isinstance(rid, str) and rid:
+            seen_rids[rid] = key
+        if isinstance(st_sha, str) and st_sha:
+            seen_stage_shas[st_ctx] = key[2]
         out[key] = d
         if provenance_ledger_out is not None:
-            pv = d.get("provenance") or {}
             provenance_ledger_out[f"{key[0]}:{key[1]}:{key[2]}"] = {
-                "path": p.as_posix(),
-                "split": split_name,
-                "seed": c.get("seed"),
+                "path": p.as_posix(), "split": split_name, "seed": c.get("seed"),
                 "class_order_seed": c.get("class_order_seed", c.get("seed")),
-                "run_id": pv.get("run_id"),
-                "run_fingerprint": pv.get("run_fingerprint"),
-                "git_commit": pv.get("git_commit"),
-                "code_tree_sha256": pv.get("code_tree_sha256"),
+                "run_id": pv.get("run_id"), "run_fingerprint": pv.get("run_fingerprint"),
+                "git_commit": pv.get("git_commit"), "code_tree_sha256": pv.get("code_tree_sha256"),
                 "dataset_manifest_sha256": pv.get("dataset_manifest_sha256"),
             }
     return out
@@ -278,7 +260,21 @@ def matched_group_cells(
         by_pfx: dict[tuple[Any, ...], set[str]] = {}
         for k in matched:
             by_pfx.setdefault(k[:-1], set()).add(str(k[-1]))
-        matched = [k for k in matched if all(pr in by_pfx.get(k[:-1], set()) for pr in protos)]
+
+        def _pfx_ok(pfx: tuple[Any, ...]) -> bool:
+            if not all(pr in by_pfx.get(pfx, set()) for pr in protos):
+                return False
+            for g in groups:
+                recs = [by_group[g][(*pfx, pr)] for pr in protos]
+                ident = {(str(r.get("config", {}).get("dataset", "crisismmd")), str(r.get("config", {}).get("backbone", "")), r.get("config", {}).get("seed"), r.get("config", {}).get("class_order_seed", r.get("config", {}).get("seed")), round(float(r.get("config", {}).get("mnar_missing_rate", 1.0)), 8), r.get("split")) for r in recs}
+                rids = [(r.get("provenance") or {}).get("run_id") for r in recs if (r.get("provenance") or {}).get("run_id")]
+                shas = [(r.get("provenance") or {}).get("stage_contract_sha256") for r in recs if (r.get("provenance") or {}).get("stage_contract_sha256")]
+                if len(ident) != 1 or (rids and len(set(rids)) != len(protos)) or (shas and len(set(shas)) != len(protos)):
+                    return False
+            return True
+
+        valid_pfx = {pfx for pfx in by_pfx if _pfx_ok(pfx)}
+        matched = [k for k in matched if k[:-1] in valid_pfx]
     return sorted(matched)
 
 

@@ -290,7 +290,7 @@ def test_bug7_fixed_order_stability_included_in_supplementary_master(tmp_path: P
     master_bad = json.loads((supp / "ICCV_SUPPLEMENTARY_MASTER_RESULTS.json").read_text(encoding="utf8"))
     p1b_bad = master_bad["piece1b_fixed_order_stability"]
     assert p1b_bad["per_seed_counts"]["33"] == 0
-    assert any("class_order_seed=33!=11" in r for r in p1b_bad["rejected_artifacts"])
+    assert any("class_order_seed_mismatch:33!=11" in r for r in p1b_bad["rejected_artifacts"])
     assert p1b_bad["balanced"] is False
 
 

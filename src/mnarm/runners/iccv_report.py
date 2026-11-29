@@ -136,15 +136,34 @@ def write_same_bank_suite_outputs(
     config: dict[str, Any], per_proto: dict[str, dict[str, Any]], out_dir: Path, split_name: str = "dev",
 ) -> dict[str, Any]:
     """Export unified P1-P4 summary Markdown, booktabs LaTeX table, and machine-readable JSON."""
+    out_dir.mkdir(parents=True, exist_ok=True)
     backbone, ds_name = str(config["backbone"]), str(config.get("dataset", "crisismmd"))
     is_test = str(split_name) == "test"
     split_hdr = "`test` Confirmatory, Same Source Bank" if is_test else "`dev`, Same Source Bank"
     protos = [p for p in ("P1", "P2", "P3", "P4") if p in per_proto] + [p for p in per_proto if p not in ("P1", "P2", "P3", "P4")]
     complete_4 = all(p in protos for p in ("P1", "P2", "P3", "P4"))
+    rids = [str((per_proto[p].get("provenance") or {}).get("run_id", "")) for p in protos if (per_proto[p].get("provenance") or {}).get("run_id")]
+    shas = [str((per_proto[p].get("provenance") or {}).get("stage_contract_sha256", "")) for p in protos if (per_proto[p].get("provenance") or {}).get("stage_contract_sha256")]
+    p_ident_ok = all(
+        str(per_proto[p].get("config", {}).get("protocol", p)).upper() == p
+        and str(per_proto[p].get("config", {}).get("dataset", ds_name)).lower() == ds_name.lower()
+        and str(per_proto[p].get("config", {}).get("backbone", backbone)).lower() == backbone.lower()
+        for p in protos
+    )
+    sigs = {
+        (
+            per_proto[p].get("config", {}).get("seed"),
+            per_proto[p].get("config", {}).get("class_order_seed", per_proto[p].get("config", {}).get("seed")),
+            round(float(per_proto[p].get("config", {}).get("mnar_missing_rate", 1.0)), 8),
+        )
+        for p in protos
+    }
+    unique_4 = p_ident_ok and len(sigs) <= 1 and (not rids or len(set(rids)) == len(protos)) and (not shas or len(set(shas)) == len(protos))
+    stream_complete_4 = bool(complete_4 and unique_4)
     cov_str = f"{sum(1 for p in ('P1', 'P2', 'P3', 'P4') if p in protos)}/4 protocol ({','.join(protos)})"
     hdr_cols = " | ".join(f"{p} (Raw / +NCM / +cal / **CSS-CT**)" for p in protos)
     sep_cols = " | ".join("---:" for _ in protos)
-    mean_hdr = "Mean (Raw / +NCM / +cal / **CSS-CT**)" if complete_4 else "All P1-P4 (chưa đủ 4 protocol)"
+    mean_hdr = "Mean (Raw / +NCM / +cal / **CSS-CT**)" if stream_complete_4 else "All P1-P4 (chưa đủ 4 protocol)"
     lines = [
         f"# ICCV Same-Bank Summary — {ds_name} {backbone} ({split_hdr})\n",
         f"- **Protocols:** `{', '.join(protos)}` (`{cov_str}`) | **Zero `D_cal` labels & O(|Y|d + d^2) moments** in `CSS-CT` (`zero_mnar`)",
@@ -164,6 +183,8 @@ def write_same_bank_suite_outputs(
         for pv in (per_proto[p].get("provenance"),) if isinstance(pv, dict)
     }
     p12_p34_means: dict[str, Any] = {}
+    per_method_p1_p4: dict[str, dict[str, float | None]] = {}
+    method_coverage: dict[str, str] = {}
     present_arms = {a for p in protos for a in per_proto[p]["arms"]}
     arms_order = [a for a in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS) if a in present_arms]
     arms_order += sorted(present_arms - set(arms_order))
@@ -171,6 +192,7 @@ def write_same_bank_suite_outputs(
 
     for arm in arms_order:
         cells, raw_vals, ncm_vals, cal_vals, our_vals, tex_cells = [], [], [], [], [], []
+        by_reg_ps: dict[str, dict[str, float]] = {"raw": {}, "ncm": {}, "cal_bias": {}, "zero_mnar": {}}
         for p in protos:
             arec = per_proto[p]["arms"].get(arm)
             if not arec:
@@ -179,29 +201,34 @@ def write_same_bank_suite_outputs(
             rn = arec["regimes"]["ncm"]["paired"]["macro_f1"] * 100.0 if "ncm" in arec["regimes"] else float("nan")
             r2 = arec["regimes"]["cal_bias"]["paired"]["macro_f1"] * 100.0 if "cal_bias" in arec["regimes"] else float("nan")
             r1 = arec["regimes"]["zero_mnar"]["paired"]["macro_f1"] * 100.0 if "zero_mnar" in arec["regimes"] else float("nan")
-            raw_vals.append(r0)
+            raw_vals.append(r0); by_reg_ps["raw"][p] = r0
             if rn == rn:
-                ncm_vals.append(rn)
+                ncm_vals.append(rn); by_reg_ps["ncm"][p] = rn
             if r2 == r2:
-                cal_vals.append(r2)
+                cal_vals.append(r2); by_reg_ps["cal_bias"][p] = r2
             if r1 == r1:
-                our_vals.append(r1)
+                our_vals.append(r1); by_reg_ps["zero_mnar"][p] = r1
             rn_s, r2_s, r1_s = (f"{rn:.2f}" if rn == rn else "--"), (f"{r2:.2f}" if r2 == r2 else "--"), (f"**{r1:.2f}**" if r1 == r1 else "--")
             cells.append(f"{r0:.2f} / {rn_s} / {r2_s} / {r1_s}")
             tex_cells.extend([f"{r0:.2f}", rn_s, r2_s, f"\\textbf{{{r1:.2f}}}" if r1 == r1 else "--"])
-        m_raw = f"{sum(raw_vals)/len(raw_vals):.2f}" if (complete_4 and len(raw_vals) == 4) else "--"
-        m_ncm = f"{sum(ncm_vals)/len(ncm_vals):.2f}" if (complete_4 and len(ncm_vals) == 4) else "--"
-        m_cal = f"{sum(cal_vals)/len(cal_vals):.2f}" if (complete_4 and len(cal_vals) == 4) else "--"
-        m_our = f"**{sum(our_vals)/len(our_vals):.2f}**" if (complete_4 and len(our_vals) == 4) else "--"
+        per_method_p1_p4[arm] = {}
+        for rk, pv_map in by_reg_ps.items():
+            ok_4 = stream_complete_4 and all(pr in pv_map for pr in ("P1", "P2", "P3", "P4"))
+            per_method_p1_p4[arm][rk] = round(sum(pv_map[pr] for pr in ("P1", "P2", "P3", "P4")) / 4.0, 4) if ok_4 else None
+            method_coverage[f"{arm}:{rk}"] = f"{sum(1 for pr in ('P1', 'P2', 'P3', 'P4') if pr in pv_map)}/4 protocol ({','.join(pr for pr in ('P1', 'P2', 'P3', 'P4') if pr in pv_map)})"
+        m_raw = f"{per_method_p1_p4[arm]['raw']:.2f}" if per_method_p1_p4[arm]["raw"] is not None else "--"
+        m_ncm = f"{per_method_p1_p4[arm]['ncm']:.2f}" if per_method_p1_p4[arm]["ncm"] is not None else "--"
+        m_cal = f"{per_method_p1_p4[arm]['cal_bias']:.2f}" if per_method_p1_p4[arm]["cal_bias"] is not None else "--"
+        m_our = f"**{per_method_p1_p4[arm]['zero_mnar']:.2f}**" if per_method_p1_p4[arm]["zero_mnar"] is not None else "--"
         lines.append(f"| `{arm}` | {' | '.join(cells)} | {m_raw} / {m_ncm} / {m_cal} / {m_our} |")
         p12_css = [compact_protocols[p][arm]["zero_mnar"] * 100.0 for p in ("P1", "P2") if p in compact_protocols and arm in compact_protocols[p] and "zero_mnar" in compact_protocols[p][arm]]
         p34_css = [compact_protocols[p][arm]["zero_mnar"] * 100.0 for p in ("P3", "P4") if p in compact_protocols and arm in compact_protocols[p] and "zero_mnar" in compact_protocols[p][arm]]
-        p12_val = round(sum(p12_css) / 2.0, 4) if len(p12_css) == 2 else None
-        p34_val = round(sum(p34_css) / 2.0, 4) if len(p34_css) == 2 else None
+        p12_val = round(sum(p12_css) / 2.0, 4) if (unique_4 and len(p12_css) == 2) else None
+        p34_val = round(sum(p34_css) / 2.0, 4) if (unique_4 and len(p34_css) == 2) else None
         if p12_val is not None or p34_val is not None:
             p12_p34_means[arm] = {"p12_css": p12_val, "p34_css": p34_val}
         tex_label = arm.replace("_", "\\_")
-        m_our_tex = f"\\textbf{{{sum(our_vals)/len(our_vals):.2f}}}" if (complete_4 and len(our_vals) == 4) else "--"
+        m_our_tex = f"\\textbf{{{per_method_p1_p4[arm]['zero_mnar']:.2f}}}" if per_method_p1_p4[arm]["zero_mnar"] is not None else "--"
         tex_rows.append(f"\\texttt{{{tex_label}}} & {' & '.join(tex_cells)} & {m_raw} & {m_ncm} & {m_cal} & {m_our_tex} \\\\")
         if last_merge_in_order is not None and arm == last_merge_in_order:
             tex_rows.append("\\midrule")
@@ -235,8 +262,10 @@ def write_same_bank_suite_outputs(
         "split": str(split_name),
         "allow_test": bool(is_test),
         "protocol_coverage": cov_str,
-        "is_complete_4_protocols": complete_4,
+        "is_complete_4_protocols": stream_complete_4,
         "cell_provenance_ledger": ledger,
+        "per_method_p1_p4": per_method_p1_p4,
+        "method_coverage": method_coverage,
         "protocols": compact_protocols,
         "protocol_stats": proto_stats_map,
         "p12_vs_p34_means": p12_p34_means,
