@@ -121,10 +121,10 @@ def test_b2_batched_dop_matches_sequential_dop_pair() -> None:
 def test_b3_multi_altitude_disaster_suite_contracts_and_isolation(tmp_path: Path) -> None:
     # 1. Mock DMD (6 classes x 6 samples)
     dmd_root = tmp_path / "dmd"
-    for cls_dir in ("fires", "floods", "natural_landscape", "infrastructural", "human_damage", "non_damage"):
+    for c_i, cls_dir in enumerate(("fires", "floods", "natural_landscape", "infrastructural", "human_damage", "non_damage")):
         for i in range(6):
             p = dmd_root / cls_dir / f"{cls_dir}_{i}.jpg"
-            _write_rgb(p, (20 * i, 40, 80))
+            _write_rgb(p, (20 * i, 30 * c_i, 80))
             p.with_suffix(".txt").write_text(f"Field observation {cls_dir} sample {i} debris emergency.", encoding="utf8")
 
     ds_dmd = load_benchmark_contracts("dmd", dmd_root, dmd_root, "P4", allow_test=False, seed=11)
@@ -208,10 +208,10 @@ def test_tar_archive_unpacking_traversal_guard_and_wrapper_unwrap(tmp_path: Path
     # 2. Pack DMD (real UCI #456 multimodal/<cls>/{images,text} layout), nested DisasterVQA-Dataset-v3 (with CrisisMMD/MEDIC to strip), and DisasterM3 into .tar
     dmd_tar = tmp_path / "dmd.tar"
     with tarfile.open(dmd_tar, "w") as tf:
-        for cls_dir in ("fires", "flood", "damaged_nature", "damaged_infrastructure", "human_damage", "non_damage"):
+        for c_i, cls_dir in enumerate(("fires", "flood", "damaged_nature", "damaged_infrastructure", "human_damage", "non_damage")):
             for i in range(6):
                 img_f = tmp_path / "src_dmd" / "multimodal" / cls_dir / "images" / f"{cls_dir}_{i}.jpg"
-                _write_rgb(img_f, (25 * i, 50, 90))
+                _write_rgb(img_f, (25 * i, 30 * c_i, 90))
                 txt_f = tmp_path / "src_dmd" / "multimodal" / cls_dir / "text" / f"{cls_dir}_{i}.txt"
                 txt_f.parent.mkdir(parents=True, exist_ok=True)
                 txt_f.write_text(f"DMD tar sample {cls_dir} idx {i}", encoding="utf8")
@@ -219,6 +219,15 @@ def test_tar_archive_unpacking_traversal_guard_and_wrapper_unwrap(tmp_path: Path
                 tf.add(txt_f, arcname=f"./multimodal/{cls_dir}/text/{txt_f.name}")
     dmd_unpacked = prepare_dmd(tmp_path / "dmd_ext", archive_path=dmd_tar)
     assert load_benchmark_contracts("dmd", dmd_unpacked, dmd_unpacked, "P4", allow_test=False)["num_classes"] == 6
+
+    from mnarm.data import is_dmd_cache_complete
+    assert is_dmd_cache_complete(dmd_unpacked, dmd_tar)
+    first_hash = load_benchmark_contracts("dmd", dmd_unpacked, dmd_unpacked, "P4")["hashes"]["dataset_manifest_sha256"]
+    next(dmd_unpacked.rglob("*.jpg")).unlink()
+    assert not is_dmd_cache_complete(dmd_unpacked, dmd_tar)
+    prepare_dmd(dmd_unpacked, archive_path=dmd_tar)
+    assert is_dmd_cache_complete(dmd_unpacked, dmd_tar)
+    assert first_hash == load_benchmark_contracts("dmd", dmd_unpacked, dmd_unpacked, "P4")["hashes"]["dataset_manifest_sha256"]
 
     vqa_src = tmp_path / "src_vqa" / "DisasterVQA-Dataset-v3"
     ann_rows = []
@@ -325,14 +334,14 @@ def test_truncated_jpeg_and_mixed_mask_base0_pal_alignment(tmp_path: Path) -> No
     from mnarm.runners.stage_ops import collect_train_features_by_modality
 
     dmd_root = tmp_path / "dmd_trunc"
-    for cls_dir in ("fires", "flood", "damaged_nature", "damaged_infrastructure", "human_damage", "non_damage"):
+    for c_i, cls_dir in enumerate(("fires", "flood", "damaged_nature", "damaged_infrastructure", "human_damage", "non_damage")):
         for i in range(6):
             img_p = dmd_root / "multimodal" / cls_dir / "images" / f"{cls_dir}_{i}.jpg"
             txt_p = dmd_root / "multimodal" / cls_dir / "text" / f"{cls_dir}_{i}.txt"
             img_p.parent.mkdir(parents=True, exist_ok=True)
             txt_p.parent.mkdir(parents=True, exist_ok=True)
             buf = io.BytesIO()
-            Image.new("RGB", (24, 24), color=(15 * i + 20, 60, 100)).save(buf, format="JPEG")
+            Image.new("RGB", (24, 24), color=(15 * i + 20, 30 * c_i, 100)).save(buf, format="JPEG")
             raw_jpg = buf.getvalue()
             img_p.write_bytes(raw_jpg[:-16] if (cls_dir == "fires" and i == 0) else raw_jpg)
             txt_p.write_text(f"Trunc test {cls_dir} item {i}", encoding="utf8")

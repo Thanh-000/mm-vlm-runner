@@ -12,7 +12,8 @@ from typing import Any
 from mnarm.core.io import sha256_bytes
 from mnarm.data.archive_ops import aria2_download_file, extract_archive_safe, hf_lfs_batch_download
 from mnarm.data.crisismmd import load_crisismmd_contracts
-from mnarm.data.dataset_inventory import is_disaster_m3_cache_complete, is_incidents_vqa_cache_complete
+from mnarm.data.dataset_inventory import is_disaster_m3_cache_complete, is_incidents_vqa_cache_complete, valid_image_file
+from mnarm.data.dmd import prepare_dmd, scan_dmd_records
 from mnarm.data.general_suite import (
     SCIENCEQA_CLASSES,
     SCIENCEQA_ORIG_PROMPTS,
@@ -23,7 +24,6 @@ from mnarm.data.protocol_builder import build_p1_p4_contracts
 
 INCIDENTS_HF_SHA = "f341ce34814a93bad8abfe73da898a309116a59e"
 DISASTER_M3_HF_SHA = "1da6da73fad6bd100454c099edd0cee972823810"
-DMD_UCI_URL = "https://archive.ics.uci.edu/static/public/456/multimodal+damage+identification+for+humanitarian+computing.zip"
 
 DMD_CLASSES = ["fires", "floods", "natural_landscape", "infrastructural", "human_damage", "non_damage"]
 DMD_ORIG_PROMPTS = [
@@ -83,14 +83,6 @@ M3_UNSEEN_PROMPTS = [
     "satellite observation of volcanic ash fall, lava flow, and pyroclastic zone",
 ]
 
-_DMD_DIR_MAP = {
-    "fires": 0, "fire": 0,
-    "floods": 1, "flood": 1,
-    "natural_landscape": 2, "damaged_nature": 2, "nature": 2,
-    "infrastructural": 3, "damaged_infrastructure": 3, "infrastructure": 3,
-    "human_damage": 4, "damaged_human": 4, "human": 4,
-    "non_damage": 5, "nondamage": 5, "non_damaged": 5,
-}
 _INC_MAP = {
     "earthquake": 0, "fire": 1, "accidents": 2, "flood": 3, "storm": 4,
     "other_disasters": 5, "other": 5, "landslide": 5, "hurricane": 5,
@@ -104,21 +96,6 @@ _M3_MASK_RE = re.compile(
     re.IGNORECASE,
 )
 _VQA_BOILER_RE = re.compile(r"\s*(?:Select all that apply\.|Answer with Yes or No\.)", re.IGNORECASE)
-
-
-def prepare_dmd(dest_dir: Path, archive_path: Path | None = None) -> Path:
-    """Download/unpack official UCI #456 DMD (.tar/.tar.gz/.zip) into dest_dir."""
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    if any(dest_dir.rglob("*.txt")) and any(dest_dir.rglob("*.jpg")):
-        return dest_dir
-    arc = archive_path
-    if arc is None:
-        arc = aria2_download_file(DMD_UCI_URL, dest_dir / "dmd_uci_456.zip", min_bytes=500_000)
-    extract_archive_safe(arc, dest_dir)
-    for sub_zip in list(dest_dir.rglob("*.zip")):
-        if sub_zip.resolve() != arc.resolve():
-            extract_archive_safe(sub_zip, dest_dir)
-    return dest_dir
 
 
 def prepare_incidents_vqa(dest_dir: Path, archive_path: Path | None = None) -> Path:
@@ -181,38 +158,6 @@ def prepare_disaster_m3(dest_dir: Path, archive_path: Path | None = None) -> Pat
     return dest_dir
 
 
-def _is_valid_image(p: Path) -> bool:
-    if not p.is_file() or p.stat().st_size < 64:
-        return False
-    try:
-        from PIL import Image, ImageFile
-        ImageFile.LOAD_TRUNCATED_IMAGES = True
-        with Image.open(p) as im:
-            return im.width > 0 and im.height > 0
-    except Exception:
-        return False
-
-
-def _scan_dmd_records(root: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    for img_p in sorted(root.rglob("*")):
-        if img_p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp") or not _is_valid_image(img_p):
-            continue
-        cls_idx = next((_DMD_DIR_MAP[p.lower()] for p in reversed(img_p.parts[:-1]) if p.lower() in _DMD_DIR_MAP), None)
-        if cls_idx is None:
-            continue
-        txt_p = next(
-            (c for c in (img_p.with_suffix(".txt"), img_p.parent / "text" / f"{img_p.stem}.txt", img_p.parent.parent / "text" / f"{img_p.stem}.txt") if c.is_file()),
-            None,
-        )
-        if txt_p is None:
-            continue
-        txt = " ".join(txt_p.read_text(encoding="utf8", errors="replace").split())
-        if txt:
-            records.append({"uid": f"dmd:{img_p.stem}_{cls_idx}", "group_id": f"{img_p.stem}", "label": cls_idx, "text": txt, "image": img_p})
-    return records
-
-
 def _scan_incidents_vqa_records(root: Path, text_source_mode: str = "annotated_report") -> list[dict[str, Any]]:
     if text_source_mode not in ("annotated_report", "pre_annotation_only"):
         raise ValueError(f"Unsupported text_source_mode={text_source_mode!r}")
@@ -237,26 +182,26 @@ def _scan_incidents_vqa_records(root: Path, text_source_mode: str = "annotated_r
         if dtype not in _INC_MAP:
             continue
         img_p = base_dir / str(rows[0]["image_path"]).replace("\\", "/").lstrip("/")
-        if not _is_valid_image(img_p):
-            continue
-        qa_parts = []
+        if not valid_image_file(img_p):
+            raise ValueError(f"Missing or undecodable benchmark image: {img_p}")
+        qa_parts, observed_parts = [], []
         for r in rows:
             if r.get("crisis_info_code") == "SA-1":
                 continue
             ch = r.get("choices") or {}
             q_clean = _VQA_BOILER_RE.sub("", _M3_MASK_RE.sub("hazard event", str(r.get("question", "")))).strip()
-            if text_source_mode == "pre_annotation_only":
-                c_txt = ", ".join(str(v) for v in ch.values()) if isinstance(ch, dict) else ""
-                c_clean = _M3_MASK_RE.sub("hazard event", c_txt).strip()
-                qa_parts.append(f"{q_clean} {c_clean}".strip())
-            else:
-                raw_ans = r.get("groundtruth_answer")
-                ans_items = raw_ans if isinstance(raw_ans, (list, tuple)) else ([raw_ans] if raw_ans not in (None, "") else [])
-                ans_list = [str(ch.get(a, a)) if isinstance(ch, dict) else str(a) for a in ans_items]
-                a_clean = _M3_MASK_RE.sub("hazard event", ", ".join(ans_list)).strip()
-                qa_parts.append(f"{q_clean} {a_clean}".strip())
+            raw_ans = r.get("groundtruth_answer")
+            ans_items = raw_ans if isinstance(raw_ans, (list, tuple)) else ([raw_ans] if raw_ans not in (None, "") else [])
+            ans_list = [str(ch.get(a, a)) if isinstance(ch, dict) else str(a) for a in ans_items]
+            a_clean = _M3_MASK_RE.sub("hazard event", ", ".join(ans_list)).strip()
+            qa_parts.append(f"{q_clean} {a_clean}".strip())
+            choices = ", ".join(str(v) for v in ch.values()) if isinstance(ch, dict) else ""
+            observed_parts.append(f"{q_clean} {_M3_MASK_RE.sub('hazard event', choices)}".strip())
         if qa_parts:
-            records.append({"uid": f"incvqa:{img_id}", "group_id": img_id, "label": _INC_MAP[dtype], "text": " | ".join(qa_parts), "image": img_p})
+            annotated = " | ".join(qa_parts)
+            text = " | ".join(observed_parts) if text_source_mode == "pre_annotation_only" else annotated
+            records.append({"uid": f"incvqa:{img_id}", "group_id": img_id, "label": _INC_MAP[dtype],
+                            "text": text, "partition_text_sha256": sha256_bytes(annotated.strip().encode("utf8")), "image": img_p, "image_rel": img_p.relative_to(base_dir).as_posix()})
     return records
 
 
@@ -290,17 +235,19 @@ def _scan_disaster_m3_records(root: Path, text_source_mode: str = "annotated_rep
             continue
         rel = str(r.get("post_image_path", "")).replace("\\", "/").lstrip("/")
         img_p = img_base / rel
-        if not _is_valid_image(img_p):
-            continue
+        if not valid_image_file(img_p):
+            raise ValueError(f"Missing or undecodable benchmark image: {img_p}")
+        rep_body = re.sub(r"^DISASTER:[^\n\r]*[\n\r]*", "", raw_rep, flags=re.IGNORECASE)
+        adv_body = advice_by_img.get(str(r.get("post_image_path", "")).replace("\\", "/"), "")
+        txt = _M3_MASK_RE.sub("hazard event", " ".join(f"{rep_body} {adv_body}".split()))
+        partition_digest = sha256_bytes(txt.strip().encode("utf8"))
         if text_source_mode == "pre_annotation_only":
-            raw_pre = str(r.get("pre_caption") or r.get("prompt") or f"Satellite EO-SAR observation tile {sha256_bytes(rel.encode('utf8'))[:10]}")
+            raw_pre = str(r.get("pre_caption") or r.get("prompt") or "")
+            if not raw_pre.strip():
+                raise ValueError(f"pre_annotation_only requires a pre_caption or prompt for {rel}")
             txt = _M3_MASK_RE.sub("hazard event", " ".join(raw_pre.split()))
-        else:
-            rep_body = re.sub(r"^DISASTER:[^\n\r]*[\n\r]*", "", raw_rep, flags=re.IGNORECASE)
-            adv_body = advice_by_img.get(str(r.get("post_image_path", "")).replace("\\", "/"), "")
-            txt = _M3_MASK_RE.sub("hazard event", " ".join(f"{rep_body} {adv_body}".split()))
         pre_gid = str(r.get("pre_image_path", rel)).replace("\\", "/")
-        records.append({"uid": f"m3:{rel}", "group_id": pre_gid, "label": cls_idx, "text": txt, "image": img_p})
+        records.append({"uid": f"m3:{rel}", "group_id": pre_gid, "partition_text_sha256": partition_digest, "label": cls_idx, "text": txt, "image": img_p, "image_rel": rel})
     return records
 
 
@@ -328,7 +275,7 @@ def load_benchmark_contracts(
     kw_ext = {"split_seed": split_seed, "class_order_seed": class_order_seed, "mnar_missing_rate": float(mnar_missing_rate), "text_source_mode": text_source_mode}
     if ds_key == "dmd":
         return build_p1_p4_contracts(
-            dataset_name="dmd", raw_records=_scan_dmd_records(images_dir), class_names=DMD_CLASSES,
+            dataset_name="dmd", raw_records=scan_dmd_records(images_dir), class_names=DMD_CLASSES,
             orig_prompts=DMD_ORIG_PROMPTS, unseen_prompts=DMD_UNSEEN_PROMPTS, protocol=protocol, allow_test=allow_test, seed=seed, **kw_ext,
         )
     if ds_key == "incidents_vqa":

@@ -1,6 +1,6 @@
 # Canonical Spherical Sufficiency & Conjugate Transport (`CSS-CT` / `mnarm`)
 
-Official clean-room research repository for **`CSS-CT` (Canonical Spherical Sufficiency & Conjugate Transport)** — a zero-exemplar, zero-calibration-label plug-and-play framework solving **Zero-Support Missing-Not-At-Random (`P_train(M | y) = 0`)** continual multimodal VLM merging and adaptation.
+Official clean-room research repository for **`CSS-CT` (Canonical Spherical Sufficiency & Conjugate Transport)** — a zero-exemplar, zero-calibration-label plug-and-play framework for studying **Zero-Support Missing-Not-At-Random (`P_train(M | y) = 0`)** continual multimodal VLM merging and adaptation.
 
 For full mathematical contracts, see [docs/FRAMEWORK_SPECIFICATION.md](docs/FRAMEWORK_SPECIFICATION.md), [docs/METHOD_FREEZE_ICCV.md](docs/METHOD_FREEZE_ICCV.md), and [docs/AUTHOR_CODE_PARITY_ICCV.md](docs/AUTHOR_CODE_PARITY_ICCV.md).
 
@@ -43,7 +43,7 @@ For Colab Web (A100 / G4 / L4), rebuild and open [colab/ICCV_SameBank_ZeroMNAR_C
 - `src/mnarm/core/` — Determinism, SHA-256 provenance (`RUN_LOCK.json`), atomic I/O.
 - `src/mnarm/data/` — Strict split-overlap guards (`0` uid/image/text leak), high-VRAM (`>= 36 GB`) GPU tensor cache, and 4 zero-overlap Multi-Altitude Disaster Benchmarks (`crisismmd`, `dmd`, `incidents_vqa`, `disaster_m3`).
 - `src/mnarm/models/` — LoRA Q/V VLM wrappers (`CLIP` / `SigLIP`, fast processors) and collision-free `blake2b` tower digests.
-- `src/mnarm/methods/` — Canonical `CSS-CT` (`StreamingClassBank`, `reanchor`, `spherical_stats`, `bayes_transport`), batched GPU/CPU `14` verbatim 2023–2026 mergers (`subspace_merging`, `iterative_merging`), `GR-CLIP`, `MG-CLIP`, `PAL-RLS`, and counterfactual `L_MNAR`.
+- `src/mnarm/methods/` — Canonical `CSS-CT` (`StreamingClassBank`, `reanchor`, `spherical_stats`, `bayes_transport`), batched GPU/CPU `14` adapted 2023–2026 mergers (`subspace_merging`, `iterative_merging`), `GR-CLIP`, `MG-CLIP`, `PAL-RLS`, and counterfactual `L_MNAR`.
 - `src/mnarm/eval/` — Macro-F1, `ECE/NLL/Brier`, Sato `Excess Gini`, cone drift `theta_deg`, paired bootstrap CIs, profiler, and 4 publication diagnostic figures (`PNG` + `PDF`).
 - `src/mnarm/runners/` — Unified `iccv_same_bank`, `iccv_eval`, `iccv_report`, `crisismmd_p1_p4`, and `pilot_f1` runners.
-- `tests/` — Deterministic CPU test suite verifying mathematical invariants, `0` data leakage, verbatim author parity, and double-blind anonymity.
+- `tests/` — Deterministic CPU test suite verifying numerical invariants, data partition checks, selected operator reference cases, and anonymization checks.

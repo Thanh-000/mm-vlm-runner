@@ -16,6 +16,7 @@ from mnarm.eval import (
     paired_bootstrap_diff,
     paired_bootstrap_interaction_diff,
 )
+from mnarm.eval.label_disagreement import evaluate_unseen_image_content
 from mnarm.methods import (
     ALL_MERGE_METHODS,
     PALRLSClassifier,
@@ -75,17 +76,17 @@ def _score_pal_rls_on_split(
     pal: PALRLSClassifier, dev0_t: torch.Tensor, dev0_i: torch.Tensor, dev_y: torch.Tensor,
     seen: list[int], early: list[int], late: list[int], unseen_protos: torch.Tensor, scale: float,
     unlab_b: dict[str, torch.Tensor], cal_b: dict[str, torch.Tensor],
-    zs_by_tw: dict[str, list[int]] | None = None,
+    zs_by_tw: dict[str, list[int]] | None = None, sensitivity_excluded_class: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     pal_raw = pal.predict_views(dev0_t, dev0_i, seen)
-    regimes: dict[str, Any] = {"raw": eval_view_suite(pal_raw, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw)}
+    regimes: dict[str, Any] = {"raw": eval_view_suite(pal_raw, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class)}
     boot_p: dict[str, torch.Tensor] = {"raw": pal_raw["paired"]}
     uid_p: dict[str, dict[str, list[int]]] = {"raw": {vw: [seen[i] for i in pal_raw[vw].argmax(-1).tolist()] for vw in ("text", "image", "paired")}}
     if unlab_b and cal_b:
         unlab_p = {vw: (apply_bias(pal_raw[vw], unlab_b[vw]) if vw in unlab_b else pal_raw[vw]) for vw in ("text", "image", "paired")}
         cal_p = {vw: (apply_bias(pal_raw[vw], cal_b[vw]) if vw in cal_b else pal_raw[vw]) for vw in ("text", "image", "paired")}
-        regimes["unlab_center"] = eval_view_suite(unlab_p, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw)
-        regimes["cal_bias"] = eval_view_suite(cal_p, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw)
+        regimes["unlab_center"] = eval_view_suite(unlab_p, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class)
+        regimes["cal_bias"] = eval_view_suite(cal_p, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class)
         boot_p["unlab_center"], boot_p["cal_bias"] = unlab_p["paired"], cal_p["paired"]
         uid_p["cal_bias"] = {vw: [seen[i] for i in cal_p[vw].argmax(-1).tolist()] for vw in ("text", "image", "paired")}
     zt_u, zi_u = proto_logits(dev0_t, unseen_protos, seen, scale), proto_logits(dev0_i, unseen_protos, seen, scale)
@@ -188,7 +189,7 @@ def evaluate_protocol_splits(
                 eval_rows=st["rows"], eval_cache=st["cache"], eval0_t=st["e0_t"], eval0_i=st["e0_i"],
                 store=store, eval_batch_size=eff_eval_bs, use_amp=use_amp, profiler=st["prof"], mg_heads=mgh,
                 precomputed_sigs=sigs_pair, already_loaded=has_cur_p, zero_support_by_tower=zs_by_tw,
-                initial_incomplete_classes=init_inc_cls, collect_uid_preds=want_u,
+                initial_incomplete_classes=init_inc_cls, collect_uid_preds=want_u, sensitivity_excluded_class=sensitivity_excluded_class,
             )
             u_raw = arec.pop("_uid_preds", None)
             if want_u and u_raw:
@@ -204,8 +205,9 @@ def evaluate_protocol_splits(
                 )
                 for ab_name, (ab_h, use_re) in fitted["ablation_heads"].items():
                     tx_ab, ix_ab = (apply_reanchor(tsvm_t, fitted["re_t"]), apply_reanchor(tsvm_i, fitted["re_i"])) if use_re else (tsvm_t, tsvm_i)
-                    st["ablation"][ab_name] = eval_view_suite(ab_h.predict_views(tx_ab, ix_ab), st["y"], seen, ds["early_classes"], ds["late_classes"], missing_mod_classes=init_inc_cls, zero_support_by_tower=zs_by_tw)
+                    st["ablation"][ab_name] = eval_view_suite(ab_h.predict_views(tx_ab, ix_ab), st["y"], seen, ds["early_classes"], ds["late_classes"], missing_mod_classes=init_inc_cls, zero_support_by_tower=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class)
 
+    sensitivity_excluded_class = 7 if ds.get("name") == "crisismmd" else None
     for m in ALL_MERGE_METHODS:
         if arms_subset is not None and m not in arms_subset:
             continue
@@ -240,7 +242,7 @@ def evaluate_protocol_splits(
         if run_pal:
             pal_rec, pal_boot = _score_pal_rls_on_split(
                 pal, st["e0_t"], st["e0_i"], st["y"], seen, ds["early_classes"], ds["late_classes"],
-                unseen_protos_full, vlm.logit_scale, unlab_pal, cal_pal, zs_by_tw=zs_by_tw,
+                unseen_protos_full, vlm.logit_scale, unlab_pal, cal_pal, zs_by_tw=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class,
             )
             u_pal = pal_rec.pop("_uid_preds", None)
             if u_pal:
@@ -277,7 +279,10 @@ def evaluate_protocol_splits(
         bootstrap = holm_bonferroni_adjust(boot_in)
         mod_lbls = ds.get("modality_labels", {}).get(sp_name)
         disagree = evaluate_predictions_by_disagreement(st["uid_preds"], st["rows"], mod_lbls, seen) if mod_lbls else None
+        shared_uids = ds.get("shared_image_uids", {}).get(sp_name)
+        sensitivity = evaluate_unseen_image_content(st["uid_preds"], st["rows"], shared_uids, seen) if shared_uids is not None else None
         out_by_split[sp_name] = {
+            **({"unseen_image_content": sensitivity} if sensitivity is not None else {}),
             "schema": "mnarm-iccv-protocol-v4", "split": sp_name, "config": cfg, "protocol_stats": proto_stats,
             "provenance": dict(provenance or {}), **({"stage_trajectory": stage_trajectory} if stage_trajectory is not None else {}),
             "arms": st["arms"], "ablation_tsvm": st["ablation"], "bootstrap": bootstrap,

@@ -10,8 +10,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from mnarm.core.io import sha256_bytes, write_json_atomic
-from mnarm.data.crisismmd import CRISISMMD_CLASSES
+from mnarm.core.io import sha256_bytes, sha256_file, write_json_atomic
+from mnarm.data.crisismmd import CRISISMMD_CLASSES, assert_zero_split_overlap
 from mnarm.data.protocol_builder import build_stages_from_splits
 from mnarm.runners.iccv_uid_and_ckpt import compute_stream_exposure_stats
 from mnarm.runners.protocol_validation import class_order_seed_used, verify_v4_protocol_artifact
@@ -22,7 +22,7 @@ def _read_manifest_from_tar(tar_path: Path) -> dict[str, Any]:
         return json.loads(tf.extractfile(tf.getmember("manifest.json")).read().decode("utf8"))
 
 
-def audit_crisismmd_streams_and_labels(tar_path: Path, seeds: tuple[int, ...] = (11, 22, 33, 44, 55)) -> dict[str, Any]:
+def audit_crisismmd_streams_and_labels(tar_path: Path, seeds: tuple[int, ...] = (11, 22, 33, 44, 55), *, images_dir: Path | None = None) -> dict[str, Any]:
     """Reconstruct CrisisMMD P1-P4 stream difficulty across coupled vs fixed class-order seeds plus dev disagreement."""
     mf = _read_manifest_from_tar(tar_path)
     norm = lambda rs: [
@@ -31,7 +31,10 @@ def audit_crisismmd_streams_and_labels(tar_path: Path, seeds: tuple[int, ...] = 
         for r in rs
     ]
     tr, dv, ts = norm(mf["rows"]["train"]), norm(mf["rows"]["dev"]), norm(mf["rows"]["test"])
-    ov = {k: 0 for k in ("dev_test_uid_overlap", "dev_test_image_overlap", "dev_test_text_overlap", "dev_train_uid_overlap", "dev_train_image_overlap", "dev_train_text_overlap", "test_train_uid_overlap", "test_train_image_overlap", "test_train_text_overlap")}
+    if images_dir is not None:
+        for r in tr + dv:
+            r["image_sha256"] = sha256_file(images_dir / r["image"])
+    ov = assert_zero_split_overlap({"train": tr, "dev": dv, "test": ts}, official_eval_splits=True)
     prompts = [f"cls {c}" for c in CRISISMMD_CLASSES]
 
     coupled_p3, fixed_p3 = [], []
@@ -41,7 +44,7 @@ def audit_crisismmd_streams_and_labels(tar_path: Path, seeds: tuple[int, ...] = 
                 dataset_name="crisismmd", tr_rows=tr, dev_rows_raw=dv, test_rows_raw=ts,
                 class_names=CRISISMMD_CLASSES, orig_prompts=prompts, unseen_prompts=prompts,
                 protocol="P3", allow_test=False, seed=s, split_seed=11, class_order_seed=co_s, mnar_missing_rate=1.0,
-                overlap_audit=ov, lookup_override={r["uid"]: {"uid": r["uid"], "label": r["label"]} for r in tr + dv},
+                overlap_audit=ov, official_eval_splits=True, lookup_override={r["uid"]: {"uid": r["uid"], "label": r["label"]} for r in tr + dv},
             )
             st = compute_stream_exposure_stats(ds, list(range(8)))
             dst.append({"seed": s, "class_order_seed": co_s, **st["fit_obs_modality_counts"], "text_only_pct": round(st["fit_obs_modality_shares"]["text_only"] * 100.0, 2)})
@@ -56,6 +59,8 @@ def audit_crisismmd_streams_and_labels(tar_path: Path, seeds: tuple[int, ...] = 
     tr_ev = sorted({str(r["image"]).split("/")[1] for r in mf["rows"]["train"] if "/" in str(r["image"])})
     dv_ev = sorted({str(r["image"]).split("/")[1] for r in dev_rows if "/" in str(r["image"])})
     return {
+        "partition_basis": "verified_train_dev_image_bytes" if images_dir is not None else "manifest_only_historical",
+        "overlap": ov,
         "coupled_p3_streams": coupled_p3,
         "fixed_order_p3_streams": fixed_p3,
         "dev_label_disagreement": {
@@ -190,11 +195,12 @@ def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--manifest-tar", type=Path, required=True)
+    ap.add_argument("--images", type=Path, help="Verify train/dev bytes and reconstruct the current CrisisMMD partition")
     ap.add_argument("--inputs", nargs="+", type=Path, required=True)
     ap.add_argument("--json-out", type=Path, required=True)
     args = ap.parse_args()
     out = {
-        "crisismmd": audit_crisismmd_streams_and_labels(args.manifest_tar),
+        "crisismmd": audit_crisismmd_streams_and_labels(args.manifest_tar, images_dir=args.images),
         "dev_factorial": audit_dev_factorial_sources(list(args.inputs)),
     }
     write_json_atomic(args.json_out, out)

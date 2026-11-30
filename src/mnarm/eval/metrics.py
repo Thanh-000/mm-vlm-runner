@@ -77,6 +77,7 @@ def eval_classification_metrics(
     early_classes: list[int] | None = None,
     late_classes: list[int] | None = None,
     missing_mod_classes: list[int] | None = None,
+    sensitivity_excluded_class: int | None = None,
 ) -> dict[str, Any]:
     """Compute Macro-F1 (all & 7-cls), Accuracy, Early/Late/Missing-Mod Recall, ECE, NLL, and Brier."""
     cls_list = [int(c) for c in classes]
@@ -117,8 +118,8 @@ def eval_classification_metrics(
     missing_mod_rec = sum(mm_rec_vals) / len(mm_rec_vals) if mm_rec_vals else None
     missing_mod_f1 = sum(mm_f1_vals) / len(mm_f1_vals) if mm_f1_vals else None
 
-    cls_7 = [i for i, c in enumerate(cls_list) if c != 7]
-    macro_f1_7cls = (sum(per_cls_f1[i] for i in cls_7) / len(cls_7)) if (len(cls_list) == 8 and 7 in cls_map and cls_7) else None
+    cls_7 = [i for i, c in enumerate(cls_list) if c != sensitivity_excluded_class]
+    macro_f1_7cls = (sum(per_cls_f1[i] for i in cls_7) / len(cls_7)) if (len(cls_list) == 8 and sensitivity_excluded_class in cls_map and cls_7) else None
     pred_gini = compute_gini(cm.sum(dim=0))
     label_gini = compute_gini(cm.sum(dim=1))
     excess_gini = float(pred_gini - label_gini)
@@ -156,10 +157,11 @@ def eval_view_suite(
     late_classes: list[int] | None = None,
     missing_mod_classes: list[int] | None = None,
     zero_support_by_tower: dict[str, list[int]] | None = None,
+    sensitivity_excluded_class: int | None = None,
 ) -> dict[str, Any]:
     """Evaluate text, image, and paired views plus 3-view mean, worst-view, and missing-modality recalls."""
     views = {
-        vw: eval_classification_metrics(logits_by_view[vw], labels, classes, early_classes, late_classes, missing_mod_classes)
+        vw: eval_classification_metrics(logits_by_view[vw], labels, classes, early_classes, late_classes, missing_mod_classes, sensitivity_excluded_class)
         for vw in ("text", "image", "paired")
         if vw in logits_by_view
     }

@@ -6,6 +6,7 @@ from mnarm.data.archive_ops import (
     hf_lfs_batch_download,
     is_valid_binary_archive,
 )
+from mnarm.data.dmd import is_dmd_cache_complete
 from mnarm.data.dataset_inventory import (
     audit_scienceqa_mm8_inventory,
     is_disaster_m3_cache_complete,
@@ -46,6 +47,7 @@ __all__ = [
     "extract_contracts_from_a2z_zip",
     "hf_lfs_batch_download",
     "is_disaster_m3_cache_complete",
+    "is_dmd_cache_complete",
     "is_incidents_vqa_cache_complete",
     "is_scienceqa_cache_complete",
     "is_valid_binary_archive",

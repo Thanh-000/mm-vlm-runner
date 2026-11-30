@@ -99,8 +99,7 @@ def test_option_a_p1_p2_bank_no_double_counting_and_online_replay_budget(tmp_pat
         for i in range(60):
             p = tmp_path / "imgs" / f"c{c}_{i}.jpg"
             p.parent.mkdir(parents=True, exist_ok=True)
-            if i == 0:
-                Image.new("RGB", (8, 8), color=(c * 30 % 255, 80, 120)).save(p)
+            Image.new("RGB", (8, 8), color=(c * 28, (i * 4) % 256, 100)).save(p, format="PNG")
             recs.append({"uid": f"u_{c}_{i}", "label": c, "text": f"class {c} item {i}", "image": p})
 
     for pr in ("P1", "P2"):

@@ -68,7 +68,7 @@ def _evaluate_arm(
     cone_t, cone_i = measure_cone_drift(dev_t, dev0_t), measure_cone_drift(dev_i, dev0_i)
     zt_raw, zi_raw = proto_logits(dev_t, protos_full, seen_classes, vlm.logit_scale), proto_logits(dev_i, protos_full, seen_classes, vlm.logit_scale)
     raw_logits = {"text": zt_raw, "image": zi_raw, "paired": 0.5 * (zt_raw + zi_raw)}
-    raw_eval = eval_view_suite(raw_logits, dev_y, seen_classes, early_classes, late_classes)
+    raw_eval = eval_view_suite(raw_logits, dev_y, seen_classes, early_classes, late_classes, sensitivity_excluded_class=7)
     variants: dict[str, Any] = {"raw_proto": raw_eval}
     logits_for_boot: dict[str, torch.Tensor] = {"raw_proto": raw_logits["paired"]}
     tf, bank_stats = None, None
@@ -99,7 +99,7 @@ def _evaluate_arm(
                     protos_full=protos_full, seen_classes=seen_classes, fallback_scale=vlm.logit_scale,
                 )
         blogits = head.predict_views(dev_t, dev_i)
-        variants[vkey] = {**eval_view_suite(blogits, dev_y, seen_classes, early_classes, late_classes), "diagnostics": head.diagnostics}
+        variants[vkey] = {**eval_view_suite(blogits, dev_y, seen_classes, early_classes, late_classes, sensitivity_excluded_class=7), "diagnostics": head.diagnostics}
         logits_for_boot[vkey] = blogits["paired"]
 
     return {"objective": objective, "cone_drift": {"text": cone_t, "image": cone_i}, "variants": variants}, logits_for_boot
@@ -139,6 +139,14 @@ def _render_report(results: dict[str, Any], out_path: Path) -> None:
     out_path.write_text(text, encoding="utf8")
 
 
+def load_pilot_contract(config: dict[str, Any], seq_inputs: Path, images_dir: Path, protocol: str) -> dict[str, Any]:
+    return load_crisismmd_contracts(
+        seq_inputs, images_dir, protocol, allow_test=False, seed=int(config["seed"]),
+        split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"),
+        mnar_missing_rate=float(config.get("mnar_missing_rate", 1.0)),
+    )
+
+
 def run_pilot_f1(
     config: dict[str, Any], seq_inputs: Path, images_dir: Path, out_dir: Path, model_override: str | None = None,
     vlm: MultimodalVLM | None = None, protos_full: torch.Tensor | None = None,
@@ -153,7 +161,7 @@ def run_pilot_f1(
     device = str(config.get("device", "cuda" if torch.cuda.is_available() else "cpu"))
     use_amp = bool(config.get("use_amp", True)) and device == "cuda"
 
-    ds = load_crisismmd_contracts(seq_inputs, images_dir, config["protocol"], allow_test=False)
+    ds = load_pilot_contract(config, seq_inputs, images_dir, config["protocol"])
     vlm = vlm or MultimodalVLM(
         config["backbone"], model_override or config["model_id"], device=device,
         rank=int(config["lora_rank"]), alpha=int(config["lora_alpha"]),
@@ -167,7 +175,7 @@ def run_pilot_f1(
     write_json_atomic(out_dir / "RUN_LOCK.json", lock_start)
     prov = {
         "run_id": lock_start["run_id"], "run_fingerprint": lock_start["run_fingerprint"],
-        "git_commit": lock_start["git_commit"], "effective_deterministic": lock_start["effective_deterministic"],
+        "code_tree_sha256": lock_start["code_tree_sha256"], "git_commit": lock_start["git_commit"], "effective_deterministic": lock_start["effective_deterministic"],
         "turbo_kernels": lock_start["turbo_kernels"], "effective_use_amp": bool(use_amp),
         "dataset_manifest_sha256": ds["hashes"].get("dataset_manifest_sha256"),
         "stage_contract_sha256": ds["hashes"].get("stage_contract_sha256"),

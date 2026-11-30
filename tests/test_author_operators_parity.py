@@ -122,7 +122,7 @@ def test_run_iccv_same_bank_end_to_end_mock(tmp_path: Path, monkeypatch: pytest.
         rel = f"data_image/{prefix}_{label}_{idx}.png"
         if write_img:
             p = img_dir / rel; p.parent.mkdir(parents=True, exist_ok=True)
-            color = ((label * 31 + 17) % 250, (label * 67 + 43) % 250, (label * 97 + 71) % 250)
+            color = ((label * 31 + idx) % 250, (label * 67 + 43) % 250, (label * 97 + 71) % 250)
             Image.new("RGB", (8, 8), color=color).save(p)
         return {"sample_id": uid, "label": label, "image": rel, "text_sha256": sha256_bytes(txt.encode("utf8")), "tweet_id": tw, "image_id": im_id, "tweet_text": txt}
 

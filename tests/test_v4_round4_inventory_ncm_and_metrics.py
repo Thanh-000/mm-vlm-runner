@@ -331,7 +331,7 @@ def test_scienceqa_inventory_gate_and_pre_annotation_text_source_mode(tmp_path: 
             p.parent.mkdir(parents=True, exist_ok=True)
             Image.new("RGB", (24, 24), color=(15 * c_i, 20 * i, 80)).save(p)
             m3_rows.append({
-                "pre_image_path": f"{haz}_{i}_pre.png", "post_image_path": rel,
+                "pre_image_path": f"{haz}_{i}_pre.png", "post_image_path": rel, "pre_caption": f"Prior observation at site {c_i}-{i}",
                 "task": "Disaster Report", "ground_truth": f"DISASTER: {haz}\nDAMAGE: SecretPostReport_{c_i}_{i}.",
             })
     (m3_dir / "benchmark_release.json").write_text(json.dumps(m3_rows), encoding="utf8")
@@ -341,3 +341,10 @@ def test_scienceqa_inventory_gate_and_pre_annotation_text_source_mode(tmp_path: 
     assert any("SecretPostReport" in v["text"] for v in m3_ann["lookup"].values())
     assert all("SecretPostReport" not in v["text"] for v in m3_pre["lookup"].values())
     assert m3_ann["hashes"]["stage_contract_sha256"] != m3_pre["hashes"]["stage_contract_sha256"]
+
+
+    # Erasing a pre-caption must never substitute a file-specific pseudo-token.
+    del m3_rows[0]["pre_caption"]
+    (m3_dir / "benchmark_release.json").write_text(json.dumps(m3_rows), encoding="utf8")
+    with pytest.raises(ValueError, match="requires a pre_caption"):
+        load_benchmark_contracts("disaster_m3", m3_dir, m3_dir, "P4", text_source_mode="pre_annotation_only")

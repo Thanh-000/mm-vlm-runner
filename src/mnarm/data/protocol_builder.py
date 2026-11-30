@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from mnarm.core.io import sha256_bytes
+from mnarm.core.io import sha256_bytes, sha256_file
 from mnarm.data.crisismmd import assert_zero_split_overlap, uid_hash
 from mnarm.data.replay_and_hashes import (
     cluster_by_identity,
@@ -70,6 +70,7 @@ def build_stages_from_splits(
     mnar_missing_rate: float = 1.0,
     text_source_mode: str = "annotated_report",
     overlap_audit: dict[str, int] | None = None,
+    official_eval_splits: bool = False,
     lookup_override: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build P1-P4 continual stages & MNAR masks from cluster-disjoint train/fit/cal/dev/test splits."""
@@ -122,7 +123,8 @@ def build_stages_from_splits(
     fit_all_rows = [r for rows in fit_by_cls.values() for r in rows]
     cal_all_rows = [r for rows in cal_by_cls.values() for r in rows]
     four_audit = assert_zero_split_overlap(
-        {"fit": fit_all_rows, "cal": cal_all_rows, "dev": dev_rows_raw, "test": test_rows_raw}
+        {"fit": fit_all_rows, "cal": cal_all_rows, "dev": dev_rows_raw, "test": test_rows_raw},
+        official_eval_splits=official_eval_splits,
     )
     ov_audit = {**ov_audit, **{f"four_split_{k}": v for k, v in four_audit.items()}}
 
@@ -292,10 +294,19 @@ def build_p1_p4_contracts(
             "label": int(r["label"]),
             "text": str(r["text"]).strip(),
             "text_sha256": sha256_bytes(str(r["text"]).strip().encode("utf8")),
-            "image": Path(r["image"]),
+            "image": Path(r["image"]), "image_rel": r.get("image_rel") or Path(r["image"]).as_posix(),
         }
         for r in raw_records
     ]
+    digests: dict[Path, str] = {}
+    for source, row in zip(raw_records, norm_recs):
+        path = row["image"]
+        if path not in digests:
+            digests[path] = sha256_file(path)
+        row["partition_text_sha256"] = source.get("partition_text_sha256") or row["text_sha256"]
+        row["image_sha256"] = digests[path]
+        if source.get("image_sha256") and source["image_sha256"] != digests[path]:
+            raise ValueError(f"Image SHA mismatch for {row['uid']}")
     sp_seed = int(seed if split_seed is None else split_seed)
     tr_rows, dev_rows_raw, test_rows_raw = _group_stratified_split(norm_recs, k_cls, seed=sp_seed)
     return build_stages_from_splits(

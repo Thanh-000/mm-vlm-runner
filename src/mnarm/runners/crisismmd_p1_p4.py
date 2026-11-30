@@ -10,11 +10,11 @@ from typing import Any
 
 import torch
 
-from mnarm.core import _git_metadata, load_yaml, seed_everything, write_json_atomic
-from mnarm.data import PreprocessedTensorStore, load_crisismmd_contracts
+from mnarm.core import _git_metadata, compute_code_tree_sha256, load_yaml, seed_everything, write_json_atomic
+from mnarm.data import PreprocessedTensorStore
 from mnarm.data.replay_and_hashes import is_resume_config_and_lock_valid
 from mnarm.models import MultimodalVLM
-from mnarm.runners.pilot_f1 import run_pilot_f1
+from mnarm.runners.pilot_f1 import load_pilot_contract, run_pilot_f1
 
 DEFAULT_PROTOCOLS = ("P4", "P3", "P2", "P1")
 SUMMARY_ROWS = (
@@ -103,7 +103,7 @@ def run_crisismmd_p1_p4(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # All P1-P4 protocols share the exact train+dev lookup rows loaded under P4.
-    base_ds = load_crisismmd_contracts(seq_inputs, images_dir, "P4", allow_test=False)
+    base_ds = load_pilot_contract(config, seq_inputs, images_dir, "P4")
     vlm = vlm or MultimodalVLM(
         backbone, model_override or config["model_id"], device=device,
         rank=int(config["lora_rank"]), alpha=int(config["lora_alpha"]),
@@ -118,6 +118,7 @@ def run_crisismmd_p1_p4(
     dev_cache: dict[tuple[str, ...], torch.Tensor] = {}
 
     git_c = _git_metadata(Path(__file__).resolve().parents[3])["git_commit"]
+    code_sha = compute_code_tree_sha256(Path(__file__).resolve().parents[3])
     turbo_b = os.environ.get("MNARM_TURBO_KERNELS", "0") == "1"
     per_proto: dict[str, dict[str, Any]] = {}
     for proto in protos:
@@ -137,14 +138,14 @@ def run_crisismmd_p1_p4(
         cached_ok = None
         if resume and res_file.is_file() and lock_file.is_file():
             cand = json.loads(res_file.read_text(encoding="utf8"))
-            p_hashes = base_ds["hashes"] if proto == "P4" else load_crisismmd_contracts(seq_inputs, images_dir, proto, allow_test=False, seed=int(config["seed"]))["hashes"]
+            p_hashes = base_ds["hashes"] if proto == "P4" else load_pilot_contract(config, seq_inputs, images_dir, proto)["hashes"]
             if (
                 cand.get("schema") == "mnarm-pilot-f1-v4"
                 and cand.get("split", "dev") == "dev"
                 and is_resume_config_and_lock_valid(
                     cand.get("config", {}), proto_cfg, p_hashes, lock_file,
                     cached_provenance=cand.get("provenance"), expected_split="dev",
-                    expected_git_commit=git_c, expected_turbo=turbo_b,
+                    expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha,
                 )
             ):
                 cached_ok = cand

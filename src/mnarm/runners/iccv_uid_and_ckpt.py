@@ -124,6 +124,8 @@ def _arm_val(arms: dict[str, Any], arm: str, reg: str, key: str = "paired_f1") -
         return None
     if key == "paired_f1":
         v = rg.get("paired", {}).get("macro_f1")
+    elif key in ("text", "image", "paired"):
+        v = rg.get(key, {}).get("macro_f1")
     elif key == "view3_mean_f1":
         v = rg.get("summary", {}).get("view3_mean_f1")
     elif key == "zero_support_unimodal_recall":
@@ -153,6 +155,8 @@ def compute_factorial_contrasts(
             "lhs": f"{a1}:{r1}",
             "rhs": f"{a0}:{r0}",
             "paired_f1": pf1,
+            "macro_f1_by_view": {v: _diff(_arm_val(arms, a1, r1, v), _arm_val(arms, a0, r0, v))
+                                 for v in ("text", "image", "paired")},
             "macro_f1_7cls": _diff(_arm_val(arms, a1, r1, "macro_f1_7cls"), _arm_val(arms, a0, r0, "macro_f1_7cls")),
             "view3_mean_f1": _diff(_arm_val(arms, a1, r1, "view3_mean_f1"), _arm_val(arms, a0, r0, "view3_mean_f1")),
             "zero_support_unimodal_recall": _diff(
@@ -171,6 +175,14 @@ def compute_factorial_contrasts(
     )
     return {
         "zero_support_status": zs_status,
+        "readout_css_minus_raw": {
+            arm: _pair_contrast(arm, "zero_mnar", arm, "raw") for arm in ("tsvm", "mean")
+        },
+        "interaction_css_minus_raw_by_view": {
+            v: _diff(_diff(_arm_val(arms, "tsvm", "zero_mnar", v), _arm_val(arms, "tsvm", "raw", v)),
+                     _diff(_arm_val(arms, "mean", "zero_mnar", v), _arm_val(arms, "mean", "raw", v)))
+            for v in ("text", "image", "paired")
+        },
         "readout_gain_under_tsvm": {
             **_pair_contrast("tsvm", "zero_mnar", "tsvm", "ncm", "tsvm:zero_mnar_vs_tsvm:ncm"),
             "vs_oas_lda": _pair_contrast("tsvm", "zero_mnar", "tsvm", "oas_lda", "tsvm:zero_mnar_vs_tsvm:oas_lda"),

@@ -37,7 +37,7 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
     cfg = results["config"]
     ds_name = str(cfg.get("dataset", "crisismmd"))
     split_name = str(results.get("split", "dev"))
-    split_tag = "Confirmatory Test, Frozen CSS-CT v4" if split_name == "test" else "dev-Only, Strict Cluster-Disjoint Split"
+    split_tag = "Confirmatory Test, Frozen CSS-CT v4" if split_name == "test" else "Development Split"
     ps = results.get("protocol_stats")
     zs_tw = ps.get("zero_support_classes_by_tower", {}) if isinstance(ps, dict) else {}
     zs_lbl = str(zs_tw) if (zs_tw.get("text") or zs_tw.get("image")) else "Not Applicable (paired completed)"
@@ -63,21 +63,25 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         if not arec:
             continue
         raw_r = arec["regimes"]["raw"]
-        zn_r = arec["regimes"].get("zero_mnar") or raw_r
+        zn_r = arec["regimes"].get("zero_mnar")
         enc = arec["encoder_preservation"]
         th_t = arec["cone_drift"]["text"]["theta_deg"]
         th_i = arec["cone_drift"]["image"]["theta_deg"]
         zsu_0 = raw_r["summary"].get("zero_support_unimodal_recall")
-        zsu_1 = zn_r["summary"].get("zero_support_unimodal_recall")
+        zsu_1 = zn_r["summary"].get("zero_support_unimodal_recall") if zn_r else None
         zsu_s = f"{zsu_0*100:.1f}->{zsu_1*100:.1f}" if (zsu_0 is not None and zsu_1 is not None) else "--"
-        er_str = f"{raw_r['paired']['early_recall']*100:.1f}->{zn_r['paired']['early_recall']*100:.1f}"
+        early = raw_r["paired"].get("early_recall")
+        css_early = zn_r["paired"].get("early_recall") if zn_r else None
+        er_str = f"{early*100:.1f}->{css_early*100:.1f}" if early is not None and css_early is not None else "--"
+        css_view = f"{zn_r['summary']['view3_mean_f1']*100:.2f}" if zn_r else "--"
+        css_ece = f"{zn_r['paired']['ece']:.3f}" if zn_r else "--"
         ood_re = enc.get("unseen_prompt_reanchored_f1", enc["unseen_prompt_paired_f1"])
         r1_raw = enc["retrieval"]["i2t_r1"] * 100.0
         r1_re = enc.get("retrieval_reanchored", enc["retrieval"])["i2t_r1"] * 100.0
         lines.append(
             f"| `{arm}` | {ARM_REGIME_TAG[arm]} | {_pf1(arec, 'raw')} | {_pf1(arec, 'gr_clip')} | {_pf1(arec, 'unlab_center')} | "
             f"{_pf1(arec, 'ncm')} | {_pf1(arec, 'oas_lda')} | {_pf1(arec, 'cal_bias')} | **{_pf1(arec, 'zero_mnar')}** | "
-            f"{zn_r['summary']['view3_mean_f1']*100:.2f} | {zsu_s} | {er_str} | {zn_r['paired']['ece']:.3f} | {enc['unseen_prompt_paired_f1']*100:.2f}->{ood_re*100:.2f} | "
+            f"{css_view} | {zsu_s} | {er_str} | {css_ece} | {enc['unseen_prompt_paired_f1']*100:.2f}->{ood_re*100:.2f} | "
             f"{r1_raw:.2f}->{r1_re:.2f} | {th_t:.1f}/{th_i:.1f} |"
         )
 
@@ -95,6 +99,21 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         lines.append(f"| `tsvm` merge gain (fixed `CSS-CT` readout) | `tsvm:zero_mnar - mean:zero_mnar` | **{_df(mg_c)}** | {_df(mg_c, 'view3_mean_f1')} | {_df(mg_c, 'zero_support_unimodal_recall')} |")
         lines.append(f"| Full adapted system vs frozen `theta0` + bank | `tsvm:zero_mnar - theta0_frozen:zero_mnar` | **{_df(sy_g)}** | {_df(sy_g, 'view3_mean_f1')} | {_df(sy_g, 'zero_support_unimodal_recall')} |")
         lines.append(f"| Merge x Readout Interaction DiD | `(tsvm[CSS-NCM]) - (mean[CSS-NCM])` | **{_df(dd_g)}** | {_df(dd_g, 'view3_mean_f1')} | N/A |")
+
+        for arm, rec in fc.get("readout_css_minus_raw", {}).items():
+            lines.append(f"| CSS-CT vs raw at fixed weights | {arm}:zero_mnar - {arm}:raw | {_df(rec)} | {_df(rec, 'view3_mean_f1')} | {_df(rec, 'zero_support_unimodal_recall')} |")
+
+    subset = results.get("unseen_image_content")
+    if subset:
+        lines.append("\n## Exact-image overlap sensitivity\n")
+        lines.append(f"Retained {subset['n_retained']}/{subset['n_official']} rows after excluding images "
+                     f"present in earlier splits. Class support: {subset['support_by_class']}.")
+        lines.extend(["", "| Arm and readout | Official paired F1 (%) | Retained paired F1 (%) |", "|---|---:|---:|"])
+        for name, scores in subset["arms"].items():
+            arm, regime = name.split(":", 1)
+            retained = scores.get("paired", {}).get("macro_f1")
+            value = f"{retained*100:.2f}" if retained is not None else "--"
+            lines.append(f"| {name} | {_pf1(results['arms'][arm], regime)} | {value} |")
 
     lines.append("\n## Component Ablation (`tsvm` Fixed Bank, 0 D_cal Labels)\n")
     lines.append("| Ablation Variant | Paired F1 | Text F1 | Image F1 | 3-View Mean | ECE (P) | Early / Late Rec |")

@@ -112,6 +112,8 @@ def test_load_crisismmd_contracts_never_requires_test_when_disallowed(tmp_path: 
     assert loaded["test"] is None
     assert loaded["allow_test"] is False
     assert len(loaded["dev"]) == 1
+    assert loaded["shared_image_uids"]["dev"] == [r_dv0["sample_id"]]
+    assert "test" not in loaded["shared_image_uids"]
 
 
 def test_seed_everything_and_collision_free_tower_digest() -> None:

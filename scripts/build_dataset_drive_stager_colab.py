@@ -83,6 +83,7 @@ def build() -> None:
             """,
             cid="stage-cell-2",
         ),
+        _cell((ROOT / "src/mnarm/data/archive_ops.py").read_text(encoding="utf8"), cid="verified-transfers"),
         _cell(
             """
             import concurrent.futures, hashlib, html, json, os, re, shutil, subprocess, time, urllib.parse, urllib.request
@@ -205,85 +206,8 @@ def build() -> None:
                 if MAKE_SHAREABLE_LINKS:
                     DRIVE_SVC.permissions().create(fileId=file_id, body={"type": "anyone", "role": "reader"}, fields="id").execute()
 
-            def _lfs_batch_aria2(repo_id: str, rev: str, rel_paths: list[str] | None, dest_dir: Path) -> None:
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                req_hdrs = {"User-Agent": "Mozilla/5.0"}
-                if HF_TOKEN:
-                    req_hdrs["Authorization"] = f"Bearer {HF_TOKEN}"
-                t0 = time.perf_counter()
-                with urllib.request.urlopen(urllib.request.Request(f"https://huggingface.co/api/datasets/{repo_id}?blobs=1", headers=req_hdrs), timeout=30) as r:
-                    siblings = json.loads(r.read()).get("siblings", [])
-                meta_map = {str(s["rfilename"]): s for s in siblings}
-                want_paths = sorted(set(r.replace("\\\\", "/").lstrip("/") for r in (rel_paths if rel_paths is not None else [s["rfilename"] for s in siblings])))
-
-                lfs_items, direct_items = [], []
-                for rel in want_paths:
-                    dst = dest_dir / rel
-                    meta = meta_map.get(rel, {})
-                    lfs = meta.get("lfs")
-                    if isinstance(lfs, dict) and lfs.get("sha256") and lfs.get("size"):
-                        oid, sz = str(lfs["sha256"]), int(lfs["size"])
-                        if dst.is_file() and dst.stat().st_size == sz:
-                            continue
-                        lfs_items.append((rel, oid, sz, dst))
-                    else:
-                        if dst.is_file() and meta.get("size") and dst.stat().st_size == int(meta["size"]):
-                            continue
-                        direct_items.append((f"https://huggingface.co/datasets/{repo_id}/resolve/{rev}/{urllib.parse.quote(rel, safe='/')}", {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}, "", dst))
-
-                if lfs_items:
-                    uniq_objs = list(dict.fromkeys((o, s) for _, o, s, _ in lfs_items))
-                    actions = {}
-                    lfs_hdrs = {"Accept": "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json", "User-Agent": "git-lfs/3.4.0"}
-                    if HF_TOKEN:
-                        lfs_hdrs["Authorization"] = f"Bearer {HF_TOKEN}"
-                    for off in range(0, len(uniq_objs), 100):
-                        body = json.dumps({"operation": "download", "transfers": ["basic"], "objects": [{"oid": o, "size": s} for o, s in uniq_objs[off:off+100]]}).encode("utf8")
-                        with urllib.request.urlopen(urllib.request.Request(f"https://huggingface.co/datasets/{repo_id}.git/info/lfs/objects/batch", data=body, headers=lfs_hdrs, method="POST"), timeout=30) as r:
-                            for obj in json.loads(r.read()).get("objects", []):
-                                dl = obj.get("actions", {}).get("download", {})
-                                if dl.get("href"):
-                                    actions[str(obj["oid"])] = (str(dl["href"]), {str(k): str(v) for k, v in dl.get("header", {}).items()})
-                    for rel, oid, _, dst in lfs_items:
-                        if oid in actions:
-                            direct_items.append((actions[oid][0], actions[oid][1], oid, dst))
-                        else:
-                            direct_items.append((f"https://huggingface.co/datasets/{repo_id}/resolve/{rev}/{urllib.parse.quote(rel, safe='/')}", {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}, "", dst))
-
-                def _run_aria2_batch(items, j: int, x: int, wait_s: int, tries: int) -> None:
-                    mf_lines = []
-                    for url, hmap, oid, dst in items:
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        mf_lines.extend([url, f"  dir={dst.parent}", f"  out={dst.name}"])
-                        for hk, hv in hmap.items():
-                            mf_lines.append(f"  header={hk}: {hv}")
-                        if oid:
-                            mf_lines.append(f"  checksum=sha-256={oid}")
-                    mf = STAGE_ROOT / f"aria2_{repo_id.replace('/', '_')}.txt"
-                    mf.write_text("\\n".join(mf_lines) + "\\n", encoding="utf8")
-                    subprocess.run(["aria2c", f"--input-file={mf}", f"-j{j}", f"-x{x}", f"-s{x}", "-k1M", "--file-allocation=none", "--check-integrity=true", f"--retry-wait={wait_s}", f"--max-tries={tries}", "--auto-file-renaming=false", "--allow-overwrite=true", "--console-log-level=warn", "--summary-interval=10"], check=False)
-                    mf.unlink(missing_ok=True)
-
-                if direct_items:
-                    _run_aria2_batch(direct_items, j=32, x=8, wait_s=3, tries=4)
-                    rem_t1 = [it for it in direct_items if not it[3].is_file()]
-                    if rem_t1:
-                        print(f"  [BACKOFF] Retrying {len(rem_t1)} throttled HF files with -j6 -x2", flush=True)
-                        _run_aria2_batch(rem_t1, j=6, x=2, wait_s=5, tries=5)
-
-                missing = [it for it in direct_items if not it[3].is_file()]
-                if missing:
-                    def _dl_one(it):
-                        url, hmap, _, dst = it
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", **hmap}), timeout=60) as r:
-                            dst.write_bytes(r.read())
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
-                        for f in concurrent.futures.as_completed([pool.submit(_dl_one, m) for m in missing]):
-                            f.result()
-                tot_mb = sum(dst.stat().st_size for _, _, _, dst in direct_items if dst.is_file()) / 1e6
-                dt = max(time.perf_counter() - t0, 0.01)
-                print(f"  [CDN] {repo_id}: {len(direct_items)} files ({tot_mb:.1f} MB) in {dt:.1f}s ({tot_mb/dt:.1f} MB/s)", flush=True)
+            def _lfs_batch_aria2(repo_id, rev, rel_paths, dest_dir):
+                hf_lfs_batch_download(repo_id, rev, rel_paths, dest_dir, hf_token=HF_TOKEN)
 
             def _pack_and_upload_drive_api(src_dir: Path, tar_name: str) -> dict:
                 local_tar = STAGE_ROOT / tar_name

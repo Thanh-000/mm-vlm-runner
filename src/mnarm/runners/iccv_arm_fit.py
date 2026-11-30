@@ -271,7 +271,7 @@ def score_arm_on_split(
     precomputed_sigs: tuple[str, str] | None = None, already_loaded: bool = False,
     zero_support_by_tower: dict[str, list[int]] | None = None,
     initial_incomplete_classes: list[int] | None = None,
-    collect_uid_preds: bool = False,
+    collect_uid_preds: bool = False, sensitivity_excluded_class: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     """Score one fitted arm bundle against one evaluation split (dev or test) with cache-aware profiling."""
     cache_stats: dict[str, int] = {"cache_hits": 0, "cache_misses": 0}
@@ -290,7 +290,7 @@ def score_arm_on_split(
             zt_raw, zi_raw = proto_logits(dev_t, protos_raw, seen_classes, vlm.logit_scale), proto_logits(dev_i, protos_raw, seen_classes, vlm.logit_scale)
             cross_raw = {"text": zt_raw, "image": zi_raw, "paired": 0.5 * (zt_raw + zi_raw)}
             raw_logits = mg_clip_eval_logits(dev_t, dev_i, cross_raw, mg_heads, seen_classes, vlm.logit_scale) if mg_heads is not None else cross_raw
-            ev_kw = dict(classes=seen_classes, early_classes=early_classes, late_classes=late_classes, missing_mod_classes=initial_incomplete_classes or [], zero_support_by_tower=zero_support_by_tower)
+            ev_kw = dict(sensitivity_excluded_class=sensitivity_excluded_class, classes=seen_classes, early_classes=early_classes, late_classes=late_classes, missing_mod_classes=initial_incomplete_classes or [], zero_support_by_tower=zero_support_by_tower)
             regimes: dict[str, Any] = {}
             boot_p: dict[str, torch.Tensor] = {}
             uid_preds: dict[str, dict[str, list[int]]] = {}

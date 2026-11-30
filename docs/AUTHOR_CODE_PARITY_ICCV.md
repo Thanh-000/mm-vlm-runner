@@ -1,8 +1,8 @@
-# Verbatim Author Code Parity & Scientific Role Matrix (ICCV)
+# Baseline Implementations & Scientific Role Matrix (ICCV)
 
-This table maps every baseline integrated in `mnarm` to its official author source, preserved hyperparameters, Zero-Support MNAR (`P_train(M | y) = 0`) numerical safety guards, and exact scientific hypothesis tested.
+The following implementations apply the listed operators to shared LoRA expert deltas under the benchmark observation rules. Unit tests check selected numerical properties. Reproducing a paper score requires its original training and evaluation protocol.
 
-| Family / Method | Venue | Official Source & Commit | Verbatim Equation / Hyperparameters | MNAR Numerical Guards Applied | Hypothesis Tested in ICCV Evaluation |
+| Family / Method | Venue | Official Source & Commit | Implemented Operator / Hyperparameters | MNAR Numerical Guards Applied | Hypothesis Tested in ICCV Evaluation |
 |---|---|---|---|---|---|
 | `mean` / `exposure` / `ta_sum` | ICLR'23 | Task Arithmetic | Uniform average, active-count average, and sum of stage deltas | Active norm filter (`norm > 1e-12`) | Parameter-space scaling vs naive averaging on sparse towers |
 | `ties20` | NeurIPS'23 | TIES-Merging | Top-20% magnitude trim, sign mass election, disjoint mean | Zero-row safe denominator (`clamp_min(1)`) | Whether sign-conflict resolution fixes MNAR cross-modal imbalance |

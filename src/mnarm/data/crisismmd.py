@@ -9,7 +9,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from mnarm.core.io import sha256_bytes
+from mnarm.core.io import sha256_bytes, sha256_file
+from mnarm.data.dataset_inventory import assert_zero_split_overlap
 from mnarm.data.tensor_store import MaskedRowsDataset, PreprocessedTensorStore
 
 CRISISMMD_CLASSES = [
@@ -50,34 +51,6 @@ def uid_hash(*parts: Any) -> str:
     """Compute canonical SHA-256 sample identifier matching CrisisMMD manifests."""
     raw = json.dumps(list(parts), separators=(",", ":"), ensure_ascii=False).encode("utf8")
     return sha256_bytes(raw)
-
-
-def _row_uid(row: dict[str, Any]) -> str:
-    return str(row.get("sample_id") or row.get("uid"))
-
-
-def assert_zero_split_overlap(rows_by_split: dict[str, list[dict[str, Any]]]) -> dict[str, int]:
-    """Assert zero uid, image-path, or text-SHA overlap across every split pair."""
-    splits = sorted(k for k, v in rows_by_split.items() if v is not None)
-    uid_sets = {s: {_row_uid(r) for r in rows_by_split[s]} for s in splits}
-    img_sets = {s: {str(r["image"]) for r in rows_by_split[s] if "image" in r} for s in splits}
-    txt_sets = {s: {str(r["text_sha256"]) for r in rows_by_split[s] if "text_sha256" in r} for s in splits}
-
-    audit: dict[str, int] = {}
-    for idx_a, sp_a in enumerate(splits):
-        for sp_b in splits[idx_a + 1 :]:
-            uid_ov = len(uid_sets[sp_a] & uid_sets[sp_b])
-            img_ov = len(img_sets[sp_a] & img_sets[sp_b])
-            txt_ov = len(txt_sets[sp_a] & txt_sets[sp_b])
-            audit[f"{sp_a}_{sp_b}_uid_overlap"] = uid_ov
-            audit[f"{sp_a}_{sp_b}_image_overlap"] = img_ov
-            audit[f"{sp_a}_{sp_b}_text_overlap"] = txt_ov
-            if uid_ov or img_ov or txt_ov:
-                raise ValueError(
-                    f"Data leakage detected between {sp_a} and {sp_b}: "
-                    f"uid={uid_ov}, image={img_ov}, text_sha256={txt_ov}"
-                )
-    return audit
 
 
 def _read_crisismmd_tsv_texts(splits_zip: Path, split_name: str) -> dict[str, str]:
@@ -163,7 +136,7 @@ def load_crisismmd_contracts(
     mnar_missing_rate: float = 1.0,
     legacy_overlap_contract: bool = False,
 ) -> dict[str, Any]:
-    """Load CrisisMMD P1-P4 stage contracts with zero split leakage and hard test isolation."""
+    """Preserve official evaluation splits and expose exact-image overlap for sensitivity analysis."""
     if protocol not in ("P1", "P2", "P3", "P4"):
         raise ValueError(f"Unsupported CrisisMMD protocol: {protocol}")
 
@@ -177,15 +150,18 @@ def load_crisismmd_contracts(
     manifest = json.loads(manifest_bytes)
     plans = json.loads(plans_bytes)[protocol]
     pc = json.loads(pc_bytes)
-    overlap_audit = assert_zero_split_overlap(manifest["rows"])
 
     splits_zip = seq_inputs_dir / "splits.zip"
     active_splits = ("train", "dev", "test") if allow_test else ("train", "dev")
     texts_by_split = {sp: _read_crisismmd_tsv_texts(splits_zip, sp) for sp in active_splits}
 
     lookup: dict[str, dict[str, Any]] = {}
+    earlier_images: set[str] = set()
+    shared_image_uids: dict[str, list[str]] = {}
     for split_name in active_splits:
         tmap = texts_by_split[split_name]
+        split_images: set[str] = set()
+        shared_image_uids[split_name] = []
         for row in manifest["rows"][split_name]:
             sid = row["sample_id"]
             txt = tmap[sid]
@@ -194,8 +170,18 @@ def load_crisismmd_contracts(
             img_p = images_dir / row["image"]
             if not img_p.is_file():
                 raise FileNotFoundError(f"Missing CrisisMMD image for {split_name}: {img_p}")
+            digest = sha256_file(img_p)
+            if row.get("image_sha256") and row["image_sha256"] != digest:
+                raise ValueError(f"Image SHA mismatch on {split_name} uid={sid}")
+            row["image_sha256"] = digest
+            if digest in earlier_images:
+                shared_image_uids[split_name].append(sid)
+            split_images.add(digest)
             lookup[sid] = {"uid": sid, "label": int(row["label"]), "text": txt, "image": img_p}
 
+        earlier_images.update(split_images)
+
+    overlap_audit = assert_zero_split_overlap(manifest["rows"], official_eval_splits=True)
     dev_rows = [{"uid": r["sample_id"], "label": int(r["label"]), "mask": ["text", "image"]} for r in manifest["rows"]["dev"]]
     test_rows = (
         [{"uid": r["sample_id"], "label": int(r["label"]), "mask": ["text", "image"]} for r in manifest["rows"]["test"]]
@@ -228,7 +214,7 @@ def load_crisismmd_contracts(
                     "label": int(r["label"]),
                     "text": lookup[r["sample_id"]]["text"] if r["sample_id"] in lookup else "",
                     "text_sha256": r["text_sha256"],
-                    "image": images_dir / r["image"],
+                    "image": images_dir / r["image"], "image_rel": r["image"],
                     "image_sha256": str(r.get("image_sha256", "")),
                 }
                 for r in rows_raw
@@ -249,6 +235,7 @@ def load_crisismmd_contracts(
             class_order_seed=class_order_seed,
             mnar_missing_rate=float(mnar_missing_rate),
             overlap_audit=overlap_audit,
+            official_eval_splits=True,
             lookup_override=lookup,
         )
         dyn["hashes"] = {
@@ -258,6 +245,7 @@ def load_crisismmd_contracts(
             "partition_contract_sha256": sha256_bytes(pc_bytes),
         }
         dyn["modality_labels"], dyn["event_overlap"] = mod_lbls, ev_ov
+        dyn["shared_image_uids"] = shared_image_uids
         return dyn
     stage_plans: list[dict[str, Any]] = []
     joint_so_far: dict[str, dict[str, Any]] = {}
@@ -313,13 +301,14 @@ def load_crisismmd_contracts(
         )
 
     from mnarm.data.replay_and_hashes import compute_contract_hashes
-    leg_n = lambda rs: [{"uid": r["sample_id"], "label": int(r["label"]), "text_sha256": r["text_sha256"], "image": images_dir / r["image"], "image_sha256": str(r.get("image_sha256", "")), "group_id": r["sample_id"]} for r in rs]
+    leg_n = lambda rs: [{"uid": r["sample_id"], "label": int(r["label"]), "text_sha256": r["text_sha256"], "image": images_dir / r["image"], "image_rel": r["image"], "image_sha256": str(r.get("image_sha256", "")), "group_id": r["sample_id"]} for r in rs]
     leg_h = compute_contract_hashes(leg_n(manifest["rows"]["train"]), leg_n(manifest["rows"]["dev"]), leg_n(manifest["rows"]["test"]), stage_plans, overlap_audit, {"protocol": protocol, "legacy": True})
     return {
         "name": "crisismmd", "protocol": protocol, "allow_test": bool(allow_test), "num_classes": 8, "num_stages": 4,
         "class_names": list(CRISISMMD_CLASSES), "orig_prompts": list(ORIGINAL_PROMPTS), "unseen_prompts": list(UNSEEN_PROMPTS),
         "early_classes": [0, 3, 5] if protocol in ("P1", "P2") else [0, 1, 4, 5],
         "late_classes": [1, 2, 4, 6, 7] if protocol in ("P1", "P2") else [2, 3, 6, 7],
+        "shared_image_uids": shared_image_uids,
         "stages": stage_plans, "dev": dev_rows, "test": test_rows, "lookup": lookup, "modality_labels": mod_lbls, "event_overlap": ev_ov,
         "hashes": {"manifest_sha256": sha256_bytes(manifest_bytes), "plans_sha256": sha256_bytes(plans_bytes), "partition_contract_sha256": sha256_bytes(pc_bytes), **leg_h},
     }

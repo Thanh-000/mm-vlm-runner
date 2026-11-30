@@ -189,6 +189,7 @@ def build() -> None:
                 extract_contracts_from_a2z_zip,
                 hf_lfs_batch_download,
                 is_disaster_m3_cache_complete,
+                is_dmd_cache_complete,
                 is_incidents_vqa_cache_complete,
                 is_valid_binary_archive,
                 load_benchmark_contracts,
@@ -385,7 +386,7 @@ def build() -> None:
                 return out_dir
 
             if RUN_DMD:
-                dmd_dir = _prepare_from_link("dmd", str(DMD_ARCHIVE_URL), prepare_dmd, lambda d: any(d.rglob("*.txt")) and any(d.rglob("*.jpg")))
+                dmd_dir = _prepare_from_link("dmd", str(DMD_ARCHIVE_URL), prepare_dmd, is_dmd_cache_complete)
                 DATASET_PATHS["dmd"] = (dmd_dir, dmd_dir)
                 print("[READY] dmd:", dmd_dir, flush=True)
 

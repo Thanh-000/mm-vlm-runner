@@ -204,8 +204,7 @@ def test_complete_hashes_and_crisismmd_exposure_stats(tmp_path: Path) -> None:
         for i in range(6):
             p = tmp_path / "img" / f"{c}_{i}.jpg"
             p.parent.mkdir(parents=True, exist_ok=True)
-            if i == 0:
-                Image.new("RGB", (8, 8), color=(c * 20, 50, 90)).save(p)
+            Image.new("RGB", (8, 8), color=(c * 28, (i * 4) % 256, 100)).save(p, format="PNG")
             recs.append({"uid": f"u_{c}_{i}", "label": c, "text": f"t_{c}_{i}", "image": p})
     c0 = build_p1_p4_contracts(
         dataset_name="syn", raw_records=recs, class_names=[f"c{i}" for i in range(8)],
@@ -215,6 +214,7 @@ def test_complete_hashes_and_crisismmd_exposure_stats(tmp_path: Path) -> None:
     # 1. Image path change mutates dataset_manifest_sha256
     recs_img_mut = [dict(r) for r in recs]
     recs_img_mut[0]["image"] = tmp_path / "img" / "renamed_0.jpg"
+    recs_img_mut[0]["image"].write_bytes(recs[0]["image"].read_bytes())
     c1 = build_p1_p4_contracts(
         dataset_name="syn", raw_records=recs_img_mut, class_names=[f"c{i}" for i in range(8)],
         orig_prompts=[f"p{i}" for i in range(8)], unseen_prompts=[f"u{i}" for i in range(8)],

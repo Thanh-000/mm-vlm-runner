@@ -10,6 +10,8 @@ import os
 import shutil
 import subprocess
 import tarfile
+import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -184,91 +186,92 @@ def _lfs_batch_resolve(
     return actions
 
 
+def _matches_hub_file(path: Path, size: int, digest: str, is_lfs: bool) -> bool:
+    if not path.is_file() or path.stat().st_size != size:
+        return False
+    if is_lfs:
+        return _digest_file(path, "sha256") == digest
+    # The Git object ID includes the blob type and byte count in the digest.
+    h = hashlib.sha1(f"blob {size}\0".encode("ascii"))
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest() == digest
+
+
 def hf_lfs_batch_download(
-    repo_id: str, revision: str, rel_paths: list[str], dest_dir: Path, hf_token: str = ""
+    repo_id: str, revision: str, rel_paths: list[str] | None, dest_dir: Path, hf_token: str = ""
 ) -> None:
     """Download HF files at max CDN bandwidth via Git-LFS Batch API + aria2c -j 32."""
     tok = hf_token.strip() or os.environ.get("HF_TOKEN", "").strip()
-    need = [rel.replace("\\", "/").lstrip("/") for rel in rel_paths if not (dest_dir / rel).is_file()]
-    if not need:
+    if rel_paths == []:
         return
-
     req_hdrs = {"User-Agent": "Mozilla/5.0"}
     if tok:
         req_hdrs["Authorization"] = f"Bearer {tok}"
-    meta_by_rel: dict[str, dict[str, Any]] = {}
-    try:
-        with urllib.request.urlopen(urllib.request.Request(f"https://huggingface.co/api/datasets/{repo_id}?blobs=1", headers=req_hdrs), timeout=30) as r:
-            info = json.loads(r.read())
-        meta_by_rel = {str(s["rfilename"]): s for s in info.get("siblings", [])}
-    except Exception:
-        meta_by_rel = {}
-
-    lfs_items: list[tuple[str, str, int, Path]] = []
-    direct_items: list[tuple[str, dict[str, str], str, Path]] = []
-    for rel in need:
-        dst = dest_dir / rel
-        meta = meta_by_rel.get(rel, {})
-        lfs = meta.get("lfs")
-        if isinstance(lfs, dict) and lfs.get("sha256") and lfs.get("size"):
-            oid, sz = str(lfs["sha256"]), int(lfs["size"])
-            if dst.is_file() and dst.stat().st_size == sz:
-                continue
-            lfs_items.append((rel, oid, sz, dst))
-        else:
-            res_url = f"https://huggingface.co/datasets/{repo_id}/resolve/{revision}/{urllib.parse.quote(rel, safe='/')}"
-            direct_items.append((res_url, {"Authorization": f"Bearer {tok}"} if tok else {}, "", dst))
-
-    if lfs_items:
-        actions = _lfs_batch_resolve(repo_id, [(oid, sz) for _, oid, sz, _ in lfs_items], hf_token=tok)
-        for rel, oid, _, dst in lfs_items:
-            if oid in actions:
-                href, hmap = actions[oid]
-                direct_items.append((href, hmap, oid, dst))
-            else:
-                res_url = f"https://huggingface.co/datasets/{repo_id}/resolve/{revision}/{urllib.parse.quote(rel, safe='/')}"
-                direct_items.append((res_url, {"Authorization": f"Bearer {tok}"} if tok else {}, "", dst))
-
-    if not direct_items:
+    rev = urllib.parse.quote(revision, safe="")
+    info_url = f"https://huggingface.co/api/datasets/{repo_id}/revision/{rev}?blobs=true"
+    with urllib.request.urlopen(urllib.request.Request(info_url, headers=req_hdrs), timeout=60) as resp:
+        info = json.load(resp)
+    meta = {s["rfilename"]: s for s in info["siblings"]}
+    paths = sorted(meta if rel_paths is None else {rel.replace("\\", "/").lstrip("/") for rel in rel_paths})
+    pinned = info["sha"]
+    if len(revision) == 40 and pinned != revision:
+        raise ValueError(f"Hub returned a different revision for {repo_id}")
+    expected = {}
+    destinations = {}
+    lfs_requests = []
+    need = []
+    for rel in paths:
+        record = meta[rel]
+        lfs = record.get("lfs") or {}
+        size = int(lfs["size"] if lfs else record["size"])
+        digest = lfs["sha256"] if lfs else record["blobId"]
+        expected[rel] = (size, digest, bool(lfs))
+        destinations[rel] = _safe_target(dest_dir, rel)
+        if not _matches_hub_file(destinations[rel], *expected[rel]):
+            need.append(rel)
+            if lfs:
+                lfs_requests.append((digest, size))
+    if not need:
         return
-    if shutil.which("aria2c"):
-        def _run_batch(items: list[tuple[str, dict[str, str], str, Path]], j: int, x: int, wait_s: int, tries: int) -> None:
-            lines: list[str] = []
-            for url, hmap, oid, dst in items:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                lines.extend([url, f"  dir={dst.parent}", f"  out={dst.name}"])
-                for hk, hv in hmap.items():
-                    lines.append(f"  header={hk}: {hv}")
-                if oid:
-                    lines.append(f"  checksum=sha-256={oid}")
-            mf = dest_dir / ".aria2_lfs_manifest.txt"
-            mf.write_text("\n".join(lines) + "\n", encoding="utf8")
-            subprocess.run(
-                ["aria2c", f"--input-file={mf}", f"-j{j}", f"-x{x}", f"-s{x}", "-k1M", "--file-allocation=none",
-                 "--check-integrity=true", f"--retry-wait={wait_s}", f"--max-tries={tries}",
-                 "--auto-file-renaming=false", "--allow-overwrite=true", "--console-log-level=warn"],
-                check=False,
-            )
-            mf.unlink(missing_ok=True)
+    try:
+        actions = _lfs_batch_resolve(repo_id, lfs_requests, hf_token=tok) if lfs_requests else {}
+    except (urllib.error.URLError, TimeoutError):
+        # Public resolve URLs can remain available when the LFS batch POST is unavailable.
+        actions = {}
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest_dir) as staging:
+        stage = Path(staging)
+        requests = {}
+        lines = []
+        for i, rel in enumerate(need):
+            _, digest, is_lfs = expected[rel]
+            direct = f"https://huggingface.co/datasets/{repo_id}/resolve/{pinned}/{urllib.parse.quote(rel, safe='/')}"
+            url, headers = actions.get(digest, (direct, req_hdrs))
+            tmp = stage / str(i)
+            requests[rel] = (tmp, url, headers)
+            lines.extend([url, f"  dir={stage}", f"  out={i}"])
+            lines.extend(f"  header={k}: {v}" for k, v in headers.items())
+            if is_lfs:
+                lines.append(f"  checksum=sha-256={digest}")
+        if shutil.which("aria2c"):
+            manifest = stage / "transfers.txt"
+            manifest.write_text("\n".join(lines) + "\n", encoding="utf8")
+            subprocess.run(["aria2c", f"--input-file={manifest}", "-j32", "-x8", "-s8", "-k1M",
+                            "--check-integrity=true", "--max-tries=4", "--retry-wait=3",
+                            "--file-allocation=none", "--auto-file-renaming=false", "--console-log-level=warn"], check=False)
 
-        _run_batch(direct_items, j=32, x=8, wait_s=3, tries=4)
-        rem_t1 = [it for it in direct_items if not is_valid_binary_archive(it[3], 1)]
-        if rem_t1:
-            _run_batch(rem_t1, j=6, x=2, wait_s=5, tries=5)
-
-    rem = [(u, hmap, oid, dst) for u, hmap, oid, dst in direct_items if not dst.is_file()]
-    if rem:
-        def _dl_one(item: tuple[str, dict[str, str], str, Path]) -> None:
-            url, hmap, oid, dst = item
+        def publish(rel: str) -> None:
+            tmp, url, headers = requests[rel]
+            if not _matches_hub_file(tmp, *expected[rel]):
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as resp, tmp.open("wb") as out:
+                    shutil.copyfileobj(resp, out)
+                if not _matches_hub_file(tmp, *expected[rel]):
+                    raise ValueError(f"Pinned Hub content mismatch: {rel}")
+            dst = destinations[rel]
             dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dst.with_name(dst.name + ".partial")
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", **hmap}), timeout=60) as r:
-                tmp.write_bytes(r.read())
-            if oid and _digest_file(tmp, "sha256") != oid:
-                tmp.unlink(missing_ok=True)
-                raise ValueError(f"SHA-256 mismatch for {dst}")
             tmp.replace(dst)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
-            for fut in concurrent.futures.as_completed([pool.submit(_dl_one, it) for it in rem]):
-                fut.result()
+            list(pool.map(publish, need))

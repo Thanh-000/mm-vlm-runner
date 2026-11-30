@@ -150,6 +150,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 audit_scienceqa_mm8_inventory,
                 hf_lfs_batch_download,
                 is_disaster_m3_cache_complete,
+                is_dmd_cache_complete,
                 is_incidents_vqa_cache_complete,
                 is_valid_binary_archive,
                 load_benchmark_contracts,
@@ -278,7 +279,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 DATASET_PATHS["crisismmd"] = (SEQ_DIR, IMG_DIR)
                 print("[READY] crisismmd:", IMG_DIR, flush=True)
             if RUN_DMD or RUN_MNAR_SWEEP:
-                dmd_d = _prep_ds("dmd", str(DMD_ARCHIVE_URL), prepare_dmd, lambda d: any(d.rglob("*.txt")) and any(d.rglob("*.jpg")))
+                dmd_d = _prep_ds("dmd", str(DMD_ARCHIVE_URL), prepare_dmd, is_dmd_cache_complete)
                 DATASET_PATHS["dmd"] = (dmd_d, dmd_d)
                 print("[READY] dmd:", dmd_d, flush=True)
             if RUN_INCIDENTS_VQA:

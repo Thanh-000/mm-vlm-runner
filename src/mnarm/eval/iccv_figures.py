@@ -163,7 +163,8 @@ def _plot_encoder_preservation(backbone: str, anchor_name: str, anchor: dict[str
     ax.set_xlabel("Zero-Shot Cross-Modal Retrieval I->T R@1 (%)")
     ax.set_ylabel("Prompt-Paraphrase Transfer Paired Macro-F1 (%)")
     ax.set_title(f"{backbone} ({anchor_name}): Isometric O(d) Frame Re-Anchoring Preservation")
-    ax.legend(loc="best", frameon=True)
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(loc="best", frameon=True)
     return _save_pair(fig, fig_dir / f"fig3_encoder_preservation_pareto_{backbone}")
 
 

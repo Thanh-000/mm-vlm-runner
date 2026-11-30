@@ -16,12 +16,13 @@ def test_classification_metrics_and_7cls_exclusion() -> None:
     # Deliberately misclassify class 7 into class 0
     logits[7, 0] = 10.0
 
-    m = eval_classification_metrics(logits, labels, classes, early_classes=[0, 1, 4, 5], late_classes=[2, 3, 6, 7])
+    m = eval_classification_metrics(logits, labels, classes, early_classes=[0, 1, 4, 5], late_classes=[2, 3, 6, 7], sensitivity_excluded_class=7)
     # Accuracy = 7/8 = 0.875; Class 0 F1 = 2/3, Classes 1..6 F1 = 1.0, Class 7 F1 = 0.0
     expected_8cls = (2.0 / 3.0 + 6.0) / 8.0
     expected_7cls = (2.0 / 3.0 + 6.0) / 7.0
     assert abs(m["accuracy"] - 0.875) < 1e-6
     assert abs(m["macro_f1"] - expected_8cls) < 1e-5
+    assert eval_classification_metrics(logits, labels, classes)["macro_f1_7cls"] is None
     assert m["macro_f1_7cls"] is not None
     assert abs(m["macro_f1_7cls"] - expected_7cls) < 1e-5
     assert m["worst_class_f1"] == 0.0

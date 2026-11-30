@@ -15,12 +15,12 @@ Every model-merging claim is evaluated on the **exact same protocol, split, UIDs
 
 - **Primary Accuracy Metric:** `Paired Macro-F1` on complete dev/test splits (reported alongside `macro_f1_7cls`, `3-View Mean F1`, per-class support / `TP` / `FP` / `FN`, `ECE`, and `bECE`). Notice `missing_or_found_people` in CrisisMMD dev has `n = 4` samples, so `macro_f1_7cls` and exact support tables must accompany 8-class `Macro-F1`.
 - **Zero-Support Recovery Metric:** `zero_support_unimodal_recall` measures unseen-tower recall on classes whose training support for that tower is strictly zero (`S_m != Y_seen`).
-  - In `P3` and `P4` (`rho > 0`), `zero_support_status == "active"` and exact missing class IDs/support per stage are recorded in `stage_support_ledger`.
+  - In `P3` and `P4` (classes with zero observed support), `zero_support_status == "active"` and exact missing class IDs/support per stage are recorded in `stage_support_ledger`.
   - In `P1` and `P2` after Stage-2 delayed completion, every class has observed both modalities in `StreamingClassBank`, so `zero_support_unimodal_recall` is `None` (`Not Applicable (paired completed)`).
 
 ## 3. Separating Stream Difficulty, Training Seed Stability & Label Disagreement
 
-- **Coupled vs. Fixed Class Order:** Standard multiseed Piece 1 varies `seed` and `class_order_seed = seed` jointly (`split_seed = 11` fixed). On imbalanced CrisisMMD `P3 (rho=1)`, varying early classes changes text-only fit counts from `11,256 / 11,986` (`seed=11`) down to `2,030 / 11,986` (`seed=55`). Therefore:
+- **Coupled vs. Fixed Class Order:** Standard multiseed Piece 1 varies `seed` and `class_order_seed = seed` jointly (`split_seed = 11` fixed). In the historical manifest-only partition of imbalanced CrisisMMD `P3 (rho=1)`, varying early classes changes text-only fit counts from `11,256 / 11,986` (`seed=11`) down to `2,030 / 11,986` (`seed=55`). Therefore:
   1. Absolute F1 across coupled multiseed reflects **both** optimization variance and stream difficulty; within-stream paired contrasts (`within_stream_factorial_contrasts`) are reported strictly inside each `(seed, cell)` first before averaging.
   2. Pure training RNG variance is isolated on `CLASS_ORDER_MODE = "fixed_11"` (fixing `--class-order-seed 11` across training seeds using `--arms-subset tsvm mean theta0_frozen`).
 - **CrisisMMD Annotator-View Label Disagreement:** Primary metrics use `label` (`label_for_all_modes`) across all `2,237` dev UIDs. Post-hoc CPU stratification (`label_disagreement_analysis` from `UID_PREDICTIONS_dev.json`) decomposes the **same** predictions across `label_image == label` vs `label_image != label` (`611 / 2,237` dev samples) and `label_text == label` vs `label_text != label` (`628 / 2,237`), plus `628` / `611` vs modality-specific labels (`macro_f1_vs_label_image`, `macro_f1_vs_label_text`) so visual/text degradation is not conflated with label ambiguity.
@@ -28,10 +28,17 @@ Every model-merging claim is evaluated on the **exact same protocol, split, UIDs
 
 ## 4. Empirical Generalization & Masking Scope
 
-- **CrisisMMD Events:** All `7` CrisisMMD disaster events appear in both train and dev (`unseen_dev_events = []`). Results measure generalization to **new UIDs/clusters within seen events** unless a separate event-holdout split is run.
+- **CrisisMMD Events:** All `7` CrisisMMD disaster events appear in both train and dev (`unseen_dev_events = []`). Results measure generalization to **new UIDs within seen events** unless a separate event-holdout split is run.
 - **ScienceQA-MM8 Framing:** ScienceQA-MM8 is a **second-domain in-domain continual evaluation** on an 8-topic image-paired subset repartitioned into cluster-disjoint P1-P4 stages (not zero-shot CrisisMMD-to-ScienceQA transfer).
 - **Controlled MNAR Scope:** P3/P4 modality absence is induced by deterministic class/stage/rate masking (`P_train(m in M | y = c, stage)`), testing structured zero-support recovery rather than naturally occurring field missingness.
 
 ## 5. Dev-First Verification & Test-Freeze Governance
 
 - All model/hyperparameter/design verification MUST complete on locked `v4` `dev` runs (`CONFIRM_FREEZE_TEST = False`) with `RUN_LOCK.json` linking `run_id`, `run_fingerprint`, `code_tree_sha256`, `dataset_manifest_sha256`, and `stage_contract_sha256`. Historical pre-`v4` runs or sessions where `test` scores were inspected prior to method freeze are logged in `test_exposure_ledger` and never mixed with clean confirmatory `v4` `test` tables.
+
+
+## Exact-image sensitivity and attribution
+
+CrisisMMD retains the official dev and test rows. New fit/calibration partitions cluster exact image bytes, image paths, text digests and record groups transitively. Split locks record shared image digests where both splits were audited. The dev-only loader reads train and dev media. In the official archive, 48 of 2,237 dev rows share image bytes with train, and 68 of 2,237 test rows share image bytes with train or dev. The secondary endpoint removes these rows and uses the same predictions and the full class vocabulary. The report includes class support. This measures exact-byte overlap; re-encoded images may remain. Historical runs need aligned UID predictions or inference from the original models for this analysis. Training with the revised fit partition constitutes a new run.
+
+The secondary raw-readout comparison reports CSS-CT minus raw for Mean and TSV-M separately on each view. Their difference estimates interaction with the choice of merge. Keep the NCM-based contrasts above as the primary comparisons. All effects from previously inspected test scores are descriptive.

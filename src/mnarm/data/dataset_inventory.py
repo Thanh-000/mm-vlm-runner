@@ -12,12 +12,13 @@ from PIL import Image, ImageFile
 from mnarm.core.io import sha256_file, write_json_atomic
 
 
-def _valid_image_file(p: Path) -> bool:
+def valid_image_file(p: Path) -> bool:
     if not p.is_file() or p.stat().st_size <= 0:
         return False
     try:
         ImageFile.LOAD_TRUNCATED_IMAGES = True
         with Image.open(p) as im:
+            im.load()
             return im.width > 0 and im.height > 0
     except Exception:
         return False
@@ -58,7 +59,7 @@ def audit_scienceqa_mm8_inventory(
             missing_rows += 1
             reasons_by_class[c_key]["missing_image"] += 1
             continue
-        if not _valid_image_file(img_p):
+        if not valid_image_file(img_p):
             corrupt_rows += 1
             reasons_by_class[c_key]["corrupt_image"] += 1
             continue
@@ -68,7 +69,7 @@ def audit_scienceqa_mm8_inventory(
             "group_id": str(row["group_id"]),
             "label": int(row["label"]),
             "text": str(row["text"]),
-            "image": img_p,
+            "image": img_p, "image_rel": img_p.relative_to(base).as_posix(),
         })
 
     valid_rows = len(records)
@@ -138,7 +139,7 @@ def is_incidents_vqa_cache_complete(dest_dir: Path) -> bool:
         row = json.loads(ln)
         if row.get("dataset_source") == "incidents1m":
             img_rels.add(str(row["image_path"]).replace("\\", "/").lstrip("/"))
-    return bool(img_rels) and all((base_dir / rel).is_file() and (base_dir / rel).stat().st_size > 0 for rel in img_rels)
+    return bool(img_rels) and all(valid_image_file(base_dir / rel) for rel in img_rels)
 
 
 def is_disaster_m3_cache_complete(dest_dir: Path) -> bool:
@@ -154,4 +155,40 @@ def is_disaster_m3_cache_complete(dest_dir: Path) -> bool:
         for r in rows
         if r.get("task") == "Disaster Report" and str(r.get("post_image_path", "")).strip()
     }
-    return bool(img_rels) and all((base_dir / rel).is_file() and (base_dir / rel).stat().st_size > 0 for rel in img_rels)
+    return bool(img_rels) and all(valid_image_file(base_dir / rel) for rel in img_rels)
+
+
+def _row_uid(row: dict[str, Any]) -> str:
+    return str(row.get("sample_id") or row.get("uid"))
+
+
+def assert_zero_split_overlap(rows_by_split: dict[str, list[dict[str, Any]]], *, official_eval_splits: bool = False) -> dict[str, int]:
+    """Reject shared identities. For official dev/test rows, report exact-image overlap separately."""
+    splits = sorted(k for k, v in rows_by_split.items() if v is not None)
+    uid_sets = {s: {_row_uid(r) for r in rows_by_split[s]} for s in splits}
+    img_sets = {s: {str(r["image"]) for r in rows_by_split[s] if "image" in r} for s in splits}
+    txt_sets = {s: {str(r["text_sha256"]) for r in rows_by_split[s] if "text_sha256" in r} for s in splits}
+
+    img_hashes = {s: {r["image_sha256"] for r in rows_by_split[s] if r.get("image_sha256")} for s in splits}
+    for sp in splits:
+        if len(uid_sets[sp]) != len(rows_by_split[sp]) or "None" in uid_sets[sp]:
+            raise ValueError(f"Duplicate or missing sample identifier in {sp}")
+    audit: dict[str, int] = {}
+    for idx_a, sp_a in enumerate(splits):
+        for sp_b in splits[idx_a + 1 :]:
+            uid_ov = len(uid_sets[sp_a] & uid_sets[sp_b])
+            img_ov = len(img_sets[sp_a] & img_sets[sp_b])
+            txt_ov = len(txt_sets[sp_a] & txt_sets[sp_b])
+            audit[f"{sp_a}_{sp_b}_uid_overlap"] = uid_ov
+            audit[f"{sp_a}_{sp_b}_image_overlap"] = img_ov
+            audit[f"{sp_a}_{sp_b}_text_overlap"] = txt_ov
+            content_ov = len(img_hashes[sp_a] & img_hashes[sp_b])
+            if img_hashes[sp_a] and img_hashes[sp_b]:
+                audit[f"{sp_a}_{sp_b}_image_sha256_overlap"] = content_ov
+            keep_official = official_eval_splits and bool({sp_a, sp_b} & {"dev", "test"})
+            if uid_ov or img_ov or txt_ov or (content_ov and not keep_official):
+                raise ValueError(
+                    f"Data leakage detected between {sp_a} and {sp_b}: "
+                    f"uid={uid_ov}, image={img_ov}, text_sha256={txt_ov}, image_sha256={content_ov}"
+                )
+    return audit

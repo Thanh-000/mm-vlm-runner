@@ -7,7 +7,7 @@ from typing import Any
 import torch
 
 
-def _cls_scores(preds: list[int], targets: list[int], classes: list[int]) -> dict[str, Any]:
+def _cls_scores(preds: list[int], targets: list[int], classes: list[int], *, fixed_classes: bool = False) -> dict[str, Any]:
     k = len(classes)
     if not preds:
         return {"n": 0, "macro_f1": None, "accuracy": None, "present_classes": 0, "support_by_class": {str(c): 0 for c in classes}}
@@ -19,7 +19,7 @@ def _cls_scores(preds: list[int], targets: list[int], classes: list[int]) -> dic
     tp = cm.diag().double()
     den = (cm.sum(dim=0) + supp).double()
     present = [i for i in range(k) if supp[i] > 0]
-    f1s = [float(2.0 * tp[i] / den[i]) if den[i] > 0 else 0.0 for i in present]
+    f1s = [float(2.0 * tp[i] / den[i]) if den[i] > 0 else 0.0 for i in (range(k) if fixed_classes else present)]
     acc = float((cm.diag().sum() / max(int(cm.sum().item()), 1)).item())
     return {
         "n": int(len(preds)),
@@ -113,3 +113,25 @@ def evaluate_predictions_by_disagreement(
         if rec:
             arms_out[arm_reg] = rec
     return {"counts": meta, "arms": arms_out}
+
+def evaluate_unseen_image_content(
+    predictions: dict[str, dict[str, list[int]]], rows: list[dict[str, Any]],
+    shared_uids: list[str], classes: list[int],
+) -> dict[str, Any]:
+    """Sensitivity of the official split to excluding images seen in earlier splits."""
+    excluded = set(shared_uids)
+    keep = [i for i, r in enumerate(rows) if r["uid"] not in excluded]
+    targets = [int(rows[i]["label"]) for i in keep]
+    arms = {}
+    for arm, views in predictions.items():
+        arms[arm] = {}
+        for view, pred in views.items():
+            if len(pred) != len(rows):
+                raise ValueError(f"Unaligned predictions for {arm}/{view}")
+            arms[arm][view] = _cls_scores([pred[i] for i in keep], targets, classes, fixed_classes=True)
+    return {
+        "n_official": len(rows), "n_excluded": len(rows) - len(keep), "n_retained": len(keep),
+        "support_by_class": {str(c): targets.count(c) for c in classes},
+        "excluded_uids": [r["uid"] for r in rows if r["uid"] in excluded],
+        "macro_f1_classes": classes, "arms": arms,
+    }

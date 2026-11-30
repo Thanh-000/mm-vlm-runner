@@ -13,7 +13,7 @@ from mnarm.core.io import sha256_bytes
 
 
 def cluster_by_identity(records: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Group records sharing group_id, image path, or text_sha256 via transitive union-find."""
+    """Group records sharing group_id, image path, exact image bytes, or text_sha256 via transitive union-find."""
     n = len(records)
     parent = list(range(n))
 
@@ -30,12 +30,15 @@ def cluster_by_identity(records: list[dict[str, Any]]) -> list[list[dict[str, An
 
     seen_gid: dict[str, int] = {}
     seen_img: dict[str, int] = {}
+    seen_content: dict[str, int] = {}
     seen_txt: dict[str, int] = {}
     for idx, rec in enumerate(records):
         gid = str(rec["group_id"])
         img_k = str(Path(rec["image"]))
-        txt_k = str(rec["text_sha256"])
-        for mp, key in ((seen_gid, gid), (seen_img, img_k), (seen_txt, txt_k)):
+        txt_k = str(rec.get("partition_text_sha256") or rec["text_sha256"])
+        for mp, key in ((seen_gid, gid), (seen_img, img_k), (seen_txt, txt_k), (seen_content, rec.get("image_sha256"))):
+            if not key:
+                continue
             if key in mp:
                 _union(idx, mp[key])
             else:
@@ -168,7 +171,7 @@ def compute_contract_hashes(
                 str(r["uid"]),
                 int(r["label"]),
                 str(r["text_sha256"]),
-                Path(r["image"]).as_posix(),
+                str(r.get("image_rel") or Path(r["image"]).as_posix()),
                 str(r.get("group_id", "")),
                 str(r.get("image_sha256", "")),
             )
