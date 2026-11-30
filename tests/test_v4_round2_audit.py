@@ -9,6 +9,9 @@ from pathlib import Path
 import torch
 from PIL import Image
 
+from mnarm.runners.iccv_report import SEQ_ORACLE_ARMS
+from mnarm.methods import ALL_MERGE_METHODS
+from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.data.crisismmd import CRISISMMD_CLASSES
 from mnarm.data.protocol_builder import build_p1_p4_contracts, build_stages_from_splits
 from mnarm.data.replay_and_hashes import compute_contract_hashes
@@ -22,7 +25,6 @@ from tests.test_v4_hygiene_and_controls import _DummyVLMForV4
 
 
 def test_strict_resume_rejects_revision_weight_decay_hparams_and_stage_hash(tmp_path: Path) -> None:
-    from mnarm.core.determinism import compute_run_fingerprint
 
     valid_j = tmp_path / "ICCV_PROTOCOL_RESULTS.json"
     lock_j = tmp_path / "RUN_LOCK.json"
@@ -42,8 +44,8 @@ def test_strict_resume_rejects_revision_weight_decay_hparams_and_stage_hash(tmp_
                 "provenance": {"run_id": "rid_r2", "run_fingerprint": fp, **hashes},
                 "ablation_tsvm": {"css_raw_frame": {}},
                 "arms": {
-                    "seq_magmax": {}, "seq_tower_ce": {}, "theta0_frozen": {},
-                    "tsvm": {"regimes": {"raw": {"paired": {"balanced_ece": 0.1}}, "ncm": {}, "oas_lda": {}, "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}}}},
+                    **{a: {"regimes": {"raw": {"paired": {"macro_f1": 0.6}}}} for a in (*ALL_MERGE_METHODS, *SEQ_ORACLE_ARMS)},
+                    "tsvm": {"regimes": {"raw": {"paired": {"balanced_ece": 0.1, "macro_f1": 0.6}}, "ncm": {}, "oas_lda": {}, "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}}}},
                 },
             }
         ),
@@ -77,11 +79,12 @@ def test_supplementary_rejects_disjoint_per_method_cells_across_pieces(tmp_path:
         if mg_f1 is not None:
             arms["mg_clip"] = {"regimes": {"raw": {"paired": {"macro_f1": mg_f1, "early_recall": 0.4}, "summary": {"view3_mean_f1": mg_f1}}}}
         rid = f"rid_{ds}_{bb}_{pr}_{seed_v}_{int(round(mnar_r * 100))}"
-        fp = f"fp_{rid}_test"
         dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": f"s_{ds}_{pr}_{int(round(mnar_r * 100))}"}
+        cfg = {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_v, "class_order_seed": seed_v, "mnar_missing_rate": mnar_r}
+        fp = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
         path.write_text(json.dumps({
             "schema": "mnarm-iccv-protocol-v4", "split": "test",
-            "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_v, "mnar_missing_rate": mnar_r},
+            "config": cfg,
             "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
             "arms": arms,
         }), encoding="utf8")

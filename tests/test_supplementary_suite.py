@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.data import build_p1_p4_contracts, load_benchmark_contracts
 from mnarm.runners.iccv_supplementary import merge_supplementary_zips, write_supplementary_suite
 
@@ -90,11 +91,12 @@ def test_scienceqa_mm8_loader_and_supplementary_aggregator(tmp_path: Path) -> No
                 regs["cal_bias"] = {"paired": {"macro_f1": 0.55 + boost, "early_recall": 0.32}, "summary": {"view3_mean_f1": 0.48}}
             arms[arm] = {"regimes": regs}
         rid = f"rid_{ds_name}_{bb}_{pr}_{seed_val}_{int(round(mnar_r * 100))}"
-        fp = f"fp_{rid}_test"
         dh = {"dataset_manifest_sha256": f"m_{ds_name}", "stage_contract_sha256": f"s_{ds_name}_{pr}_{int(round(mnar_r * 100))}"}
+        cfg = {"dataset": ds_name, "backbone": bb, "protocol": pr, "seed": seed_val, "class_order_seed": seed_val, "mnar_missing_rate": mnar_r}
+        fp = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
         path.write_text(json.dumps({
             "schema": "mnarm-iccv-protocol-v4", "split": "test",
-            "config": {"dataset": ds_name, "backbone": bb, "protocol": pr, "seed": seed_val, "mnar_missing_rate": mnar_r},
+            "config": cfg,
             "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
             "arms": arms,
         }), encoding="utf8")
@@ -191,11 +193,12 @@ def test_merge_supplementary_zips_combines_part_a_and_part_b(tmp_path: Path) -> 
             for arm in ("opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax", "seq_ft", "seq_magmax", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle")
         }
         rid = f"rid_{ds}_{bb}_{pr}_{seed_val}_{int(round(mnar_r * 100))}"
-        fprint = f"fp_{rid}_test"
         dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": f"s_{ds}_{pr}_{int(round(mnar_r * 100))}"}
+        cfg = {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_val, "class_order_seed": seed_val, "mnar_missing_rate": mnar_r}
+        fprint = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
         fp.write_text(json.dumps({
             "schema": "mnarm-iccv-protocol-v4", "split": "test",
-            "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_val, "mnar_missing_rate": mnar_r},
+            "config": cfg,
             "provenance": {"run_id": rid, "run_fingerprint": fprint, "git_commit": "mock_commit_v4", **dh},
             "arms": arms,
         }), encoding="utf8")

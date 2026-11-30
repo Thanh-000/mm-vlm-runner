@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -14,16 +15,26 @@ import torch
 from mnarm.core import _git_metadata, build_run_lock, compute_code_tree_sha256, load_yaml, seed_everything, write_json_atomic
 from mnarm.data import PreprocessedTensorStore, load_benchmark_contracts
 from mnarm.data.replay_and_hashes import is_resume_config_and_lock_valid
-from mnarm.methods import PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
+from mnarm.methods import ALL_MERGE_METHODS, PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
 from mnarm.models import MultimodalVLM
 from mnarm.runners.iccv_eval import evaluate_protocol_splits
-from mnarm.runners.iccv_report import render_protocol_report, write_ecosystem_master_summary, write_same_bank_suite_outputs
+from mnarm.runners.iccv_report import SEQ_ORACLE_ARMS, render_protocol_report, write_ecosystem_master_summary, write_same_bank_suite_outputs
 from mnarm.runners.iccv_trajectory import record_stage_dev_snapshot, summarize_stage_trajectory
 from mnarm.runners.iccv_uid_and_ckpt import accumulate_stage_bank, cached_base0_features
 from mnarm.runners.stage_ops import collect_masked_cal_bundle, collect_train_features_by_modality, train_lora_stage
 
 _cached_base0_features = cached_base0_features
 _accumulate_stage_bank = accumulate_stage_bank
+
+
+def _requested_arms(config: dict[str, Any]) -> set[str]:
+    available = set(ALL_MERGE_METHODS) | set(SEQ_ORACLE_ARMS)
+    if not config.get("include_mg_clip", True):
+        available.remove("mg_clip")
+    selected = set(config.get("arms_subset") or available)
+    if selected - available:
+        raise ValueError(f"Unknown or disabled arms: {sorted(selected - available)}")
+    return selected
 
 
 def run_single_protocol_same_bank(
@@ -50,6 +61,9 @@ def run_single_protocol_same_bank(
         split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=float(config.get("mnar_missing_rate", 1.0)),
         text_source_mode=str(config.get("text_source_mode", "annotated_report")),
     )
+    _requested_arms(config)
+    if allow_test and not ds.get("test"):
+        raise ValueError("Confirmatory evaluation requires a nonempty test split")
     repo_root = Path(__file__).resolve().parents[3]
     lock_cfg = {**config, "use_amp": bool(config.get("use_amp", True)), "allow_test": allow_test, **({"method_freeze": "CSS-CT-v4"} if allow_test else {})}
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -63,6 +77,7 @@ def run_single_protocol_same_bank(
         "has_uid_predictions": True,
         "dataset_manifest_sha256": ds["hashes"].get("dataset_manifest_sha256"),
         "stage_contract_sha256": ds["hashes"].get("stage_contract_sha256"),
+        "exposure_schedule_sha256": ds["hashes"].get("exposure_schedule_sha256"),
     }
     arms_subset = {str(a) for a in config["arms_subset"]} if config.get("arms_subset") else None
     want = lambda a: arms_subset is None or a in arms_subset
@@ -220,14 +235,12 @@ def _is_v21_valid(
         return None
     cached_p = json.loads(p_json.read_text(encoding="utf8"))
     arms, tsvm_rg = cached_p.get("arms", {}), cached_p.get("arms", {}).get("tsvm", {}).get("regimes", {})
-    cfg_sub = expected_cfg.get("arms_subset") if expected_cfg is not None else cached_p.get("config", {}).get("arms_subset")
-    sub = {str(a) for a in cfg_sub} if cfg_sub else None
-    req_full = (sub is None)
+    requested = _requested_arms(expected_cfg if expected_cfg is not None else cached_p.get("config", {}))
+    raw_scores = [arms.get(a, {}).get("regimes", {}).get("raw", {}).get("paired", {}).get("macro_f1") for a in requested]
     ok = (
         cached_p.get("schema") == "mnarm-iccv-protocol-v4"
         and (expected_split is None or cached_p.get("split") == expected_split)
-        and (not req_full or ("seq_magmax" in arms and "seq_tower_ce" in arms and "theta0_frozen" in arms))
-        and (sub is None or sub.issubset(set(arms.keys())))
+        and all(isinstance(v, (int, float)) and math.isfinite(v) and 0 <= v <= 1 for v in raw_scores)
         and ("tsvm" not in arms or (
             "css_raw_frame" in cached_p.get("ablation_tsvm", {})
             and "ncm" in tsvm_rg and "oas_lda" in tsvm_rg
@@ -260,6 +273,9 @@ def run_iccv_same_bank(
     out_dir.mkdir(parents=True, exist_ok=True)
     ds_name, seed_i, mnar_r, txt_mode = str(config.get("dataset", "crisismmd")), int(config.get("seed", 11)), float(config.get("mnar_missing_rate", 1.0)), str(config.get("text_source_mode", "annotated_report"))
     base_ds = load_benchmark_contracts(ds_name, seq_inputs, images_dir, "P4", allow_test=allow_test, seed=seed_i, split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=mnar_r, text_source_mode=txt_mode)
+    _requested_arms(config)
+    if allow_test and not base_ds.get("test"):
+        raise ValueError("Confirmatory evaluation requires a nonempty test split")
     eff_rev = None if model_override else config.get("revision")
     vlm = vlm or MultimodalVLM(backbone, model_override or config["model_id"], device=device, rank=int(config["lora_rank"]), alpha=int(config["lora_alpha"]), revision=eff_rev, local_files_only=bool(model_override))
     protos_full, unseen_protos = vlm.encode_prompts(base_ds["orig_prompts"]), vlm.encode_prompts(base_ds["unseen_prompts"])
@@ -281,7 +297,10 @@ def run_iccv_same_bank(
                 per_proto_test[p] = c_tst
         else:
             per_proto[p] = run_single_protocol_same_bank(pcfg, seq_inputs, images_dir, p_out, vlm, protos_full, unseen_protos, store, dev_cache, base0_cache=base0_cache, confirm_freeze=allow_test)
-            if allow_test and (loaded_t := _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha)):
+            if allow_test:
+                loaded_t = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha)
+                if loaded_t is None:
+                    raise RuntimeError(f"{p}: confirmatory test result is missing or failed validation in {p_out}")
                 per_proto_test[p] = loaded_t
         if write_suite:
             write_same_bank_suite_outputs(config, per_proto, out_dir, split_name="dev")

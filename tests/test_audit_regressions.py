@@ -12,6 +12,7 @@ import torch
 from PIL import Image
 from torch import nn
 
+from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.core.determinism import build_run_lock
 from mnarm.core.io import sha256_bytes
 from mnarm.data.crisismmd import CRISISMMD_CLASSES, load_crisismmd_contracts, uid_hash
@@ -242,11 +243,13 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
     # Balanced Piece 1 intersects datasets/backbones/protocols across seeds
     def _write_locked_p1(p: Path, ds_n: str, s: int, val: float) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
-        rid, fp = f"rid_{ds_n}_{s}", f"fp_{ds_n}_{s}"
+        rid = f"rid_{ds_n}_{s}"
         dh = {"dataset_manifest_sha256": f"m_{ds_n}", "stage_contract_sha256": f"s_{ds_n}_P4"}
+        cfg = {"dataset": ds_n, "backbone": "clip_b16", "protocol": "P4", "seed": s, "class_order_seed": s}
+        fp = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
         p.write_text(json.dumps({
             "schema": "mnarm-iccv-protocol-v4", "split": "test",
-            "config": {"dataset": ds_n, "backbone": "clip_b16", "protocol": "P4", "seed": s},
+            "config": cfg,
             "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
             "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}, "zero_mnar": {"paired": {"macro_f1": val}, "summary": {"view3_mean_f1": val}}}}},
         }), encoding="utf8")
@@ -273,14 +276,14 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
                 d_tmp = json.loads(p_out.read_text(encoding="utf8"))
                 d_tmp["config"]["protocol"] = pr
                 d_tmp["provenance"]["run_id"] = f"rid_{ds_n}_{pr}_{s}"
-                d_tmp["provenance"]["run_fingerprint"] = f"fp_{ds_n}_{pr}_{s}"
                 d_tmp["provenance"]["stage_contract_sha256"] = f"s_{ds_n}_{pr}"
-                p_out.write_text(json.dumps(d_tmp), encoding="utf8")
                 lk_p = p_out.parent / "RUN_LOCK.json"
                 lk_tmp = json.loads(lk_p.read_text(encoding="utf8"))
                 lk_tmp["run_id"] = f"rid_{ds_n}_{pr}_{s}"
-                lk_tmp["run_fingerprint"] = f"fp_{ds_n}_{pr}_{s}"
                 lk_tmp["dataset_hashes"]["stage_contract_sha256"] = f"s_{ds_n}_{pr}"
+                fp = compute_run_fingerprint(d_tmp["config"], lk_tmp["dataset_hashes"], git_commit=lk_tmp["git_commit"], turbo_kernels=False)
+                d_tmp["provenance"]["run_fingerprint"] = lk_tmp["run_fingerprint"] = fp
+                p_out.write_text(json.dumps(d_tmp), encoding="utf8")
                 lk_p.write_text(json.dumps(lk_tmp), encoding="utf8")
     p1_full = _summarize_piece1(ms_root, tmp_path)
     assert p1_full["balanced"] is True and p1_full["n_common_cells"] == 8 and p1_full["is_complete_4_protocols"] is True

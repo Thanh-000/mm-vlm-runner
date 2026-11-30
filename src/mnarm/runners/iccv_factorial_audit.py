@@ -14,7 +14,7 @@ from mnarm.core.io import sha256_bytes, write_json_atomic
 from mnarm.data.crisismmd import CRISISMMD_CLASSES
 from mnarm.data.protocol_builder import build_stages_from_splits
 from mnarm.runners.iccv_uid_and_ckpt import compute_stream_exposure_stats
-from mnarm.runners.provenance_audit import verify_v4_protocol_artifact
+from mnarm.runners.protocol_validation import class_order_seed_used, verify_v4_protocol_artifact
 
 
 def _read_manifest_from_tar(tar_path: Path) -> dict[str, Any]:
@@ -74,10 +74,6 @@ def _pf1(rec: dict[str, Any], arm: str, reg: str) -> float | None:
     return float(v) * 100.0 if v is not None else None
 
 
-def _is_verified_v4_dev(d: dict[str, Any], lk: dict[str, Any] | None) -> bool:
-    return verify_v4_protocol_artifact(d, lk, expected_split="dev", check_fingerprint=True) == []
-
-
 def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool = True) -> dict[str, Any]:
     """Extract matched within-cell dev-ONLY 2x2 factorial contrasts with deduplication and strict provenance gates."""
     tier_rows: dict[str, list[dict[str, Any]]] = {"v4_verified": [], "legacy_pre_v4_complete_cluster_disjoint": [], "legacy_pre_v4_crisismmd_plans_overlap": []}
@@ -123,7 +119,7 @@ def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool 
             lk = locks.get(dkey)
             dh = (lk or {}).get("dataset_hashes", {})
             if d.get("schema") == "mnarm-iccv-protocol-v4":
-                if not _is_verified_v4_dev(d, lk):
+                if verify_v4_protocol_artifact(d, lk, expected_split="dev", rel_path=f"{dkey}/ICCV_PROTOCOL_RESULTS.json"):
                     quarantined_v4.append(f"{src.name}::{dkey}")
                     continue
                 tier = "v4_verified"
@@ -137,7 +133,7 @@ def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool 
             cell_key = (
                 tier, str(cfg.get("dataset", "crisismmd")), str(cfg.get("backbone", "")),
                 str(cfg.get("protocol", "")).upper(), int(cfg.get("seed", 11)),
-                int(cfg.get("class_order_seed", cfg.get("seed", 11))),
+                class_order_seed_used(cfg),
                 round(float(cfg.get("mnar_missing_rate", 1.0)), 8),
                 tuple(sorted(str(a) for a in cfg["arms_subset"])) if cfg.get("arms_subset") else None,
             )

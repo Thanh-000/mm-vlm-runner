@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from mnarm.core import write_json_atomic
+from mnarm.core.determinism import comparison_mismatches
 from mnarm.eval import generate_iccv_suite_figures
 from mnarm.methods import ALL_MERGE_METHODS
 from mnarm.runners.iccv_master_table import write_ecosystem_master_summary
@@ -150,15 +151,8 @@ def write_same_bank_suite_outputs(
         and str(per_proto[p].get("config", {}).get("backbone", backbone)).lower() == backbone.lower()
         for p in protos
     )
-    sigs = {
-        (
-            per_proto[p].get("config", {}).get("seed"),
-            per_proto[p].get("config", {}).get("class_order_seed", per_proto[p].get("config", {}).get("seed")),
-            round(float(per_proto[p].get("config", {}).get("mnar_missing_rate", 1.0)), 8),
-        )
-        for p in protos
-    }
-    unique_4 = p_ident_ok and len(sigs) <= 1 and (not rids or len(set(rids)) == len(protos)) and (not shas or len(set(shas)) == len(protos))
+    mismatches = comparison_mismatches(per_proto.values())
+    unique_4 = p_ident_ok and not mismatches and (not rids or len(set(rids)) == len(protos)) and (not shas or len(set(shas)) == len(protos))
     stream_complete_4 = bool(complete_4 and unique_4)
     cov_str = f"{sum(1 for p in ('P1', 'P2', 'P3', 'P4') if p in protos)}/4 protocol ({','.join(protos)})"
     hdr_cols = " | ".join(f"{p} (Raw / +NCM / +cal / **CSS-CT**)" for p in protos)
@@ -167,7 +161,9 @@ def write_same_bank_suite_outputs(
     lines = [
         f"# ICCV Same-Bank Summary — {ds_name} {backbone} ({split_hdr})\n",
         f"- **Protocols:** `{', '.join(protos)}` (`{cov_str}`) | **Zero `D_cal` labels & O(|Y|d + d^2) moments** in `CSS-CT` (`zero_mnar`)",
-        "- **Protocol Schedule & Exposure Note:** `P1/P2` (Delayed Completion) use class schedule `[3,0,3,2]` with Stage-1 UIDs re-observed paired at Stage 2 (`21,569` fit observations on `11,986` unique CrisisMMD UIDs; bank deduplicated via `bank_new_mod`), whereas `P3/P4` (Persistent Zero-Support MNAR) use `[2,2,2,2]` with `11,986` single-pass fit observations. Missingness-rate causal attribution at fixed `[2,2,2,2]` schedule and fixed `1x` observations is isolated by Piece 3 (`P3/P4` `rho` sweep `0%..100%`).\n",
+        "- P1/P2 re-observe Stage-1 examples at Stage 2. P3/P4 use single-pass fit observations. "
+        "Per-protocol counts are recorded in protocol_stats. The separate severity sweep checks whether exposure matches across rates.\n",
+        *(["Aggregation withheld for differences in " + ", ".join(mismatches) + ".\n"] if mismatches else []),
         f"| Arm | {hdr_cols} | {mean_hdr} |",
         f"|---|{sep_cols}|---:|",
     ]
@@ -255,7 +251,8 @@ def write_same_bank_suite_outputs(
     ]) + "\n"
     (out_dir / f"ICCV_SAME_BANK_{backbone}{suf}_TABLE.tex").write_text(tex_body, encoding="utf8")
 
-    fig_paths = generate_iccv_suite_figures(config, per_proto, out_dir / ("figures_test" if is_test else "figures"))
+    fig_paths = generate_iccv_suite_figures(config, per_proto, out_dir / ("figures_test" if is_test else "figures"),
+                                           comparable_protocols=unique_4)
     payload = {
         "schema": "mnarm-iccv-same-bank-v4",
         "backbone": backbone,
@@ -263,6 +260,7 @@ def write_same_bank_suite_outputs(
         "allow_test": bool(is_test),
         "protocol_coverage": cov_str,
         "is_complete_4_protocols": stream_complete_4,
+        "mismatched_fields": mismatches,
         "cell_provenance_ledger": ledger,
         "per_method_p1_p4": per_method_p1_p4,
         "method_coverage": method_coverage,

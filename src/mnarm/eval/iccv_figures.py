@@ -62,7 +62,7 @@ def _plot_regimes(backbone: str, per_proto: dict[str, dict[str, Any]], fig_dir: 
         xs, ys = [], []
         for idx, arm in enumerate(order):
             vals = [per_proto[p]["arms"][arm]["regimes"][reg]["paired"]["macro_f1"] * 100.0 for p in protos if arm in per_proto[p]["arms"] and reg in per_proto[p]["arms"][arm]["regimes"]]
-            if vals:
+            if len(vals) == len(protos):
                 xs.append(sum(vals) / len(vals))
                 ys.append(idx)
         if xs:
@@ -71,7 +71,7 @@ def _plot_regimes(backbone: str, per_proto: dict[str, dict[str, Any]], fig_dir: 
     for idx, arm in enumerate(order):
         r_raw = [per_proto[p]["arms"][arm]["regimes"]["raw"]["paired"]["macro_f1"] * 100.0 for p in protos if arm in per_proto[p]["arms"] and "raw" in per_proto[p]["arms"][arm]["regimes"]]
         r_our = [per_proto[p]["arms"][arm]["regimes"]["zero_mnar"]["paired"]["macro_f1"] * 100.0 for p in protos if arm in per_proto[p]["arms"] and "zero_mnar" in per_proto[p]["arms"][arm]["regimes"]]
-        if r_raw and r_our:
+        if len(r_raw) == len(r_our) == len(protos):
             x0, x1 = sum(r_raw) / len(r_raw), sum(r_our) / len(r_our)
             ax.plot([x0, x1], [idx, idx], color="#0072B2" if x1 >= x0 else "#D55E00", linewidth=2.0, alpha=0.75, zorder=2)
 
@@ -202,7 +202,8 @@ def _plot_ablation_bootstrap(backbone: str, anchor_name: str, anchor: dict[str, 
     return _save_pair(fig, fig_dir / f"fig4_ablation_bootstrap_{backbone}")
 
 
-def generate_iccv_suite_figures(config: dict[str, Any], per_proto: dict[str, dict[str, Any]], fig_dir: Path) -> list[Path]:
+def generate_iccv_suite_figures(config: dict[str, Any], per_proto: dict[str, dict[str, Any]], fig_dir: Path,
+                               *, comparable_protocols: bool = True) -> list[Path]:
     """Generate 4 multi-format (PNG 300 DPI + PDF) ICCV diagnostic figures from Same-Bank results."""
     if not per_proto:
         return []
@@ -211,7 +212,11 @@ def generate_iccv_suite_figures(config: dict[str, Any], per_proto: dict[str, dic
     backbone = str(config["backbone"])
     anchor_name, anchor = _anchor_proto(per_proto)
     paths: list[Path] = []
-    paths.extend(_plot_regimes(backbone, per_proto, fig_dir))
+    if comparable_protocols:
+        paths.extend(_plot_regimes(backbone, per_proto, fig_dir))
+    else:
+        for ext in ("png", "pdf"):
+            (fig_dir / f"fig1_same_bank_regimes_{backbone}.{ext}").unlink(missing_ok=True)
     paths.extend(_plot_mnar_hubness(backbone, anchor_name, anchor, fig_dir))
     paths.extend(_plot_encoder_preservation(backbone, anchor_name, anchor, fig_dir))
     paths.extend(_plot_ablation_bootstrap(backbone, anchor_name, anchor, fig_dir))

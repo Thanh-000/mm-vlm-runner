@@ -14,6 +14,9 @@ import torch
 from PIL import Image
 from torch import nn
 
+from mnarm.runners.iccv_report import SEQ_ORACLE_ARMS
+from mnarm.methods import ALL_MERGE_METHODS
+from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.data.crisismmd import CRISISMMD_CLASSES, load_crisismmd_contracts, uid_hash
 from mnarm.data.protocol_builder import build_p1_p4_contracts, build_stages_from_splits
 from mnarm.data.tensor_store import PreprocessedTensorStore
@@ -285,7 +288,6 @@ def test_rng_isolation_mask_cache_ablation_and_strict_resume(tmp_path: Path) -> 
     assert ab_map["css_raw_frame"] == ("conjugate_bayes", "marginal_epistemic", False)
     assert ab_map["none_vmf"][2] is True and ab_map["hybrid_vmf"][2] is True
 
-    from mnarm.core.determinism import _git_metadata, compute_run_fingerprint
     valid_j = tmp_path / "ICCV_PROTOCOL_RESULTS.json"
     lock_j = tmp_path / "RUN_LOCK.json"
     cfg = {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": 11, "split_seed": 11, "class_order_seed": 11, "mnar_missing_rate": 1.0, "lora_rank": 8, "lora_alpha": 16, "epochs": 3, "effective_batch_size": 32, "lr": 3e-4, "use_amp": True}
@@ -295,7 +297,7 @@ def test_rng_isolation_mask_cache_ablation_and_strict_resume(tmp_path: Path) -> 
         "schema": "mnarm-iccv-protocol-v4", "split": "dev", "config": cfg,
         "provenance": {"run_id": "rid_1", "run_fingerprint": fp, **valid_h},
         "ablation_tsvm": {"css_raw_frame": {}},
-        "arms": {"seq_magmax": {}, "seq_tower_ce": {}, "theta0_frozen": {}, "tsvm": {"regimes": {"raw": {"paired": {"balanced_ece": 0.1}}, "ncm": {}, "oas_lda": {}, "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}}}}},
+        "arms": {**{a: {"regimes": {"raw": {"paired": {"macro_f1": 0.6}}}} for a in (*ALL_MERGE_METHODS, *SEQ_ORACLE_ARMS)}, "tsvm": {"regimes": {"raw": {"paired": {"balanced_ece": 0.1, "macro_f1": 0.6}}, "ncm": {}, "oas_lda": {}, "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}}}}},
     }), encoding="utf8")
     lock_j.write_text(json.dumps({"run_id": "rid_1", "run_fingerprint": fp, "status": "completed", "completed_splits": ["dev"], "git_commit": None, "turbo_kernels": False, "dataset_hashes": valid_h}), encoding="utf8")
     assert _is_v21_valid(valid_j, cfg, valid_h, lock_j, expected_split="dev", expected_git_commit=None, expected_turbo=False) is not None
@@ -307,11 +309,13 @@ def test_rng_isolation_mask_cache_ablation_and_strict_resume(tmp_path: Path) -> 
 def test_supplementary_piece1_never_mixes_dev_and_test(tmp_path: Path) -> None:
     def _write_cell(cell_dir: Path, f1: float, sp: str, seed_v: int) -> None:
         cell_dir.mkdir(parents=True, exist_ok=True)
-        rid, fp = f"rid_dmd_{seed_v}_{sp}", f"fp_dmd_{seed_v}_{sp}"
+        rid = f"rid_dmd_{seed_v}_{sp}"
         dh = {"dataset_manifest_sha256": "m_dmd", "stage_contract_sha256": "s_dmd_P4"}
+        cfg = {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v, "class_order_seed": seed_v}
+        fp = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
         rec = {
             "schema": "mnarm-iccv-protocol-v4", "split": sp,
-            "config": {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v},
+            "config": cfg,
             "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
             "arms": {"tsvm": {"regimes": {"raw": {"paired": {"macro_f1": f1}}, "ncm": {"paired": {"macro_f1": f1}}, "cal_bias": {"paired": {"macro_f1": f1}}, "zero_mnar": {"paired": {"macro_f1": f1}}}}},
         }

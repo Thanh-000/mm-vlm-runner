@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.runners.iccv_report import write_ecosystem_master_summary, write_same_bank_suite_outputs
 from mnarm.runners.iccv_supp_fmt import collect_proto_jsons
 from mnarm.runners.iccv_supp_piece1 import summarize_piece1
@@ -31,8 +32,9 @@ def _write_cell(
 ) -> dict[str, Any]:
     cell_dir.mkdir(parents=True, exist_ok=True)
     rid = rid_override or f"rid_{ds}_{bb}_{pr}_{seed}_{split}"
-    fp = f"fp_{rid}"
     dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": stage_sha_override or f"s_{ds}_{pr}_{seed}"}
+    cfg = {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed, "class_order_seed": seed, "mnar_missing_rate": 1.0, "allow_test": (split == "test")}
+    fp = compute_run_fingerprint(cfg, dh, git_commit="c_r7", turbo_kernels=False)
     arms_in = arm_scores or {"tsvm": {"raw": 0.65, "ncm": 0.68, "cal_bias": 0.72, "zero_mnar": 0.77}}
     arms_payload = {
         arm: {
@@ -46,7 +48,7 @@ def _write_cell(
     doc = {
         "schema": "mnarm-iccv-protocol-v4",
         "split": split,
-        "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed, "class_order_seed": seed, "mnar_missing_rate": 1.0, "allow_test": (split == "test")},
+        "config": cfg,
         "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "c_r7", "code_tree_sha256": "code_r7", **dh},
         "arms": arms_payload,
     }

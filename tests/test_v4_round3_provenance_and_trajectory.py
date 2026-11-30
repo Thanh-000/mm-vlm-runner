@@ -10,6 +10,8 @@ import pytest
 import torch
 from PIL import Image
 
+from mnarm.runners.iccv_report import SEQ_ORACLE_ARMS
+from mnarm.methods import ALL_MERGE_METHODS
 from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.data.crisismmd import CRISISMMD_CLASSES
 from mnarm.data.protocol_builder import build_stages_from_splits
@@ -56,7 +58,7 @@ def test_edited_lock_and_interrupted_run_resume_attacks_blocked(tmp_path: Path) 
         "schema": "mnarm-iccv-protocol-v4", "split": "dev", "config": cfg,
         "provenance": {"run_id": "run_old", "run_fingerprint": fp_old, **h_old},
         "ablation_tsvm": {"css_raw_frame": {}},
-        "arms": {"seq_magmax": {}, "seq_tower_ce": {}, "theta0_frozen": {}, "tsvm": {"regimes": {"raw": {"paired": {"balanced_ece": 0.1}}, "ncm": {}, "oas_lda": {}, "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}}}}},
+        "arms": {**{a: {"regimes": {"raw": {"paired": {"macro_f1": 0.6}}}} for a in (*ALL_MERGE_METHODS, *SEQ_ORACLE_ARMS)}, "tsvm": {"regimes": {"raw": {"paired": {"balanced_ece": 0.1, "macro_f1": 0.6}}, "ncm": {}, "oas_lda": {}, "zero_mnar": {"diagnostics": {"towers": {"text": {"cone_scale_p": 1.0}}}}}}},
     }), encoding="utf8")
     lock_p.write_text(json.dumps({
         "schema": "mnarm-run-lock-v2", "run_id": "run_old", "run_fingerprint": fp_old,
@@ -96,12 +98,14 @@ def test_edited_lock_and_interrupted_run_resume_attacks_blocked(tmp_path: Path) 
 def test_cross_schema_seed_mismatch_and_duplicate_conflict_blocked(tmp_path: Path) -> None:
     def _mk(p: Path, schema: str, seed_v: int, f1: float) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
-        rid, fp = f"rid_{p.parent.parent.name}_{seed_v}", f"fp_{p.parent.parent.name}_{seed_v}"
+        rid = f"rid_{p.parent.parent.name}_{seed_v}"
         dh = {"dataset_manifest_sha256": "m_dmd", "stage_contract_sha256": "s_dmd_P4"}
+        cfg = {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v, "class_order_seed": seed_v}
+        fp = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
         arms = {"tsvm": {"regimes": {rg: {"paired": {"macro_f1": f1}, "summary": {"view3_mean_f1": f1}} for rg in ("raw", "ncm", "cal_bias", "zero_mnar")}}}
         p.write_text(json.dumps({
             "schema": schema, "split": "test",
-            "config": {"dataset": "dmd", "backbone": "clip_b16", "protocol": "P4", "seed": seed_v},
+            "config": cfg,
             "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
             "arms": arms,
         }), encoding="utf8")

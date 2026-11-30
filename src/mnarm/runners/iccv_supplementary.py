@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from mnarm.core import write_json_atomic
+from mnarm.core.determinism import comparison_mismatches
 from mnarm.runners.provenance_audit import verify_and_extract_supplementary_zips
 from mnarm.runners.iccv_supp_fmt import (
     SUPP_ARMS,
@@ -46,11 +47,14 @@ def _collect_seeded_jsons(
             for (ds, bb, pr), d in collect_proto_jsons(sd, split_name=split_mode, expected_seed=s_id, rejected_out=rejected_out, unverified_out=unverified_out, provenance_ledger_out=s_led).items():
                 seeded[(s_id, ds, bb, pr)] = d
             if provenance_ledger_out is not None and s_led:
-                provenance_ledger_out[f"multiseed:seed_{s_id}"] = s_led
+                provenance_ledger_out.setdefault(f"multiseed:seed_{s_id}", {}).update(s_led)
     for sub in ("scaling_b32", "scaling_l14", "ood_general"):
         sub_led: dict[str, Any] = {}
         for (ds, bb, pr), d in collect_proto_jsons(supp_root / sub, split_name=split_mode, expected_seed=11, rejected_out=rejected_out, unverified_out=unverified_out, provenance_ledger_out=sub_led).items():
-            seeded.setdefault((11, ds, bb, pr), d)
+            key = (11, ds, bb, pr)
+            if key in seeded and seeded[key] != d:
+                raise ValueError(f"Conflicting protocol results for {key} in {sub} and an earlier source")
+            seeded[key] = d
         if provenance_ledger_out is not None and sub_led:
             provenance_ledger_out[sub] = sub_led
     return seeded
@@ -125,6 +129,8 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
             recs = [(pr, pmap[pr], cell_val(pmap[pr], arm_n, rg, mt)) for pr in prs if pr in pmap and cell_val(pmap[pr], arm_n, rg, mt) is not None]
             if len(recs) != len(prs):
                 return float("nan")
+            if comparison_mismatches(r for _, r, _ in recs):
+                return float("nan")
             rids = [(r.get("provenance") or {}).get("run_id") for _, r, _ in recs if (r.get("provenance") or {}).get("run_id")]
             shas = [(r.get("provenance") or {}).get("stage_contract_sha256") for _, r, _ in recs if (r.get("provenance") or {}).get("stage_contract_sha256")]
             if (rids and len(set(rids)) != len(prs)) or (shas and len(set(shas)) != len(prs)):
@@ -169,6 +175,8 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
         tex_p2.extend(["\\bottomrule", "\\end{tabular}", ""])
     if tex_p2:
         (out_dir / "ICCV_SUPP_PIECE2_SCALING_OOD.tex").write_text("\n".join(tex_p2), encoding="utf8")
+    else:
+        (out_dir / "ICCV_SUPP_PIECE2_SCALING_OOD.tex").unlink(missing_ok=True)
     return res_json
 
 
@@ -191,7 +199,12 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     for r in rates:
         r_led: dict[str, Any] = {}
         for rd in rate_dirs[r]:
-            by_rate[r].update(collect_proto_jsons(rd, split_name=split_mode, expected_rate_pct=r, rejected_out=rejected_3, unverified_out=unverified_3, provenance_ledger_out=r_led))
+            cells = collect_proto_jsons(rd, split_name=split_mode, expected_rate_pct=r, rejected_out=rejected_3, unverified_out=unverified_3, provenance_ledger_out=r_led)
+            for key, record in cells.items():
+                if key[0] != rd.parent.name:
+                    rejected_3.append(f"{rd}:{key}:dataset_directory_mismatch")
+                    continue
+                by_rate[r][key] = record
         if r_led:
             ledger_3[str(r)] = r_led
 
@@ -199,10 +212,23 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path) -> dict[str, Any]:
     is_balanced, common_p34, all_p34, unbal_p34 = audit_group_method_balance(
         by_rate, proto_filter=("P3", "P4"), arm_reg_pairs=track_pairs, rejected_artifacts=rejected_3, min_groups=2,
     )
+    for key in sorted(common_p34):
+        records = [by_rate[r][key] for r in rates]
+        fields = comparison_mismatches(records, across_rates=True)
+        exposures = {rec["provenance"].get("exposure_schedule_sha256") for rec in records}
+        if None in exposures or "" in exposures or len(exposures) != 1:
+            fields.append("exposure_schedule_sha256")
+        if fields:
+            unbal_p34.append(f"unmatched_sweep:{':'.join(key)}:{','.join(fields)}")
+            common_p34.remove(key)
+            is_balanced = False
+    if len(rates) < 2:
+        common_p34.clear()
     cov_3 = protocol_coverage_by_prefix(common_p34, expected_protos=("P3", "P4"), all_prefixes={f"{k[-3]}:{k[-2]}" for k in all_p34})
     lines = [
         f"# Piece 3: MNAR Missingness Severity Sweep (split={split_mode}, balanced={is_balanced}, n_common_p34={len(common_p34)}/{len(all_p34)})\n",
-        "> Schedule- and Exposure-Matched Causal Control (`P3/P4`): class schedule `[2,2,2,2]` and `1x` fit observations per unique UID stay strictly constant across `rho`.\n",
+        "> Values require matched P3 and P4 at every rate, with the same training recipe, split, class schedule and per-stage fit/calibration UIDs.\n",
+        *(["Excluded or incomplete comparisons: " + "; ".join(unbal_p34) + "\n"] if unbal_p34 else []),
         "| Method / Regime | " + " | ".join(f"{r}%" for r in rates) + " |",
         "|---|" + "|".join("---:" for _ in rates) + "|",
     ]
@@ -283,15 +309,21 @@ def write_supplementary_suite(supp_root: Path) -> Path:
     sections = ["# ICCV 3-Piece Supplementary Suite Summary (v4 Split-Pure)\n"]
     if all_unv:
         sections.append(f"> Excluded `{len(all_unv)}` unverified artifacts (missing/invalid `RUN_LOCK.json`, `split`, or `provenance`).\n")
-    for fn in (
-        "ICCV_SUPP_PIECE1_MULTISEED.md",
-        "ICCV_SUPP_PIECE1B_FIXED_ORDER_STABILITY.md",
-        "ICCV_SUPP_PIECE2_SCALING_OOD.md",
-        "ICCV_SUPP_PIECE3_MNAR_SWEEP.md",
+    for piece, stem in (
+        (p1, "ICCV_SUPP_PIECE1_MULTISEED"),
+        (p1_fixed, "ICCV_SUPP_PIECE1B_FIXED_ORDER_STABILITY"),
+        (p2, "ICCV_SUPP_PIECE2_SCALING_OOD"),
+        (p3, "ICCV_SUPP_PIECE3_MNAR_SWEEP"),
     ):
-        fp = supp_root / fn
-        if fp.is_file():
+        fp = supp_root / f"{stem}.md"
+        if piece:
             sections.append(fp.read_text(encoding="utf8"))
+        else:
+            fp.unlink(missing_ok=True)
+            fp.with_suffix(".tex").unlink(missing_ok=True)
+    if not p3:
+        for ext in ("pdf", "png"):
+            (supp_root / "figures" / f"fig_mnar_severity_sweep.{ext}").unlink(missing_ok=True)
     master_md = "\n".join(sections)
     assert "$" not in master_md
     out_md = supp_root / "ICCV_SUPPLEMENTARY_MASTER_SUMMARY.md"
@@ -302,13 +334,6 @@ def write_supplementary_suite(supp_root: Path) -> Path:
 def merge_supplementary_zips(zip_paths: list[Path], out_dir: Path) -> Path:
     """Verify collision-free zip inventories, unpack shard zips, and build unified split-pure reports."""
     verify_and_extract_supplementary_zips(zip_paths, out_dir)
-    for stale in (
-        "ICCV_SUPP_PIECE1_MULTISEED.md",
-        "ICCV_SUPP_PIECE1B_FIXED_ORDER_STABILITY.md",
-        "ICCV_SUPP_PIECE2_SCALING_OOD.md",
-        "ICCV_SUPP_PIECE3_MNAR_SWEEP.md",
-    ):
-        (out_dir / stale).unlink(missing_ok=True)
     return write_supplementary_suite(out_dir)
 
 

@@ -14,7 +14,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from mnarm.eval.iccv_figures import _configure_style, _save_pair
-from mnarm.runners.provenance_audit import verify_v4_protocol_artifact
+from mnarm.runners.protocol_validation import class_order_seed_used, verify_v4_protocol_artifact
+from mnarm.core.determinism import comparison_mismatches
 
 SUPP_ARMS = (
     "opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax",
@@ -120,7 +121,8 @@ def collect_proto_jsons(
         lk_p = p.parent / "RUN_LOCK.json"
         lk = json.loads(lk_p.read_text(encoding="utf8")) if lk_p.is_file() else None
         errs = verify_v4_protocol_artifact(
-            d, lk, expected_split=split_name, rel_path=p.relative_to(root),
+            d, lk, expected_split=split_name,
+            rel_path=p.relative_to(root.parent.parent if re.fullmatch(r"(?:seed|rho)_\d+", root.name) else root),
             expected_seed=expected_seed, expected_class_order_seed=expected_class_order_seed,
             expected_rate_pct=expected_rate_pct, expected_code_tree_sha256=expected_code_tree_sha256,
             require_lock_and_provenance=require_lock_and_provenance,
@@ -154,10 +156,11 @@ def collect_proto_jsons(
         if provenance_ledger_out is not None:
             provenance_ledger_out[f"{key[0]}:{key[1]}:{key[2]}"] = {
                 "path": p.as_posix(), "split": split_name, "seed": c.get("seed"),
-                "class_order_seed": c.get("class_order_seed", c.get("seed")),
+                "class_order_seed": class_order_seed_used(c),
                 "run_id": pv.get("run_id"), "run_fingerprint": pv.get("run_fingerprint"),
                 "git_commit": pv.get("git_commit"), "code_tree_sha256": pv.get("code_tree_sha256"),
                 "dataset_manifest_sha256": pv.get("dataset_manifest_sha256"),
+                "exposure_schedule_sha256": pv.get("exposure_schedule_sha256"),
             }
     return out
 
@@ -205,6 +208,12 @@ def audit_group_method_balance(
     all_cells = set.union(*sets)
     common_cells = set.intersection(*sets)
     unbalanced: list[str] = []
+    for group, cells in filt.items():
+        for prefix in {k[:-1] for k in cells}:
+            fields = comparison_mismatches(r for k, r in cells.items() if k[:-1] == prefix)
+            if fields:
+                unbalanced.append(f"mixed_recipe:{group}:{':'.join(map(str, prefix))}:{','.join(fields)}")
+                common_cells.difference_update(k for k in cells if k[:-1] == prefix)
     if len(groups) < min_groups:
         unbalanced.append(f"insufficient_groups:{len(groups)}<{min_groups}")
     req_ps = proto_filter if proto_filter is not None else required_protos
@@ -266,10 +275,9 @@ def matched_group_cells(
                 return False
             for g in groups:
                 recs = [by_group[g][(*pfx, pr)] for pr in protos]
-                ident = {(str(r.get("config", {}).get("dataset", "crisismmd")), str(r.get("config", {}).get("backbone", "")), r.get("config", {}).get("seed"), r.get("config", {}).get("class_order_seed", r.get("config", {}).get("seed")), round(float(r.get("config", {}).get("mnar_missing_rate", 1.0)), 8), r.get("split")) for r in recs}
                 rids = [(r.get("provenance") or {}).get("run_id") for r in recs if (r.get("provenance") or {}).get("run_id")]
                 shas = [(r.get("provenance") or {}).get("stage_contract_sha256") for r in recs if (r.get("provenance") or {}).get("stage_contract_sha256")]
-                if len(ident) != 1 or (rids and len(set(rids)) != len(protos)) or (shas and len(set(shas)) != len(protos)):
+                if comparison_mismatches(recs) or (rids and len(set(rids)) != len(protos)) or (shas and len(set(shas)) != len(protos)):
                     return False
             return True
 

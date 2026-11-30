@@ -57,7 +57,7 @@ def summarize_piece1(
                     sd,
                     split_name=split_mode,
                     expected_seed=s,
-                    expected_class_order_seed=expected_class_order_seed,
+                    expected_class_order_seed=s if expected_class_order_seed is None else expected_class_order_seed,
                     rejected_out=rejected,
                     unverified_out=unverified_1,
                     provenance_ledger_out=s_ledger,

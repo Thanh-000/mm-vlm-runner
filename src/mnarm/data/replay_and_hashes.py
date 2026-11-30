@@ -194,7 +194,16 @@ def compute_contract_hashes(
         for s in stage_plans
     ]
     stage_sig = sha256_bytes(json.dumps({"stages": stages_payload, "meta": meta_contract or {}}, sort_keys=True).encode("utf8"))
-    return {"dataset_manifest_sha256": split_sig, "stage_contract_sha256": stage_sig, **ov_audit}
+    # Keep stage, class, UID, label, order and multiplicity fixed while allowing masks to vary.
+    schedule = [
+        {**{k: st[k] for k in ("stage", "new_classes", "seen_classes", "is_completion")},
+         **{k: [(uid, label) for uid, label, _ in st[k]] for k in ("fit", "cal")}}
+        for st in stages_payload
+    ]
+    exposure = {"stages": schedule, "meta": {k: v for k, v in (meta_contract or {}).items() if k != "mnar_missing_rate"}}
+    exposure_sig = sha256_bytes(json.dumps(exposure, sort_keys=True).encode("utf8"))
+    return {"dataset_manifest_sha256": split_sig, "stage_contract_sha256": stage_sig,
+            "exposure_schedule_sha256": exposure_sig, **ov_audit}
 
 
 def _eff_seed(cfg: dict[str, Any], key: str) -> Any:

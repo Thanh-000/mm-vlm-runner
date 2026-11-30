@@ -9,6 +9,7 @@ import random
 import subprocess
 import sys
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -85,19 +86,19 @@ def _git_metadata(repo_root: Path | None) -> dict[str, Any]:
         return {"git_commit": None, "git_dirty": None}
 
 
-def compute_run_fingerprint(
+def _run_identity_fields(
     config: dict[str, Any],
     dataset_hashes: dict[str, Any] | None = None,
     *,
     git_commit: str | None = None,
     turbo_kernels: bool | None = None,
-) -> str:
-    """Hash normalized run config, numerical precision flags, git commit, and dataset/stage hashes."""
+) -> dict[str, Any]:
+    """Canonical fields shared by resume fingerprints and comparison audits."""
     seed_val = config.get("seed")
     dh = dataset_hashes or {}
     eff_lr = float(config.get("lr", 0.0))
     eff_turbo = (os.environ.get("MNARM_TURBO_KERNELS", "0") == "1") if turbo_kernels is None else bool(turbo_kernels)
-    payload = {
+    return {
         "dataset": str(config.get("dataset", "crisismmd")),
         "protocol": str(config.get("protocol", "")).upper(),
         "backbone": config.get("backbone"),
@@ -128,7 +129,34 @@ def compute_run_fingerprint(
         "stage_contract_sha256": dh.get("stage_contract_sha256"),
         **({"arms_subset": sorted(str(a) for a in config["arms_subset"])} if config.get("arms_subset") else {}),
     }
+
+
+def compute_run_fingerprint(
+    config: dict[str, Any], dataset_hashes: dict[str, Any] | None = None, *,
+    git_commit: str | None = None, turbo_kernels: bool | None = None,
+) -> str:
+    payload = _run_identity_fields(config, dataset_hashes, git_commit=git_commit, turbo_kernels=turbo_kernels)
     return sha256_bytes(json.dumps(payload, sort_keys=True).encode("utf8"))
+
+
+def comparison_mismatches(records: Iterable[dict[str, Any]], *, across_rates: bool = False) -> list[str]:
+    """Fields that should agree across protocols, or across rates of one protocol."""
+    signatures = []
+    for record in records:
+        prov = record.get("provenance") or {}
+        config = record.get("config", {})
+        fields = _run_identity_fields(config, prov, git_commit=prov.get("git_commit"),
+                                      turbo_kernels=prov.get("turbo_kernels", False))
+        # Stage masks and the resulting contract legitimately vary in both comparisons.
+        del fields["stage_contract_sha256"]
+        del fields["mnar_missing_rate" if across_rates else "protocol"]
+        # An unspecified class order can select a different schedule from an explicit seed.
+        fields["class_order_seed"] = config.get("class_order_seed")
+        fields.update(split=record.get("split"), code_tree_sha256=prov.get("code_tree_sha256"),
+                      effective_use_amp=prov.get("effective_use_amp"))
+        signatures.append(fields)
+    keys = set().union(*(s.keys() for s in signatures))
+    return sorted(k for k in keys if any(s.get(k) != signatures[0].get(k) for s in signatures[1:]))
 
 
 def compute_code_tree_sha256(repo_root: Path | None) -> str | None:

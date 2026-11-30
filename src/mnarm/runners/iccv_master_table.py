@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from mnarm.core import write_json_atomic
+from mnarm.core.determinism import comparison_mismatches
 from mnarm.methods import ALL_MERGE_METHODS
 from mnarm.runners.provenance_audit import verify_v4_protocol_artifact
 
@@ -83,24 +84,15 @@ def _extract_group_stats(
         proto_records[p_name] = res
         ledger[p_name] = {k: pv.get(k) for k in ("run_id", "run_fingerprint", "git_commit", "code_tree_sha256")} | {"path": jp.as_posix()}
         per_proto[p_name] = {
-            arm_k: {rk: round(rv["paired"]["macro_f1"] * 100.0, 4) for rk, rv in arec.get("regimes", {}).items() if isinstance(rv, dict) and "paired" in rv}
+            arm_k: {rk: round(rv["paired"]["macro_f1"] * 100.0, 4) for rk, rv in arec.get("regimes", {}).items()
+                    if isinstance(rv, dict) and rv.get("paired", {}).get("macro_f1") is not None}
             for arm_k, arec in res.get("arms", {}).items()
         }
     if not proto_records:
         return None
 
-    sigs = {
-        (
-            r.get("config", {}).get("seed"),
-            r.get("config", {}).get("class_order_seed", r.get("config", {}).get("seed")),
-            round(float(r.get("config", {}).get("mnar_missing_rate", 1.0)), 8),
-            (r.get("provenance") or {}).get("dataset_manifest_sha256"),
-            (r.get("provenance") or {}).get("git_commit"),
-            (r.get("provenance") or {}).get("code_tree_sha256"),
-        )
-        for r in proto_records.values()
-    }
-    stream_ok = len(sigs) == 1
+    mismatches = comparison_mismatches(proto_records.values())
+    stream_ok = not mismatches
     files_4 = len(proto_records) == 4 and set(proto_records) == {"P1", "P2", "P3", "P4"}
     all_arms = sorted({a for r in proto_records.values() for a in r.get("arms", {})})
     per_method_p1_p4: dict[str, dict[str, float | None]] = {}
@@ -116,7 +108,7 @@ def _extract_group_stats(
             method_coverage[f"{arm}:{rg}:macro_f1"] = cov_m
             if rids_m:
                 four_proto_prov[f"{arm}:{rg}:macro_f1"] = rids_m
-            elif files_4:
+            elif files_4 and not cov_m.startswith("4/4"):
                 partial_methods.add(f"{arm}:{rg}={cov_m.split()[0]}")
 
     present_merge = [m for m in ALL_MERGE_METHODS if any(m in proto_records[p].get("arms", {}) for p in proto_records)]
@@ -127,6 +119,7 @@ def _extract_group_stats(
         return round(sum(vals_m) / len(vals_m), 4) if all(v is not None for v in vals_m) else None
 
     wins: dict[str, int] | None = None
+    comparisons = dict.fromkeys(("raw", "gr_clip", "ncm", "cal_bias"), 0)
     if files_4 and stream_ok and present_merge and all(_four_proto_cell(proto_records, m, "zero_mnar", stream_ok=stream_ok)[0] is not None for m in present_merge):
         w = {"raw": 0, "gr_clip": 0, "ncm": 0, "cal_bias": 0, "tot": 0}
         for p in ("P1", "P2", "P3", "P4"):
@@ -134,37 +127,36 @@ def _extract_group_stats(
                 rg = proto_records[p]["arms"][m]["regimes"]
                 zp = rg["zero_mnar"]["paired"]["macro_f1"]
                 w["tot"] += 1
-                for wk in ("raw", "gr_clip", "ncm", "cal_bias"):
-                    if wk in rg and zp > rg[wk]["paired"]["macro_f1"]:
-                        w[wk] += 1
+                for wk in comparisons:
+                    score = rg.get(wk, {}).get("paired", {}).get("macro_f1")
+                    if score is not None:
+                        comparisons[wk] += 1
+                        w[wk] += int(zp > score)
         wins = w
 
-    def _ref(arm: str, rg: str, fb_raw: bool = False) -> float | None:
-        val, cov_r, _ = _four_proto_cell(proto_records, arm, rg, stream_ok=stream_ok)
-        if val is None and fb_raw and cov_r.startswith("0/4"):
-            return _four_proto_cell(proto_records, arm, "raw", stream_ok=stream_ok)[0]
-        return val
+    def _ref(arm: str, rg: str) -> float | None:
+        return per_method_p1_p4.get(arm, {}).get(rg)
 
     is_complete_4 = bool(files_4 and stream_ok and not partial_methods)
     p_list = [p for p in ("P1", "P2", "P3", "P4") if p in proto_records]
     cov = f"{len(p_list)}/4 protocol ({','.join(p_list)})"
     if files_4 and not is_complete_4:
-        tag = f"partial: {','.join(sorted(partial_methods)[:4])}" if partial_methods else "inhomogeneous_stream"
+        tag = ("different " + ", ".join(mismatches)) if mismatches else f"partial: {','.join(sorted(partial_methods)[:4])}"
         cov = f"4/4 files ({','.join(p_list)}; {tag})"
     return {
         "dataset": ds, "backbone": bb, "n_protocols": len(p_list), "coverage": cov,
         "files_complete_4_protocols": files_4, "is_complete_4_protocols": is_complete_4,
-        "stream_homogeneous": stream_ok, "partial_methods": sorted(partial_methods),
+        "stream_homogeneous": stream_ok, "mismatched_fields": mismatches, "partial_methods": sorted(partial_methods),
         "per_protocol": per_proto, "per_method_p1_p4": per_method_p1_p4,
         "method_coverage": method_coverage, "four_proto_provenance": four_proto_prov,
         "cell_provenance_ledger": ledger,
         "raw": _pool("raw"), "gr_clip": _pool("gr_clip"), "unlab_center": _pool("unlab_center"),
         "ncm": _pool("ncm"), "oas_lda": _pool("oas_lda"), "cal_bias": _pool("cal_bias"),
         "css_ct": _pool("zero_mnar"), "v3_cal": _pool("cal_bias", "view3"), "v3_css": _pool("zero_mnar", "view3"),
-        "wins": wins, "tsvm_css": _ref("tsvm", "zero_mnar"),
-        "seq_mm_ncm": _ref("seq_magmax", "ncm", fb_raw=True), "lmnar_css": _ref("seq_lmnar", "zero_mnar"),
+        "wins": wins, "win_denominators": comparisons if wins else None, "tsvm_css": _ref("tsvm", "zero_mnar"),
+        "seq_mm_ncm": _ref("seq_magmax", "ncm"), "lmnar_css": _ref("seq_lmnar", "zero_mnar"),
         "mg_clip": _ref("mg_clip", "raw"), "pal_rls": _ref("pal_rls", "raw"),
-        "joint_ncm": _ref("joint_oracle", "ncm", fb_raw=True),
+        "joint_ncm": _ref("joint_oracle", "ncm"),
     }
 
 
@@ -191,7 +183,12 @@ def write_ecosystem_master_summary(out_root: Path) -> Path:
         md_lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|")
         for r in rows:
             w = r["wins"]
-            w_str = f"{w['raw']}/{w['tot']} · {w['ncm']}/{w['tot']} · {w['cal_bias']}/{w['tot']}" if isinstance(w, dict) and w.get("tot") else "--"
+            den = r["win_denominators"]
+            w_str = " · ".join(
+                (f"{w[k]}/{den[k]}" if den[k] else "--") +
+                (f" ({den[k]}/{w['tot']} pairs)" if den[k] < w["tot"] else "")
+                for k in ("raw", "ncm", "cal_bias")
+            ) if den else "--"
             css_md = f"**{_fm(r['css_ct'])}**" if r["css_ct"] is not None else "--"
             v3_md = f"{_fm(r['v3_cal'])} -> **{_fm(r['v3_css'])}**" if r["v3_css"] is not None else "--"
             md_lines.append(

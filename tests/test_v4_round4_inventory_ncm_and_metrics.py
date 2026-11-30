@@ -33,8 +33,9 @@ from tests.test_v4_hygiene_and_controls import _DummyVLMForV4
 def _write_locked_cell(cell_dir: Path, ds: str, bb: str, pr: str, seed: int, f1: float, *, sp: str = "test") -> None:
     cell_dir.mkdir(parents=True, exist_ok=True)
     rid = f"rid_{ds}_{bb}_{pr}_{seed}_{sp}"
-    fp = f"fp_{rid}"
     dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": f"s_{ds}_{pr}"}
+    cfg = {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed, "class_order_seed": seed, "mnar_missing_rate": 1.0}
+    fp = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
     arms = {
         arm: {
             "regimes": {
@@ -62,7 +63,7 @@ def _write_locked_cell(cell_dir: Path, ds: str, bb: str, pr: str, seed: int, f1:
     fname = "ICCV_PROTOCOL_TEST_RESULTS.json" if sp == "test" else "ICCV_PROTOCOL_RESULTS.json"
     (cell_dir / fname).write_text(json.dumps({
         "schema": "mnarm-iccv-protocol-v4", "split": sp,
-        "config": {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed, "mnar_missing_rate": 1.0},
+        "config": cfg,
         "provenance": {"run_id": rid, "run_fingerprint": fp, "git_commit": "mock_commit_v4", **dh},
         "arms": arms,
     }), encoding="utf8")
