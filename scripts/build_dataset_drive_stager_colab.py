@@ -108,71 +108,11 @@ def build() -> None:
             CIFAR100_URL = "https://storage.googleapis.com/tensorflow/tf-keras-datasets/cifar-100-python.tar.gz"
             CIFAR100_MD5 = "md5=eb9058c3a382ffc7106e4002c42a8d85"
 
-            def _digest_file(path: Path, alg: str = "sha256") -> str:
-                h = hashlib.new(alg)
-                with path.open("rb") as fh:
-                    while True:
-                        buf = fh.read(16 * 1024 * 1024)
-                        if not buf:
-                            break
-                        h.update(buf)
-                return h.hexdigest()
-
-            def _is_valid_binary(p: Path, min_bytes: int = 128) -> bool:
-                if not p.is_file() or p.stat().st_size < min_bytes:
-                    return False
-                with p.open("rb") as fh:
-                    head = fh.read(256).lower()
-                return (b"<html" not in head) and (b"<!doctype" not in head)
-
             def _aria2_fetch_with_backoff(url: str, dst: Path, *, checksum: str = "", min_bytes: int = 1024, max_conn: int = 16) -> Path:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.unlink(missing_ok=True)
-                ctrl = dst.with_name(dst.name + ".aria2")
-                ctrl.unlink(missing_ok=True)
-                cs = checksum.strip().lower()
-                cs_ok = (lambda p: True) if not cs else (lambda p: _digest_file(p, "sha256" if cs.startswith(("sha-256=", "sha256=")) else cs.split("=", 1)[0]) == cs.split("=", 1)[1])
-
-                def _try_aria2(conn: int, wait_s: int, tries: int) -> None:
-                    cmd = [
-                        "aria2c", f"-x{conn}", f"-s{conn}", "-k1M", "--min-split-size=1M",
-                        "--file-allocation=none", "--optimize-concurrent-downloads=true",
-                        "--connect-timeout=15", "--timeout=45", f"--retry-wait={wait_s}", f"--max-tries={tries}",
-                        "--auto-file-renaming=false", "--allow-overwrite=true", "--console-log-level=warn",
-                        "-d", str(dst.parent), "-o", dst.name, url,
-                    ]
-                    if cs.startswith(("md5=", "sha-256=")):
-                        cmd.append(f"--checksum={cs}")
-                    subprocess.run(cmd, check=False)
-
-                if shutil.which("aria2c"):
-                    _try_aria2(max_conn, 2, 3)
-                    if (not _is_valid_binary(dst, min_bytes) or not cs_ok(dst)) and max_conn > 4:
-                        dst.unlink(missing_ok=True); ctrl.unlink(missing_ok=True)
-                        print(f"  [BACKOFF] Retrying {dst.name} with aria2c -x4 -s4", flush=True)
-                        _try_aria2(4, 5, 4)
-
-                if not _is_valid_binary(dst, min_bytes) or not cs_ok(dst):
-                    dst.unlink(missing_ok=True); ctrl.unlink(missing_ok=True)
-                    subprocess.run(["curl", "-fL", "--retry", "4", url, "-o", str(dst)], check=False)
-                if not _is_valid_binary(dst, min_bytes) or not cs_ok(dst):
-                    dst.unlink(missing_ok=True)
-                    raise RuntimeError(f"Download failed or failed binary/checksum check for {url}")
-                return dst
+                return aria2_download_file(url, dst, checksum=checksum, min_bytes=min_bytes, max_conn=max_conn)
 
             def _unpack_archive(arc: Path, out_dir: Path) -> None:
-                out_dir.mkdir(parents=True, exist_ok=True)
-                with arc.open("rb") as fh:
-                    magic = fh.read(4)
-                if magic[:2] == b"PK":
-                    subprocess.run(["unzip", "-q", "-o", str(arc), "-d", str(out_dir)], check=True)
-                elif magic[:2] == b"\\x1f\\x8b":
-                    if shutil.which("pigz"):
-                        subprocess.run(["tar", "-I", "pigz", "-xf", str(arc), "-C", str(out_dir)], check=True)
-                    else:
-                        subprocess.run(["tar", "-xzf", str(arc), "-C", str(out_dir)], check=True)
-                else:
-                    subprocess.run(["tar", "-xf", str(arc), "-C", str(out_dir)], check=True)
+                extract_archive_safe(arc, out_dir)
 
             def _verify_drive_aria2_range(file_id: str) -> bool:
                 uc_host = "drive." + "usercontent.google.com"

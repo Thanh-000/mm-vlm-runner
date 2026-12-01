@@ -289,6 +289,7 @@ def test_scienceqa_inventory_gate_and_pre_annotation_text_source_mode(tmp_path: 
         scan_scienceqa_mm8_records(sq_dir)
 
     Image.new("RGB", (8, 8), color=(40, 50, 60)).save(sq_dir / "images/missing.png")
+    assert not is_scienceqa_cache_complete(sq_dir)  # no complete extraction receipt
     write_scienceqa_inventory(sq_dir, 2, {"0": 1, "1": 1})
     assert is_scienceqa_cache_complete(sq_dir) is True
     assert len(scan_scienceqa_mm8_records(sq_dir)) == 2
@@ -313,9 +314,16 @@ def test_scienceqa_inventory_gate_and_pre_annotation_text_source_mode(tmp_path: 
                 "question": f"Is bridge collapse visible at site {c_i}_{i}?",
                 "groundtruth_answer": [f"SecretAnswer_{c_i}_{i}"], "choices": None,
             })
+    inc_rows[1]["question"] = inc_rows[0]["question"]  # same pre-annotation text, different answers
     (inc_dir / "disastervqa_annotations.jsonl").write_text("\n".join(json.dumps(r) for r in inc_rows), encoding="utf8")
     ds_ann = load_benchmark_contracts("incidents_vqa", inc_dir, inc_dir, "P4", seed=11, text_source_mode="annotated_report")
     ds_pre = load_benchmark_contracts("incidents_vqa", inc_dir, inc_dir, "P4", seed=11, text_source_mode="pre_annotation_only")
+    for a, b in zip(ds_ann["stages"], ds_pre["stages"]):
+        for key in ("fit", "calibration_latest_views"):
+            uids = {r["uid"] for r in a[key]}
+            assert uids == {r["uid"] for r in b[key]}
+            assert ("incvqa:iv_0_0" in uids) == ("incvqa:iv_0_1" in uids)
+    assert {r["uid"] for r in ds_ann["dev"]} == {r["uid"] for r in ds_pre["dev"]}
     assert set(ds_ann["lookup"]) == set(ds_pre["lookup"])
     assert any("SecretAnswer" in v["text"] for v in ds_ann["lookup"].values())
     assert all("SecretAnswer" not in v["text"] for v in ds_pre["lookup"].values())

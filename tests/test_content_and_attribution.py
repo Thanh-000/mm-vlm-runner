@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+from pathlib import Path
 
 import pytest
 
@@ -85,3 +86,50 @@ def test_pilot_forwards_all_partition_parameters(monkeypatch, tmp_path):
     pilot_f1.load_pilot_contract(dict(seed=22, split_seed=33, class_order_seed=44, mnar_missing_rate=.5),
                                  tmp_path, tmp_path, "P3")
     assert captured == dict(allow_test=False, seed=22, split_seed=33, class_order_seed=44, mnar_missing_rate=.5)
+
+
+def test_failed_transport_never_publishes_large_partial(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from mnarm.data import archive_ops as archive
+
+    out = tmp_path / "input.zip"
+    out.write_bytes(b"old incomplete cache" * 64)
+    before = out.read_bytes()
+
+    def failed_aria(urls, staged, **kwargs):
+        staged.write_bytes(b"x" * 1024)
+        return 18
+
+    def failed_curl(cmd, **kwargs):
+        Path(cmd[cmd.index("-o") + 1]).write_bytes(b"y" * 1024)
+        return SimpleNamespace(returncode=18)
+
+    def short_response(*args, **kwargs):
+        stream = io.BytesIO(b"z" * 1024)
+        stream.headers = {"Content-Length": "2048"}
+        return stream
+
+    monkeypatch.setattr(archive.shutil, "which", lambda cmd: cmd)
+    monkeypatch.setattr(archive, "_aria2_single_pass", failed_aria)
+    monkeypatch.setattr(archive.subprocess, "run", failed_curl)
+    monkeypatch.setattr(archive.urllib.request, "urlopen", short_response)
+    with pytest.raises(RuntimeError, match="Incomplete download"):
+        archive.aria2_download_file("https://example.org/input.zip", out)
+    assert out.read_bytes() == before
+    assert not out.with_suffix(".zip.sha256").exists()
+
+
+def test_scienceqa_rejects_substituted_decodable_png(tmp_path):
+    from PIL import Image
+    from mnarm.core.io import sha256_file
+    from mnarm.data.dataset_inventory import is_scienceqa_cache_complete, write_scienceqa_inventory
+
+    image = tmp_path / "a.png"
+    Image.new("RGB", (8, 8), "red").save(image)
+    row = {"uid": "1", "label": 0, "group_id": "1", "text": "q",
+           "image_rel": image.name, "image_sha256": sha256_file(image)}
+    (tmp_path / "scienceqa_mm8.jsonl").write_text(json.dumps(row), encoding="utf8")
+    assert write_scienceqa_inventory(tmp_path, 1, {"0": 1}).is_file()
+    assert is_scienceqa_cache_complete(tmp_path)
+    Image.new("RGB", (8, 8), "blue").save(image)
+    assert not is_scienceqa_cache_complete(tmp_path)

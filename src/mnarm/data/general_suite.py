@@ -10,17 +10,19 @@ from typing import Any
 
 from PIL import Image
 
-from mnarm.core.io import sha256_bytes
+from mnarm.core.io import sha256_bytes, sha256_file
 from mnarm.data.archive_ops import aria2_download_file, extract_archive_safe
 from mnarm.data.dataset_inventory import audit_scienceqa_mm8_inventory, is_scienceqa_cache_complete, write_scienceqa_inventory
 
 SCIENCEQA_HF_REPO = "derek-thomas/ScienceQA"
 SCIENCEQA_HF_SHA = "f18b0a70359ebfb41f658fd564208d0355b013f4"
-SCIENCEQA_PARQUETS = (
-    "data/train-00000-of-00001-1028f23e353fbe3e.parquet",
-    "data/validation-00000-of-00001-6c7328ff6c84284c.parquet",
-    "data/test-00000-of-00001-f0e719df791966ff.parquet",
-)
+# LFS object IDs from the pinned Hub revision above.
+SCIENCEQA_PARQUETS = {
+    "data/train-00000-of-00001-1028f23e353fbe3e.parquet": "62c90a28e3fb1bc0ad7bbcab1ac62b483ae6758291a655944d8f494bf6445745",
+    "data/validation-00000-of-00001-6c7328ff6c84284c.parquet": "e66b5215ce71e748ade4ee629bc14fbf86762071d355a4fcd831581cc04d72d8",
+    "data/test-00000-of-00001-f0e719df791966ff.parquet": "235e92d1f30155266df76bc9f28fc6e4fcb6bec2c6a8c7d67f9086ea6b392a84",
+}
+
 
 SCIENCEQA_CLASSES = [
     "geography",
@@ -102,41 +104,43 @@ def prepare_scienceqa_mm8(dest_dir: Path, archive_path: Path | None = None) -> P
     rows_out: list[str] = []
     cls_counts: dict[str, int] = {}
     idx_global = 0
-    for rel_pq in SCIENCEQA_PARQUETS:
+    materialized = {}
+    for rel_pq, digest in SCIENCEQA_PARQUETS.items():
         pq_local = dest_dir / Path(rel_pq).name
-        if not pq_local.is_file():
-            url = f"https://huggingface.co/datasets/{SCIENCEQA_HF_REPO}/resolve/{SCIENCEQA_HF_SHA}/{rel_pq}"
-            aria2_download_file(url, pq_local, min_bytes=50_000_000, max_conn=16)
-        pf = pq.ParquetFile(pq_local)
-        for batch in pf.iter_batches(batch_size=512, columns=["image", "question", "choices", "hint", "topic"]):
-            for row in batch.to_pylist():
-                topic_key = str(row.get("topic") or "").strip().lower()
-                cls_idx = _SQA_TOPIC_MAP.get(topic_key)
-                img_obj = row.get("image")
-                img_bytes = img_obj.get("bytes") if isinstance(img_obj, dict) else None
-                if cls_idx is None or not img_bytes:
-                    continue
-                img_sha = sha256_bytes(img_bytes)[:20]
-                img_p = img_dir / f"{img_sha}.png"
-                if not img_p.is_file():
-                    try:
-                        with Image.open(io.BytesIO(img_bytes)) as im:
-                            im.convert("RGB").save(img_p, format="PNG")
-                    except OSError:
+        url = f"https://huggingface.co/datasets/{SCIENCEQA_HF_REPO}/resolve/{SCIENCEQA_HF_SHA}/{rel_pq}"
+        aria2_download_file(url, pq_local, checksum=f"sha256={digest}", min_bytes=50_000_000, max_conn=16)
+        with pq.ParquetFile(pq_local) as pf:
+            for batch in pf.iter_batches(batch_size=512, columns=["image", "question", "choices", "hint", "topic"]):
+                for row in batch.to_pylist():
+                    topic_key = str(row.get("topic") or "").strip().lower()
+                    cls_idx = _SQA_TOPIC_MAP.get(topic_key)
+                    img_obj = row.get("image")
+                    img_bytes = img_obj.get("bytes") if isinstance(img_obj, dict) else None
+                    if cls_idx is None or not img_bytes:
                         continue
-                txt = _format_sqa_text(row)
-                if not txt:
-                    continue
-                idx_global += 1
-                cls_counts[str(int(cls_idx))] = cls_counts.get(str(int(cls_idx)), 0) + 1
-                rec = {
-                    "uid": f"sqa:{idx_global:06d}_{img_sha}",
-                    "group_id": img_sha,
-                    "label": int(cls_idx),
-                    "text": txt,
-                    "image_rel": f"images/{img_sha}.png",
-                }
-                rows_out.append(json.dumps(rec, ensure_ascii=False))
+                    img_sha = sha256_bytes(img_bytes)[:20]
+                    img_p = img_dir / f"{img_sha}.png"
+                    if img_sha not in materialized:
+                        try:
+                            with Image.open(io.BytesIO(img_bytes)) as im:
+                                im.convert("RGB").save(img_p, format="PNG")
+                        except OSError as exc:
+                            raise ValueError(f"Undecodable eligible ScienceQA image {img_sha} in {rel_pq}") from exc
+                        materialized[img_sha] = sha256_file(img_p)
+                    txt = _format_sqa_text(row)
+                    if not txt:
+                        continue
+                    idx_global += 1
+                    cls_counts[str(int(cls_idx))] = cls_counts.get(str(int(cls_idx)), 0) + 1
+                    rec = {
+                        "uid": f"sqa:{idx_global:06d}_{img_sha}",
+                        "group_id": img_sha,
+                        "label": int(cls_idx),
+                        "text": txt,
+                        "image_rel": f"images/{img_sha}.png",
+                        "image_sha256": materialized[img_sha],
+                    }
+                    rows_out.append(json.dumps(rec, ensure_ascii=False))
         pq_local.unlink(missing_ok=True)
 
     if not rows_out:

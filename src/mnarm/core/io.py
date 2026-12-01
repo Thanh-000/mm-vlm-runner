@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -27,10 +28,14 @@ def sha256_file(path: Path, chunk_bytes: int = 1 << 20) -> str:
 def write_json_atomic(path: Path, payload: Any) -> None:
     """Write JSON atomically via temp file replacement with allow_nan=False."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
     text = json.dumps(payload, indent=2, allow_nan=False, ensure_ascii=False)
-    tmp.write_text(text, encoding="utf8")
-    tmp.replace(path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_text(text, encoding="utf8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def load_yaml(path: Path) -> dict[str, Any]:

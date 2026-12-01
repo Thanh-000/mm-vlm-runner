@@ -199,8 +199,10 @@ def _scan_incidents_vqa_records(root: Path, text_source_mode: str = "annotated_r
             observed_parts.append(f"{q_clean} {_M3_MASK_RE.sub('hazard event', choices)}".strip())
         if qa_parts:
             annotated = " | ".join(qa_parts)
-            text = " | ".join(observed_parts) if text_source_mode == "pre_annotation_only" else annotated
+            questions = " | ".join(observed_parts)
+            text = questions if text_source_mode == "pre_annotation_only" else annotated
             records.append({"uid": f"incvqa:{img_id}", "group_id": img_id, "label": _INC_MAP[dtype],
+                            "partition_questions_sha256": sha256_bytes(questions.strip().encode("utf8")),
                             "text": text, "partition_text_sha256": sha256_bytes(annotated.strip().encode("utf8")), "image": img_p, "image_rel": img_p.relative_to(base_dir).as_posix()})
     return records
 

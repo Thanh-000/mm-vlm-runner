@@ -148,6 +148,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             from mnarm.data import (
                 aria2_download_file,
                 audit_scienceqa_mm8_inventory,
+                extract_archive_safe,
                 hf_lfs_batch_download,
                 is_disaster_m3_cache_complete,
                 is_dmd_cache_complete,
@@ -261,11 +262,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                             print(f"[WARN] CrisisMMD Drive link failed ({exc_cm}); trying QCRI/HF mirror.", flush=True)
                     if arc is None and shutil.which("aria2c"):
                         dl_q = Path("/content/crisismmd_qcri.tar.gz")
-                        subprocess.run(["aria2c", "-x16", "-s16", "-k4M", "--connect-timeout=15", "--timeout=30", "--max-tries=2", "--allow-overwrite=true", "https://crisisnlp.qcri.org/data/crisismmd/CrisisMMD_v2.0.tar.gz", "-d", "/content", "-o", dl_q.name], check=False)
-                        if is_valid_binary_archive(dl_q, 100_000_000):
-                            arc = dl_q
+                        try:
+                            arc = aria2_download_file("https://crisisnlp.qcri.org/data/crisismmd/CrisisMMD_v2.0.tar.gz", dl_q, min_bytes=100_000_000)
+                        except Exception as exc_qcri:
+                            print(f"[WARN] QCRI archive unavailable ({exc_qcri}); using pinned HF assets.", flush=True)
                     if arc is not None:
-                        subprocess.run(["tar", "-xf", str(arc), "-C", str(IMG_DIR)], check=True)
+                        extract_archive_safe(arc, IMG_DIR)
                         arc.unlink(missing_ok=True)
                         if (IMG_DIR / "CrisisMMD_v2.0" / "data_image").is_dir():
                             IMG_DIR = IMG_DIR / "CrisisMMD_v2.0"
@@ -273,13 +275,18 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     sp_src = next((p for p in (IMG_DIR / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "CrisisMMD_v2.0" / "crisismmd_datasplit_all.zip") if p.is_file()), None)
                     if sp_src is not None:
                         shutil.copy2(sp_src, SEQ_DIR / "splits.zip")
+                from mnarm.core.io import sha256_file
+                for name, digest in json.loads((SEQ_DIR / "CONTRACT_SHA256.json").read_bytes()).items():
+                    if sha256_file(SEQ_DIR / name) != digest:
+                        raise ValueError(f"CrisisMMD contract verification failed for {name}")
                 req_imgs = sorted(p for p in req_set if not (IMG_DIR / p).is_file())
                 if req_imgs:
                     hf_lfs_batch_download("QCRI/CrisisMMD", "10a5626ba112ab9c50369c473a2062bcf205d708", req_imgs, IMG_DIR, hf_token=hf_tok)
                 DATASET_PATHS["crisismmd"] = (SEQ_DIR, IMG_DIR)
                 print("[READY] crisismmd:", IMG_DIR, flush=True)
             if RUN_DMD or RUN_MNAR_SWEEP:
-                dmd_d = _prep_ds("dmd", str(DMD_ARCHIVE_URL), prepare_dmd, is_dmd_cache_complete)
+                from functools import partial
+                dmd_d = _prep_ds("dmd", str(DMD_ARCHIVE_URL), partial(prepare_dmd, require_uci_listing=True), partial(is_dmd_cache_complete, require_uci_listing=True))
                 DATASET_PATHS["dmd"] = (dmd_d, dmd_d)
                 print("[READY] dmd:", dmd_d, flush=True)
             if RUN_INCIDENTS_VQA:

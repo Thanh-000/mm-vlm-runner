@@ -304,6 +304,7 @@ def build_p1_p4_contracts(
         if path not in digests:
             digests[path] = sha256_file(path)
         row["partition_text_sha256"] = source.get("partition_text_sha256") or row["text_sha256"]
+        row["partition_questions_sha256"] = source.get("partition_questions_sha256")
         row["image_sha256"] = digests[path]
         if source.get("image_sha256") and source["image_sha256"] != digests[path]:
             raise ValueError(f"Image SHA mismatch for {row['uid']}")

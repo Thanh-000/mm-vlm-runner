@@ -340,9 +340,10 @@ def build() -> None:
                             print(f"[WARN] CrisisMMD Drive link failed ({{exc_cm_dl}}); trying QCRI/HF aria2c fallback.", flush=True)
                     if archive_path is None and shutil.which("aria2c"):
                         dl_qcri = Path("/content/crisismmd_qcri.tar.gz")
-                        subprocess.run(["aria2c", "-x16", "-s16", "-k4M", "--connect-timeout=15", "--timeout=30", "--max-tries=2", "--allow-overwrite=true", "https://crisisnlp.qcri.org/data/crisismmd/CrisisMMD_v2.0.tar.gz", "-d", "/content", "-o", dl_qcri.name], check=False)
-                        if is_valid_binary_archive(dl_qcri, 100_000_000):
-                            archive_path = dl_qcri
+                        try:
+                            archive_path = aria2_download_file("https://crisisnlp.qcri.org/data/crisismmd/CrisisMMD_v2.0.tar.gz", dl_qcri, min_bytes=100_000_000)
+                        except Exception as exc_qcri:
+                            print(f"[WARN] QCRI archive unavailable ({{exc_qcri}}); using pinned HF assets.", flush=True)
                     if archive_path is not None:
                         _unpack_to_dir(archive_path, IMG_DIR)
                         if archive_path.parent == Path("/content"):
@@ -386,7 +387,8 @@ def build() -> None:
                 return out_dir
 
             if RUN_DMD:
-                dmd_dir = _prepare_from_link("dmd", str(DMD_ARCHIVE_URL), prepare_dmd, is_dmd_cache_complete)
+                from functools import partial
+                dmd_dir = _prepare_from_link("dmd", str(DMD_ARCHIVE_URL), partial(prepare_dmd, require_uci_listing=True), partial(is_dmd_cache_complete, require_uci_listing=True))
                 DATASET_PATHS["dmd"] = (dmd_dir, dmd_dir)
                 print("[READY] dmd:", dmd_dir, flush=True)
 

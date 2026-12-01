@@ -46,6 +46,7 @@ def audit_scienceqa_mm8_inventory(
     records: list[dict[str, Any]] = []
     class_counts: dict[str, int] = defaultdict(int)
     reasons_by_class: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    digests = {}
     total_rows = missing_rows = corrupt_rows = 0
 
     for ln in jsonl_p.read_text(encoding="utf8").splitlines():
@@ -63,6 +64,14 @@ def audit_scienceqa_mm8_inventory(
             corrupt_rows += 1
             reasons_by_class[c_key]["corrupt_image"] += 1
             continue
+        expected_digest = row.get("image_sha256")
+        if expected_digest:
+            if img_p not in digests:
+                digests[img_p] = sha256_file(img_p)
+            if digests[img_p] != expected_digest:
+                corrupt_rows += 1
+                reasons_by_class[c_key]["image_sha256_mismatch"] += 1
+                continue
         class_counts[c_key] += 1
         records.append({
             "uid": str(row["uid"]),
@@ -79,6 +88,7 @@ def audit_scienceqa_mm8_inventory(
         and missing_rows == 0
         and corrupt_rows == 0
         and sha_ok
+        and ("class_counts" not in inv_meta or inv_meta["class_counts"] == dict(class_counts))
         and (valid_rows / max(total_rows, 1)) >= float(min_complete_ratio)
         and (exp_n is None or total_rows == int(exp_n))
     )
@@ -91,6 +101,8 @@ def audit_scienceqa_mm8_inventory(
         "corrupt_rows": corrupt_rows,
         "expected_rows": int(exp_n) if exp_n is not None else None,
         "jsonl_sha256_match": sha_ok,
+        "inventory_present": bool(inv_meta.get("jsonl_sha256") and inv_meta.get("expected_rows")),
+        "image_files_hash_checked": len(digests),
         "class_counts": dict(sorted(class_counts.items())),
         "reasons_by_class": {k: dict(v) for k, v in sorted(reasons_by_class.items())},
     }
@@ -111,7 +123,9 @@ def write_scienceqa_inventory(dest_dir: Path, records_count: int, class_counts: 
         "class_counts": dict(sorted(class_counts.items())),
         "jsonl_sha256": sha256_file(jsonl_p),
     }
-    return write_json_atomic(dest_dir / "scienceqa_inventory.json", payload)
+    path = dest_dir / "scienceqa_inventory.json"
+    write_json_atomic(path, payload)
+    return path
 
 
 def is_scienceqa_cache_complete(dest_dir: Path) -> bool:
@@ -120,7 +134,7 @@ def is_scienceqa_cache_complete(dest_dir: Path) -> bool:
         if any(dest_dir.glob("*.parquet")):
             return False
         _, inv = audit_scienceqa_mm8_inventory(dest_dir, strict=False)
-        return bool(inv.get("ok"))
+        return bool(inv.get("ok") and inv["inventory_present"])
     except Exception:
         return False
 

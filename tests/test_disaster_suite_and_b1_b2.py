@@ -222,6 +222,11 @@ def test_tar_archive_unpacking_traversal_guard_and_wrapper_unwrap(tmp_path: Path
 
     from mnarm.data import is_dmd_cache_complete
     assert is_dmd_cache_complete(dmd_unpacked, dmd_tar)
+    receipt = json.loads((dmd_unpacked / "dmd_inventory.json").read_text(encoding="utf8"))
+    assert receipt["pair_counts"] == dict(images_in_classes=36, eligible_pairs=36, missing_caption=0, empty_caption=0)
+    assert not is_dmd_cache_complete(dmd_unpacked, require_uci_listing=True)
+    with pytest.raises(ValueError, match="UCI file listing"):
+        prepare_dmd(dmd_unpacked, archive_path=dmd_tar, require_uci_listing=True)
     first_hash = load_benchmark_contracts("dmd", dmd_unpacked, dmd_unpacked, "P4")["hashes"]["dataset_manifest_sha256"]
     next(dmd_unpacked.rglob("*.jpg")).unlink()
     assert not is_dmd_cache_complete(dmd_unpacked, dmd_tar)
@@ -329,6 +334,7 @@ def test_contiguous_tensor_bank_palette_and_mgclip_batch_invariance(tmp_path: Pa
 
 def test_truncated_jpeg_and_mixed_mask_base0_pal_alignment(tmp_path: Path) -> None:
     import io
+    import pytest
     from mnarm.methods import PALRLSClassifier
     from mnarm.runners.iccv_same_bank import _cached_base0_features
     from mnarm.runners.stage_ops import collect_train_features_by_modality
@@ -346,11 +352,14 @@ def test_truncated_jpeg_and_mixed_mask_base0_pal_alignment(tmp_path: Path) -> No
             img_p.write_bytes(raw_jpg[:-16] if (cls_dir == "fires" and i == 0) else raw_jpg)
             txt_p.write_text(f"Trunc test {cls_dir} item {i}", encoding="utf8")
 
-    # 0-byte stub must be skipped cleanly without failing split
+    # A paired but unreadable file must be caught before constructing the split.
     bad_p = dmd_root / "multimodal" / "fires" / "images" / "corrupt_stub.jpg"
     bad_p.write_bytes(b"")
     (dmd_root / "multimodal" / "fires" / "text" / "corrupt_stub.txt").write_text("bad stub", encoding="utf8")
 
+    with pytest.raises(ValueError, match="Undecodable DMD image"):
+        load_benchmark_contracts("dmd", dmd_root, dmd_root, "P1", allow_test=False, seed=11, mnar_missing_rate=0.5)
+    bad_p.unlink()
     ds_p1 = load_benchmark_contracts("dmd", dmd_root, dmd_root, "P1", allow_test=False, seed=11, mnar_missing_rate=0.5)
     assert all("corrupt_stub" not in uid for uid in ds_p1["lookup"])
     st1_fit = ds_p1["stages"][0]["fit"]

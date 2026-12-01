@@ -32,11 +32,14 @@ def cluster_by_identity(records: list[dict[str, Any]]) -> list[list[dict[str, An
     seen_img: dict[str, int] = {}
     seen_content: dict[str, int] = {}
     seen_txt: dict[str, int] = {}
+    seen_questions: dict[str, int] = {}
     for idx, rec in enumerate(records):
         gid = str(rec["group_id"])
         img_k = str(Path(rec["image"]))
         txt_k = str(rec.get("partition_text_sha256") or rec["text_sha256"])
-        for mp, key in ((seen_gid, gid), (seen_img, img_k), (seen_txt, txt_k), (seen_content, rec.get("image_sha256"))):
+        identities = ((seen_gid, gid), (seen_img, img_k), (seen_txt, txt_k),
+                      (seen_questions, rec.get("partition_questions_sha256")), (seen_content, rec.get("image_sha256")))
+        for mp, key in identities:
             if not key:
                 continue
             if key in mp:

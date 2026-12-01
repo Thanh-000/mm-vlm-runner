@@ -84,7 +84,7 @@ def _verify_checksum(path: Path, checksum: str) -> bool:
         return True
     alg, _, expected = cs.partition("=")
     if not expected:
-        return True
+        raise ValueError("Expected checksum in algorithm=digest format")
     norm_alg = "sha256" if alg in ("sha-256", "sha256") else alg
     return _digest_file(path, norm_alg) == expected.strip()
 
@@ -98,7 +98,7 @@ def _aria2_single_pass(
     retry_wait: int,
     headers: dict[str, str] | None = None,
     checksum: str = "",
-) -> None:
+) -> int:
     cmd = [
         "aria2c", f"-x{conn}", f"-s{conn}", "-k1M", "--min-split-size=1M",
         "--file-allocation=none", "--optimize-concurrent-downloads=true",
@@ -115,7 +115,7 @@ def _aria2_single_pass(
     for k, v in (headers or {}).items():
         cmd.append(f"--header={k}: {v}")
     cmd.extend(urls)
-    subprocess.run(cmd, check=False)
+    return subprocess.run(cmd, check=False).returncode
 
 
 def aria2_download_file(
@@ -132,37 +132,53 @@ def aria2_download_file(
     if not url_list:
         raise ValueError(f"Empty download URL list for {dest_path.name}")
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    if is_valid_binary_archive(dest_path, min_bytes) and _verify_checksum(dest_path, checksum):
+    receipt = dest_path.with_name(dest_path.name + ".sha256")
+    cached_checksum = checksum
+    if not cached_checksum and receipt.is_file():
+        cached_checksum = "sha256=" + receipt.read_text(encoding="ascii").strip()
+    if cached_checksum and is_valid_binary_archive(dest_path, min_bytes) and _verify_checksum(dest_path, cached_checksum):
         return dest_path
 
-    aria2_ctrl = dest_path.with_name(dest_path.name + ".aria2")
     hdrs = headers or {}
-    if shutil.which("aria2c"):
-        _aria2_single_pass(url_list, dest_path, conn=max_conn, max_tries=3, retry_wait=2, headers=hdrs, checksum=checksum)
-        if not (is_valid_binary_archive(dest_path, min_bytes) and _verify_checksum(dest_path, checksum)) and max_conn > 4:
-            dest_path.unlink(missing_ok=True)
-            aria2_ctrl.unlink(missing_ok=True)
-            _aria2_single_pass([url_list[0]], dest_path, conn=4, max_tries=4, retry_wait=5, headers=hdrs, checksum=checksum)
+    with tempfile.TemporaryDirectory(dir=dest_path.parent) as scratch:
+        staged = Path(scratch) / dest_path.name
+        control = staged.with_name(staged.name + ".aria2")
 
-    if not (is_valid_binary_archive(dest_path, min_bytes) and _verify_checksum(dest_path, checksum)):
-        dest_path.unlink(missing_ok=True)
-        aria2_ctrl.unlink(missing_ok=True)
-        if shutil.which("curl") and not url_list[0].startswith("file://"):
-            cmd_c = ["curl", "-fL", "--retry", "4", url_list[0], "-o", str(dest_path)]
+        def valid() -> bool:
+            return is_valid_binary_archive(staged, min_bytes) and _verify_checksum(staged, checksum)
+
+        complete = False
+        if shutil.which("aria2c"):
+            for conn in dict.fromkeys((max_conn, min(4, max_conn))):
+                code = _aria2_single_pass(url_list, staged, conn=conn, max_tries=4,
+                                          retry_wait=3, headers=hdrs, checksum=checksum)
+                if code == 0 and not control.exists() and valid():
+                    complete = True
+                    break
+                staged.unlink(missing_ok=True)
+                control.unlink(missing_ok=True)
+        if not complete and shutil.which("curl") and not url_list[0].startswith("file://"):
+            cmd = ["curl", "-fL", "--retry", "4", url_list[0], "-o", str(staged)]
             for k, v in hdrs.items():
-                cmd_c.extend(["-H", f"{k}: {v}"])
-            subprocess.run(cmd_c, check=False)
-        if not (is_valid_binary_archive(dest_path, min_bytes) and _verify_checksum(dest_path, checksum)):
-            dest_path.unlink(missing_ok=True)
-            with urllib.request.urlopen(urllib.request.Request(url_list[0], headers={"User-Agent": "Mozilla/5.0", **hdrs}), timeout=120) as r:
-                dest_path.write_bytes(r.read())
-
-    if not is_valid_binary_archive(dest_path, min_bytes):
-        dest_path.unlink(missing_ok=True)
-        raise RuntimeError(f"Downloaded file invalid, HTML error page, or below min_bytes={min_bytes}: {dest_path}")
-    if not _verify_checksum(dest_path, checksum):
-        dest_path.unlink(missing_ok=True)
-        raise RuntimeError(f"Checksum mismatch ({checksum}) for downloaded file: {dest_path}")
+                cmd.extend(["-H", f"{k}: {v}"])
+            complete = subprocess.run(cmd, check=False).returncode == 0 and valid()
+        if not complete:
+            req = urllib.request.Request(url_list[0], headers={"User-Agent": "Mozilla/5.0", **hdrs})
+            with urllib.request.urlopen(req, timeout=120) as response, staged.open("wb") as out:
+                shutil.copyfileobj(response, out, length=1 << 20)
+                expected = response.headers.get("Content-Length")
+            if expected is not None and staged.stat().st_size != int(expected):
+                raise RuntimeError(f"Incomplete download for {dest_path.name}")
+            if not is_valid_binary_archive(staged, min_bytes):
+                raise RuntimeError(f"Downloaded file invalid, HTML error page, or below min_bytes={min_bytes}: {dest_path}")
+            if not _verify_checksum(staged, checksum):
+                raise RuntimeError(f"Checksum mismatch ({checksum}) for downloaded file: {dest_path}")
+        if not checksum:
+            staged_receipt = Path(scratch) / "transfer.sha256.txt"
+            staged_receipt.write_text(_digest_file(staged, "sha256"), encoding="ascii")
+        staged.replace(dest_path)
+        if not checksum:
+            staged_receipt.replace(receipt)
     return dest_path
 
 

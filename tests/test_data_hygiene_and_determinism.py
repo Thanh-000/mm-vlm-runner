@@ -473,15 +473,10 @@ def test_aria2_download_file_checksum_and_html_guard(tmp_path: Path, monkeypatch
     src_bin.write_bytes(payload)
     assert is_valid_binary_archive(src_bin, min_bytes=64)
 
-    class _FakeResp:
-        def __init__(self, data: bytes) -> None:
-            self._data = data
-        def read(self) -> bytes:
-            return self._data
-        def __enter__(self):
-            return self
-        def __exit__(self, *_args):
-            return False
+    import io
+
+    class _FakeResp(io.BytesIO):
+        headers = {}
 
     calls: list[int] = []
     monkeypatch.setattr(aops.shutil, "which", lambda _cmd: None)
