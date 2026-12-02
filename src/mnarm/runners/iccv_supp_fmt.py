@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ import matplotlib.pyplot as plt
 from mnarm.eval.iccv_figures import _configure_style, _save_pair
 from mnarm.runners.protocol_validation import class_order_seed_used, verify_v4_protocol_artifact
 from mnarm.core.determinism import comparison_mismatches
+from mnarm.runners.iccv_contrasts import aggregate_within_stream_contrasts, cell_val, mean_std
 
 SUPP_ARMS = (
     "opcm", "knots", "tsvm", "dc_lora", "iso_c", "magmax",
@@ -35,16 +35,6 @@ SWEEP_TRACKS = (
     ("mg_clip", "raw", "MG-CLIP (ICCV'25)", "d", "#D55E00", 1.8),
     ("pal_rls", "raw", "PAL-RLS (Analytic, 2025)", "p", "#8C564B", 1.8),
 )
-
-
-def mean_std(vals: list[float]) -> tuple[float, float | None]:
-    if not vals:
-        return float("nan"), None
-    m = sum(vals) / float(len(vals))
-    if len(vals) < 2:
-        return m, None
-    var = sum((v - m) ** 2 for v in vals) / float(len(vals) - 1)
-    return m, math.sqrt(max(0.0, var))
 
 
 def fmt_ms(m: float, s: float | None, tex: bool = False) -> str:
@@ -178,14 +168,6 @@ def select_strict_split(groups: list[Path], *, require_lock_and_provenance: bool
     return "dev"
 
 
-def cell_val(rec: dict[str, Any], arm: str, reg: str, metric: str = "macro_f1") -> float | None:
-    rg = rec.get("arms", {}).get(arm, {}).get("regimes", {}).get(reg)
-    if not rg:
-        return None
-    val = rg["summary"]["view3_mean_f1"] if metric == "view3" else rg["paired"].get(metric)
-    return float(val) * 100.0 if val is not None else None
-
-
 def audit_group_method_balance(
     by_group: dict[Any, dict[Any, dict[str, Any]]],
     arms: tuple[str, ...] = SUPP_ARMS,
@@ -194,6 +176,7 @@ def audit_group_method_balance(
     arm_reg_pairs: tuple[tuple[str, str], ...] | None = None,
     rejected_artifacts: list[str] | None = None,
     min_groups: int = 2,
+    comparison_axis: str | None = None,
     required_protos: tuple[str, ...] = ("P1", "P2", "P3", "P4"),
 ) -> tuple[bool, set[Any], set[Any], list[str]]:
     """Verify exact cell intersection, protocol completeness, per-(arm, regime) completeness, and provenance."""
@@ -214,6 +197,12 @@ def audit_group_method_balance(
             if fields:
                 unbalanced.append(f"mixed_recipe:{group}:{':'.join(map(str, prefix))}:{','.join(fields)}")
                 common_cells.difference_update(k for k in cells if k[:-1] == prefix)
+    if comparison_axis is not None:
+        for key in sorted(common_cells):
+            fields = comparison_mismatches((filt[g][key] for g in groups), axis=comparison_axis)
+            if fields:
+                unbalanced.append(f"unmatched_{comparison_axis}:{key}:{','.join(fields)}")
+                common_cells.remove(key)
     if len(groups) < min_groups:
         unbalanced.append(f"insufficient_groups:{len(groups)}<{min_groups}")
     req_ps = proto_filter if proto_filter is not None else required_protos
@@ -284,44 +273,6 @@ def matched_group_cells(
         valid_pfx = {pfx for pfx in by_pfx if _pfx_ok(pfx)}
         matched = [k for k in matched if k[:-1] in valid_pfx]
     return sorted(matched)
-
-
-def aggregate_within_stream_contrasts(
-    by_seed: dict[int, dict[Any, dict[str, Any]]],
-    common_cells: set[Any],
-) -> dict[str, dict[str, Any]]:
-    """Compute Paired Macro-F1 contrasts strictly inside each (seed, cell) before summarizing across cells."""
-    specs = (
-        ("tsvm_css_minus_ncm", "tsvm", "zero_mnar", "tsvm", "ncm", None),
-        ("tsvm_css_minus_oas", "tsvm", "zero_mnar", "tsvm", "oas_lda", None),
-        ("css_tsvm_minus_mean", "tsvm", "zero_mnar", "mean", "zero_mnar", None),
-        ("ncm_tsvm_minus_mean", "tsvm", "ncm", "mean", "ncm", None),
-        ("tsvm_css_minus_theta0_frozen", "tsvm", "zero_mnar", "theta0_frozen", "zero_mnar", None),
-        ("did_tsvm_vs_mean_css_minus_ncm", "tsvm", "zero_mnar", "tsvm", "ncm", ("mean", "zero_mnar", "mean", "ncm")),
-    )
-    out: dict[str, dict[str, Any]] = {}
-    for cname, a1, r1, a0, r0, did_b in specs:
-        diffs: list[float] = []
-        for s in sorted(by_seed):
-            for k in sorted(common_cells):
-                rec = by_seed[s].get(k)
-                if rec is None:
-                    continue
-                v1, v0 = cell_val(rec, a1, r1), cell_val(rec, a0, r0)
-                if v1 is None or v0 is None:
-                    continue
-                if did_b is not None:
-                    b1, br1, b0, br0 = did_b
-                    w1, w0 = cell_val(rec, b1, br1), cell_val(rec, b0, br0)
-                    if w1 is None or w0 is None:
-                        continue
-                    diffs.append((v1 - v0) - (w1 - w0))
-                else:
-                    diffs.append(v1 - v0)
-        if diffs:
-            mu, sd = mean_std(diffs)
-            out[cname] = {"mean": round(mu, 4), "std": (round(sd, 4) if sd is not None else None), "min": round(min(diffs), 4), "max": round(max(diffs), 4), "pos_wins": sum(1 for d in diffs if d > 0.0), "n": len(diffs)}
-    return out
 
 
 def resolve_eval_arms(records: list[dict[str, Any]]) -> tuple[str, ...]:

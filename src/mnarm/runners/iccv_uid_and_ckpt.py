@@ -12,12 +12,6 @@ from mnarm.methods import PALRLSClassifier, StreamingClassBank, fit_cal_bias, fi
 from mnarm.models import MultimodalVLM, proto_logits
 from mnarm.runners.stage_ops import collect_train_features_by_modality
 
-TRACKED_UID_ARMS: tuple[str, ...] = (
-    "tsvm", "mean", "theta0_frozen", "seq_ft", "seq_tower_ce", "seq_lmnar", "mg_clip", "pal_rls", "joint_oracle",
-)
-TRACKED_UID_REGIMES: tuple[str, ...] = ("raw", "ncm", "oas_lda", "zero_mnar", "cal_bias")
-
-
 def cached_base0_features(
     vlm: MultimodalVLM, records: list[dict[str, Any]], store: PreprocessedTensorStore, eval_bs: int, use_amp: bool,
     cache: dict[str, dict[str, torch.Tensor]],

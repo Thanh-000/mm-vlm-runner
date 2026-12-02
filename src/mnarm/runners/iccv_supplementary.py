@@ -13,7 +13,6 @@ from mnarm.core import write_json_atomic
 from mnarm.core.determinism import comparison_mismatches
 from mnarm.runners.provenance_audit import verify_and_extract_supplementary_zips
 from mnarm.runners.iccv_supp_fmt import (
-    SUPP_ARMS,
     SWEEP_TRACKS,
     audit_group_method_balance,
     cell_val,
@@ -89,7 +88,7 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
             for bb_k, d in (("b32", b32_rows), ("b16", b16_rows), ("l14", l14_rows), ("sig", sig_rows))
             if d
         }
-        balanced_2a, common_2a, all_2a, unbal_2a = audit_group_method_balance(by_bb_2a, arms=eval_arms_2, min_groups=2, rejected_artifacts=rejected_2)
+        balanced_2a, common_2a, all_2a, unbal_2a = audit_group_method_balance(by_bb_2a, comparison_axis="backbone", arms=eval_arms_2, min_groups=2, rejected_artifacts=rejected_2)
         res_json["balanced_2a"], res_json["unbalanced_methods_2a"] = balanced_2a, unbal_2a
         lines.append(f"## 2A. Architecture Diversity & Scaling across Strict Matched Cells (n_common={len(common_2a)}/{len(all_2a)}, balanced={balanced_2a}, Paired Macro-F1 %)\n")
         lines.append("| Arm | B/32 Raw / +NCM / **CSS-CT** | B/16 Raw / +NCM / **CSS-CT** | L/14 Raw / +NCM / **CSS-CT** | SigLIP CSS-CT | P3/P4 CSS-CT (B/32 / B/16 / L/14 / Sig) |")
@@ -118,7 +117,7 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
         for (s_id, _, bb_k, pr), r in ood_rows.items():
             ood_by_sb[(s_id, bb_k)][pr] = r
         by_sb_grp = {f"seed_{s_i}:{bb_k}": {("scienceqa_mm8", bb_k, pr): r for pr, r in pm.items()} for (s_i, bb_k), pm in sorted(ood_by_sb.items())}
-        bal_2b, _, _, unbal_2b = audit_group_method_balance(by_sb_grp, arms=eval_arms_2, min_groups=1, rejected_artifacts=rejected_2)
+        bal_2b, common_2b, _, unbal_2b = audit_group_method_balance(by_sb_grp, comparison_axis="coupled_seed", arms=eval_arms_2, min_groups=1, rejected_artifacts=rejected_2)
         res_json["balanced_2b"], res_json["unbalanced_methods_2b"] = bal_2b, unbal_2b
         unique_bbs_2b = sorted({bb_k for _, bb_k in ood_by_sb})
         lines.append(f"\n## 2B. Second-Domain In-Domain Continual Evaluation on ScienceQA-MM8 (Repartitioned 8-Topic Subset; `split={split_mode}`, n_cells={len(ood_rows)}, backbones={unique_bbs_2b}, balanced_2b={bal_2b})\n")
@@ -145,14 +144,14 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
                 }
 
             def _mo(prs: tuple[str, ...], rg: str, mt: str = "macro_f1") -> float:
-                if len(unique_bbs_2b) != 1:
+                if len(unique_bbs_2b) != 1 or any(("scienceqa_mm8", unique_bbs_2b[0], pr) not in common_2b for pr in prs):
                     return float("nan")
                 sv = [_stream_mo(pmap, arm, prs, rg, mt) for pmap in ood_by_sb.values()]
                 return (sum(sv) / float(len(sv))) if (sv and all(v == v for v in sv)) else float("nan")
 
             r_all, gr_all, n_all, c_all, z_all = _mo(("P1", "P2", "P3", "P4"), "raw"), _mo(("P1", "P2", "P3", "P4"), "gr_clip"), _mo(("P1", "P2", "P3", "P4"), "ncm"), _mo(("P1", "P2", "P3", "P4"), "cal_bias"), _mo(("P1", "P2", "P3", "P4"), "zero_mnar")
             n34, z34 = _mo(("P3", "P4"), "ncm"), _mo(("P3", "P4"), "zero_mnar")
-            v3 = _mo(("P1", "P2", "P3", "P4"), "zero_mnar" if arm != "pal_rls" else "raw", "view3")
+            v3 = _mo(("P1", "P2", "P3", "P4"), "zero_mnar", "view3")
             er0, er1 = _mo(("P3", "P4"), "raw", "early_recall"), _mo(("P3", "P4"), "zero_mnar", "early_recall")
             res_json["ood_scienceqa"][arm] = {k: (round(v, 4) if v == v else None) for k, v in (("raw", r_all), ("ncm", n_all), ("css", z_all), ("p34_css", z34))}
             lines.append(f"| `{arm}` | {fmt_f(r_all)} | {fmt_f(gr_all)} | {fmt_f(n_all)} | {fmt_f(c_all)} | **{fmt_f(z_all)}** | {fmt_f(n34)} -> **{fmt_f(z34)}** | {fmt_f(v3)} | {fmt_f(er0)} -> **{fmt_f(er1)}** |")
@@ -162,7 +161,7 @@ def _summarize_piece2(supp_root: Path, out_dir: Path) -> dict[str, Any]:
     tex_p2 = []
     if res_json["scaling_b32"] or res_json["scaling_l14"]:
         tex_p2.extend(["% Piece 2A: CLIP ViT-B/32 & ViT-L/14 Architecture Diversity", "\\begin{tabular}{lrrrrr}", "\\toprule", "Method & B/32 CSS-CT & L/14 Raw & L/14 +NCM & L/14 CSS-CT & P3/P4 (B/32 / L/14) \\\\", "\\midrule"])
-        for arm in SUPP_ARMS:
+        for arm in eval_arms_2:
             rb, rl = res_json["scaling_b32"].get(arm, {}), res_json["scaling_l14"].get(arm, {})
             arm_tex = arm.replace("_", "\\_")
             tex_p2.append(f"\\texttt{{{arm_tex}}} & {fmt_f(rb.get('b32_css'))} & {fmt_f(rl.get('l14_raw'))} & {fmt_f(rl.get('l14_ncm'))} & \\textbf{{{fmt_f(rl.get('l14_css'))}}} & {fmt_f(rb.get('b32_p34_css'))} / \\textbf{{{fmt_f(rl.get('l14_p34_css'))}}} \\\\")

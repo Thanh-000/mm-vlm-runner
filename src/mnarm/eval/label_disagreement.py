@@ -7,10 +7,10 @@ from typing import Any
 import torch
 
 
-def _cls_scores(preds: list[int], targets: list[int], classes: list[int], *, fixed_classes: bool = False) -> dict[str, Any]:
+def _cls_scores(preds: list[int], targets: list[int], classes: list[int]) -> dict[str, Any]:
     k = len(classes)
     if not preds:
-        return {"n": 0, "macro_f1": None, "accuracy": None, "present_classes": 0, "support_by_class": {str(c): 0 for c in classes}}
+        return {"n": 0, "macro_f1": None, "macro_f1_present_targets": None, "accuracy": None, "present_classes": 0, "support_by_class": {str(c): 0 for c in classes}}
     cmap = {int(c): i for i, c in enumerate(classes)}
     p_t = torch.tensor([cmap[int(v)] for v in preds], dtype=torch.long)
     y_t = torch.tensor([cmap[int(v)] for v in targets], dtype=torch.long)
@@ -19,11 +19,12 @@ def _cls_scores(preds: list[int], targets: list[int], classes: list[int], *, fix
     tp = cm.diag().double()
     den = (cm.sum(dim=0) + supp).double()
     present = [i for i in range(k) if supp[i] > 0]
-    f1s = [float(2.0 * tp[i] / den[i]) if den[i] > 0 else 0.0 for i in (range(k) if fixed_classes else present)]
+    f1s = [float(2.0 * tp[i] / den[i]) if den[i] > 0 else 0.0 for i in range(k)]
     acc = float((cm.diag().sum() / max(int(cm.sum().item()), 1)).item())
     return {
         "n": int(len(preds)),
         "macro_f1": round(sum(f1s) / max(len(f1s), 1), 6) if present else None,
+        "macro_f1_present_targets": round(sum(f1s[i] for i in present) / len(present), 6),
         "accuracy": round(acc, 6),
         "present_classes": len(present),
         "support_by_class": {str(classes[i]): int(supp[i].item()) for i in range(k)},
@@ -44,6 +45,8 @@ def summarize_modality_label_counts(
         if not ml:
             continue
         y = int(ml["label"])
+        if "label" in r and int(r["label"]) != y:
+            raise ValueError(f"Modality annotations disagree with the benchmark target for {uid}")
         lt, li = int(ml["label_text"]), int(ml["label_image"])
         subsets["all"].append(y)
         subsets["text_agree" if lt == y else "text_disagree"].append(y)
@@ -56,6 +59,8 @@ def summarize_modality_label_counts(
     }
     return {
         "n_total": len(subsets["all"]),
+        "n_without_modality_labels": len(eval_rows) - len(subsets["all"]),
+        "macro_f1_classes": list(classes),
         "n_text_disagree": len(subsets["text_disagree"]),
         "n_image_disagree": len(subsets["image_disagree"]),
         "n_cross_annotator_disagree": n_cross,
@@ -84,7 +89,7 @@ def evaluate_predictions_by_disagreement(
         rec: dict[str, Any] = {}
         for vw, pred_all in views_map.items():
             if len(pred_all) != len(eval_rows):
-                continue
+                raise ValueError(f"Unaligned predictions for {arm_reg}/{vw}")
             if vw == "image":
                 ag = [(pred_all[i], int(m["label"])) for i, m in idx_map if int(m["label_image"]) == int(m["label"])]
                 dg_j = [(pred_all[i], int(m["label"])) for i, m in idx_map if int(m["label_image"]) != int(m["label"])]
@@ -92,6 +97,8 @@ def evaluate_predictions_by_disagreement(
                 dg_sc = _cls_scores([p for p, _ in dg_j], [y for _, y in dg_j], cls_l)
                 dg_im = _cls_scores([p for p, _ in dg_m], [y for _, y in dg_m], cls_l)
                 dg_sc["macro_f1_vs_label_image"] = dg_im["macro_f1"]
+                dg_sc["macro_f1_present_targets_vs_label_image"] = dg_im["macro_f1_present_targets"]
+                dg_sc["support_vs_label_image"] = dg_im["support_by_class"]
                 dg_sc["acc_vs_label_image"] = dg_im["accuracy"]
                 rec["image_agree"] = _cls_scores([p for p, _ in ag], [y for _, y in ag], cls_l)
                 rec["image_disagree"] = dg_sc
@@ -102,6 +109,8 @@ def evaluate_predictions_by_disagreement(
                 dg_sc = _cls_scores([p for p, _ in dg_j], [y for _, y in dg_j], cls_l)
                 dg_tx = _cls_scores([p for p, _ in dg_m], [y for _, y in dg_m], cls_l)
                 dg_sc["macro_f1_vs_label_text"] = dg_tx["macro_f1"]
+                dg_sc["macro_f1_present_targets_vs_label_text"] = dg_tx["macro_f1_present_targets"]
+                dg_sc["support_vs_label_text"] = dg_tx["support_by_class"]
                 dg_sc["acc_vs_label_text"] = dg_tx["accuracy"]
                 rec["text_agree"] = _cls_scores([p for p, _ in ag], [y for _, y in ag], cls_l)
                 rec["text_disagree"] = dg_sc
@@ -128,7 +137,7 @@ def evaluate_unseen_image_content(
         for view, pred in views.items():
             if len(pred) != len(rows):
                 raise ValueError(f"Unaligned predictions for {arm}/{view}")
-            arms[arm][view] = _cls_scores([pred[i] for i in keep], targets, classes, fixed_classes=True)
+            arms[arm][view] = _cls_scores([pred[i] for i in keep], targets, classes)
     return {
         "n_official": len(rows), "n_excluded": len(rows) - len(keep), "n_retained": len(keep),
         "support_by_class": {str(c): targets.count(c) for c in classes},

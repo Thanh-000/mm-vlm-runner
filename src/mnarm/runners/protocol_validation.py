@@ -105,8 +105,9 @@ def verify_v4_protocol_artifact(
             errs.append("code_tree_sha256_mismatch")
         if expected_code_tree_sha256 is not None and (not isinstance(pv, dict) or pv.get("code_tree_sha256") != expected_code_tree_sha256):
             errs.append("expected_code_tree_sha256_mismatch")
-        if isinstance(pv, dict) and pv.get("exposure_schedule_sha256") != dh.get("exposure_schedule_sha256"):
-            errs.append("exposure_schedule_sha256_mismatch")
+        for key in ("exposure_schedule_sha256", "observed_schedule_sha256"):
+            if isinstance(pv, dict) and pv.get(key) != dh.get(key):
+                errs.append(f"{key}_mismatch")
         if not dh.get("dataset_manifest_sha256") or not dh.get("stage_contract_sha256"):
             errs.append("missing_dataset_or_stage_sha256")
         elif not isinstance(pv, dict) or pv.get("dataset_manifest_sha256") != dh.get("dataset_manifest_sha256") or pv.get("stage_contract_sha256") != dh.get("stage_contract_sha256"):

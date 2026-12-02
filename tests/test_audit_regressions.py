@@ -245,7 +245,7 @@ def test_bootstrap_finite_p_holm_balanced_piece1_and_run_lock(tmp_path: Path) ->
         p.parent.mkdir(parents=True, exist_ok=True)
         rid = f"rid_{ds_n}_{s}"
         dh = {"dataset_manifest_sha256": f"m_{ds_n}", "stage_contract_sha256": f"s_{ds_n}_P4"}
-        cfg = {"dataset": ds_n, "backbone": "clip_b16", "protocol": "P4", "seed": s, "class_order_seed": s}
+        cfg = {"dataset": ds_n, "backbone": "clip_b16", "protocol": "P4", "seed": s, "split_seed": 11, "class_order_seed": s}
         fp = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
         p.write_text(json.dumps({
             "schema": "mnarm-iccv-protocol-v4", "split": "test",

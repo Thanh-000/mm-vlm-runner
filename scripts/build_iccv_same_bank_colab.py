@@ -63,11 +63,11 @@ def build() -> None:
     cells = [
         _cell(
             """
-            # ICCV Same-Bank Full-Suite Benchmark — `CSS-CT v4` across 4 Multi-Altitude Benchmarks (`dev` + Confirmatory `test`)
+            # ICCV same-bank benchmark for CSS-CT v4
 
-            Runs **all 4 full datasets** (`CrisisMMD` 18,082 rows, `DMD` UCI #456, `IncidentsVQA` incidents1m, `DisasterM3` NeurIPS'25) x **2 backbones** (`CLIP-B/16`, `SigLIP-B/16`) x **4 protocols** (`P1–P4`) on the **EXACT SAME source expert bank**: **14 verbatim author merging operators** alongside **7 continual/VLM-CL/oracle tracks** (`seq_magmax`, `mg_clip`, `pal_rls`, `joint_oracle`, etc.) across **7 regimes** (`raw`, `gr_clip`, `unlab_center`, `ncm`, `oas_lda`, `zero_mnar` [`CSS-CT` Ours: 0 D_cal labels, 0 exemplars], `cal_bias` [100% D_cal]).
+            Run P1-P4 on the selected datasets and backbones. Within each dataset, backbone, protocol and seed, the 14 merging operators receive the same stage-expert LoRA updates. Sequential, replay, analytic and joint-training controls use their own training rules. The method matrix in docs/AUTHOR_CODE_PARITY_ICCV.md specifies the adaptations and numerical checks for each baseline.
 
-            - **Full-Dataset & Zero-Subsampling Execution:** Pre-warms HuggingFace models in parallel with **16-connection `aria2c -x16 -s16`** Drive/HF downloads into `/dev/shm`, verifies full split sizes (`0%` overlap) upfront, runs VRAM-safe parallel scheduling across Blackwell / A100 / L4, and saves an incremental checkpoint archive after every dataset.
+            Evaluation defaults to dev. Enable confirmatory test evaluation after freezing the method. Dataset preparation defines the eligible paired population for each task. CrisisMMD keeps the official evaluation split and reports a separate result excluding exact images seen in an earlier split. The runner saves checkpoints as datasets finish.
             """,
             kind="markdown",
             cid="iccv-cell-0",

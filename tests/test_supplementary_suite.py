@@ -53,6 +53,9 @@ def test_mnar_missing_rate_sweep(tmp_path: Path) -> None:
     early_fit50 = [r["mask"] for s in c50["stages"] for r in s["fit"] if r["label"] in c50["early_classes"]]
     n_miss = sum(1 for m in early_fit50 if m == ["text"])
     assert 0 < n_miss < len(early_fit50)
+    c50_s22 = build_p1_p4_contracts(dataset_name="dmd", raw_records=recs, class_names=names, orig_prompts=p0, unseen_prompts=pu, protocol="P3", seed=22, split_seed=11, class_order_seed=11, mnar_missing_rate=0.5)
+    assert c50["hashes"]["exposure_schedule_sha256"] == c50_s22["hashes"]["exposure_schedule_sha256"]
+    assert c50["hashes"]["observed_schedule_sha256"] != c50_s22["hashes"]["observed_schedule_sha256"]
 
     c100 = build_p1_p4_contracts(dataset_name="dmd", raw_records=recs, class_names=names, orig_prompts=p0, unseen_prompts=pu, protocol="P4", seed=11, mnar_missing_rate=1.0)
     early_fit100 = [r["mask"] for s in c100["stages"] for r in s["fit"] if r["label"] in c100["early_classes"]]

@@ -35,8 +35,6 @@ from mnarm.runners.iccv_arm_fit import (
     score_arm_on_split,
 )
 from mnarm.runners.iccv_uid_and_ckpt import (
-    TRACKED_UID_ARMS,
-    TRACKED_UID_REGIMES,
     build_uid_predictions_artifact,
     compute_factorial_contrasts,
     compute_stream_exposure_stats,
@@ -77,18 +75,22 @@ def _score_pal_rls_on_split(
     seen: list[int], early: list[int], late: list[int], unseen_protos: torch.Tensor, scale: float,
     unlab_b: dict[str, torch.Tensor], cal_b: dict[str, torch.Tensor],
     zs_by_tw: dict[str, list[int]] | None = None, sensitivity_excluded_class: int | None = None,
+    initial_incomplete_classes: list[int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     pal_raw = pal.predict_views(dev0_t, dev0_i, seen)
-    regimes: dict[str, Any] = {"raw": eval_view_suite(pal_raw, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class)}
+    groups = dict(missing_mod_classes=initial_incomplete_classes, zero_support_by_tower=zs_by_tw,
+                  sensitivity_excluded_class=sensitivity_excluded_class)
+    regimes: dict[str, Any] = {"raw": eval_view_suite(pal_raw, dev_y, seen, early, late, **groups)}
     boot_p: dict[str, torch.Tensor] = {"raw": pal_raw["paired"]}
     uid_p: dict[str, dict[str, list[int]]] = {"raw": {vw: [seen[i] for i in pal_raw[vw].argmax(-1).tolist()] for vw in ("text", "image", "paired")}}
     if unlab_b and cal_b:
         unlab_p = {vw: (apply_bias(pal_raw[vw], unlab_b[vw]) if vw in unlab_b else pal_raw[vw]) for vw in ("text", "image", "paired")}
         cal_p = {vw: (apply_bias(pal_raw[vw], cal_b[vw]) if vw in cal_b else pal_raw[vw]) for vw in ("text", "image", "paired")}
-        regimes["unlab_center"] = eval_view_suite(unlab_p, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class)
-        regimes["cal_bias"] = eval_view_suite(cal_p, dev_y, seen, early, late, zero_support_by_tower=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class)
+        regimes["unlab_center"] = eval_view_suite(unlab_p, dev_y, seen, early, late, **groups)
+        regimes["cal_bias"] = eval_view_suite(cal_p, dev_y, seen, early, late, **groups)
         boot_p["unlab_center"], boot_p["cal_bias"] = unlab_p["paired"], cal_p["paired"]
-        uid_p["cal_bias"] = {vw: [seen[i] for i in cal_p[vw].argmax(-1).tolist()] for vw in ("text", "image", "paired")}
+        for regime, scores in (("unlab_center", unlab_p), ("cal_bias", cal_p)):
+            uid_p[regime] = {vw: [seen[i] for i in z.argmax(-1).tolist()] for vw, z in scores.items()}
     zt_u, zi_u = proto_logits(dev0_t, unseen_protos, seen, scale), proto_logits(dev0_i, unseen_protos, seen, scale)
     r1 = eval_retrieval_r1(dev0_t, dev0_i)
     ood_f1 = float(eval_view_suite({"text": zt_u, "image": zi_u, "paired": 0.5 * (zt_u + zi_u)}, dev_y, seen, early, late)["paired"]["macro_f1"])
@@ -179,7 +181,6 @@ def evaluate_protocol_splits(
             precomputed_sigs=sigs_pair, already_loaded=has_cur_p,
         )
         fit_rec = fit_prof.records.get(f"fit_zero_mnar:{aname}")
-        want_u = aname in TRACKED_UID_ARMS
         for sp_name, st in sp_state.items():
             if fit_rec is not None and f"fit_zero_mnar:{aname}" not in st["prof"].records:
                 st["prof"].records[f"fit_zero_mnar:{aname}"] = dict(fit_rec)
@@ -189,13 +190,10 @@ def evaluate_protocol_splits(
                 eval_rows=st["rows"], eval_cache=st["cache"], eval0_t=st["e0_t"], eval0_i=st["e0_i"],
                 store=store, eval_batch_size=eff_eval_bs, use_amp=use_amp, profiler=st["prof"], mg_heads=mgh,
                 precomputed_sigs=sigs_pair, already_loaded=has_cur_p, zero_support_by_tower=zs_by_tw,
-                initial_incomplete_classes=init_inc_cls, collect_uid_preds=want_u, sensitivity_excluded_class=sensitivity_excluded_class,
+                initial_incomplete_classes=init_inc_cls, collect_uid_preds=True, sensitivity_excluded_class=sensitivity_excluded_class,
             )
-            u_raw = arec.pop("_uid_preds", None)
-            if want_u and u_raw:
-                for rk, rv in u_raw.items():
-                    if rk in TRACKED_UID_REGIMES:
-                        st["uid_preds"][f"{aname}:{rk}"] = rv
+            for regime, views in arec.pop("_uid_preds").items():
+                st["uid_preds"][f"{aname}:{regime}"] = views
             st["arms"][aname], st["boot"][aname] = arec, blogits
             if aname == "tsvm":
                 tsvm_t, tsvm_i, _ = extract_paired_features_cached(
@@ -242,7 +240,8 @@ def evaluate_protocol_splits(
         if run_pal:
             pal_rec, pal_boot = _score_pal_rls_on_split(
                 pal, st["e0_t"], st["e0_i"], st["y"], seen, ds["early_classes"], ds["late_classes"],
-                unseen_protos_full, vlm.logit_scale, unlab_pal, cal_pal, zs_by_tw=zs_by_tw, sensitivity_excluded_class=sensitivity_excluded_class,
+                unseen_protos_full, vlm.logit_scale, unlab_pal, cal_pal, zs_by_tw=zs_by_tw,
+                sensitivity_excluded_class=sensitivity_excluded_class, initial_incomplete_classes=init_inc_cls,
             )
             u_pal = pal_rec.pop("_uid_preds", None)
             if u_pal:

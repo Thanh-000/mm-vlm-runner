@@ -27,13 +27,14 @@ def _write_cell(
     seed: int = 11,
     split: str = "test",
     arm_scores: dict[str, dict[str, float]] | None = None,
+    lr: float = 0.001,
     rid_override: str | None = None,
     stage_sha_override: str | None = None,
 ) -> dict[str, Any]:
     cell_dir.mkdir(parents=True, exist_ok=True)
     rid = rid_override or f"rid_{ds}_{bb}_{pr}_{seed}_{split}"
     dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": stage_sha_override or f"s_{ds}_{pr}_{seed}"}
-    cfg = {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed, "class_order_seed": seed, "mnar_missing_rate": 1.0, "allow_test": (split == "test")}
+    cfg = {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed, "split_seed": 11, "lr": lr, "class_order_seed": seed, "mnar_missing_rate": 1.0, "allow_test": (split == "test")}
     fp = compute_run_fingerprint(cfg, dh, git_commit="c_r7", turbo_kernels=False)
     arms_in = arm_scores or {"tsvm": {"raw": 0.65, "ncm": 0.68, "cal_bias": 0.72, "zero_mnar": 0.77}}
     arms_payload = {
@@ -199,3 +200,35 @@ def test_r7_6_checkpoint_restore_ignores_differing_job_logs_while_blocking_evide
                 zf.write(fp, fp.relative_to(d_b).as_posix())
     with pytest.raises(ValueError, match="Zip conflict"):
         restore_checkpoint_zips_safe([za, zb_bad], tmp_path / "restored_bad")
+
+
+@pytest.mark.parametrize("second_lr,matched", [(0.001, True), (0.003, False)])
+def test_multi_seed_table_requires_matched_recipe(tmp_path, second_lr, matched):
+    root = tmp_path / "multiseed"
+    for seed, lr in ((11, 0.001), (22, second_lr)):
+        for pr in ("P1", "P2", "P3", "P4"):
+            cell = root / "dmd" / f"seed_{seed}" / f"clip_b16_{pr.lower()}"
+            _write_cell(cell, seed=seed, pr=pr, lr=lr)
+    summary = summarize_piece1(root, tmp_path)
+    assert summary["balanced"] is matched
+    if matched:
+        assert summary["arms"]["tsvm"]["all_css"] == {"mean": 77.0, "std": 0.0}
+    else:
+        assert summary["std_status"] == "no_matched_scores"
+        assert summary["n_common_cells"] == 0
+        assert "all_css" not in summary["arms"]["tsvm"]
+        assert any("unmatched_coupled_seed" in reason and "lr" in reason for reason in summary["unbalanced_methods"])
+
+
+def test_fixed_order_comparison_requires_same_observed_modalities():
+    from mnarm.core.determinism import comparison_mismatches
+
+    def record(seed, mask_hash):
+        return {"config": {"seed": seed, "split_seed": 11, "class_order_seed": 11, "mnar_missing_rate": 0.5},
+                "provenance": {"stage_contract_sha256": str(seed), "exposure_schedule_sha256": "same-uids",
+                               "observed_schedule_sha256": mask_hash}}
+
+    pair = [record(11, "same-masks"), record(22, "same-masks")]
+    assert comparison_mismatches(pair, axis="fixed_order_seed") == []
+    pair[1]["provenance"]["observed_schedule_sha256"] = "different-masks"
+    assert comparison_mismatches(pair, axis="fixed_order_seed") == ["fit_cal_schedule"]

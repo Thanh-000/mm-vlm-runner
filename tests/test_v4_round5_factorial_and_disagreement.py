@@ -116,13 +116,25 @@ def test_arms_subset_uid_preds_factorial_contrasts_and_p1_na(tmp_path: Path) -> 
             "protocol": proto, "seed": 11, "split_seed": 11, "class_order_seed": 11, "mnar_missing_rate": 1.0,
             "lora_rank": 2, "lora_alpha": 4, "epochs": 1, "effective_batch_size": 4, "micro_batch_size": 4,
             "eval_batch_size": 4, "lr": 1e-3, "weight_decay": 0.0, "use_amp": False, "deterministic": True,
-            "include_mg_clip": False, "device": "cpu", "arms_subset": ["tsvm", "mean", "theta0_frozen"], "save_checkpoints": True,
+            "include_mg_clip": False, "device": "cpu", "arms_subset": ["tsvm", "mean", "opcm", "pal_rls", "theta0_frozen"], "save_checkpoints": True,
         }
         ds0 = load_benchmark_contracts("scienceqa_mm8", syn_dir, syn_dir, proto, allow_test=False, seed=11, mnar_missing_rate=1.0)
         store = PreprocessedTensorStore(ds0["lookup"], vlm)
         out_d = tmp_path / f"out_{proto}"
         res = run_single_protocol_same_bank(cfg, syn_dir, syn_dir, out_d, vlm, vlm.encode_prompts(ds0["orig_prompts"]), vlm.encode_prompts(ds0["unseen_prompts"]), store, {})
-        assert set(res["arms"].keys()) == {"mean", "tsvm", "theta0_frozen"}
+        assert set(res["arms"]) == set(cfg["arms_subset"])
+        uid_doc = json.loads((out_d / "UID_PREDICTIONS_dev.json").read_bytes())
+        expected = {f"{arm}:{reg}" for arm, arm_rec in res["arms"].items() for reg in arm_rec["regimes"]}
+        assert set(uid_doc["predictions"]) == expected
+        assert len(set(uid_doc["uids"])) == len(uid_doc["labels"])
+        for name, scores in uid_doc["predictions"].items():
+            arm, reg = name.split(":")
+            assert set(scores) == {"text", "image", "paired"}
+            for view, classes in scores.items():
+                assert len(classes) == len(uid_doc["uids"])
+                logits = torch.nn.functional.one_hot(torch.tensor(classes), num_classes=8).float()
+                score = eval_classification_metrics(logits, torch.tensor(uid_doc["labels"]), list(range(8)))
+                assert score["macro_f1"] == pytest.approx(res["arms"][arm]["regimes"][reg][view]["macro_f1"])
         fc = res["factorial_contrasts"]
         assert fc["zero_support_status"] == exp_zs_status
         assert fc["readout_gain_under_tsvm"]["paired_f1"] is not None
@@ -153,3 +165,39 @@ def test_arms_subset_uid_preds_factorial_contrasts_and_p1_na(tmp_path: Path) -> 
     assert abs(ws["tsvm_css_minus_ncm"]["mean"] - 20.0) < 1e-6 and ws["tsvm_css_minus_ncm"]["std"] < 1e-6
     assert abs(ws["css_tsvm_minus_mean"]["mean"] - 4.0) < 1e-6
     assert abs(ws["did_tsvm_vs_mean_css_minus_ncm"]["mean"] - 3.0) < 1e-6
+
+
+def test_contrast_sd_counts_seeds_and_matches_all_operands():
+    from copy import deepcopy
+
+    def rec(score):
+        return {"arms": {"tsvm": {"regimes": {
+            "zero_mnar": {"paired": {"macro_f1": score}}, "ncm": {"paired": {"macro_f1": 0.4}},
+        }}}}
+
+    p1, p2 = ("dmd", "clip_b16", "P1"), ("dmd", "clip_b16", "P2")
+    rows = {11: {p1: rec(0.1), p2: rec(0.9)}}
+    name = "tsvm_css_minus_ncm"
+    one = aggregate_within_stream_contrasts(rows, {p1, p2})[name]
+    assert one["std"] is None and one["n_seeds"] == 1 and one["n"] == 2
+    rows[22] = deepcopy(rows[11])
+    two = aggregate_within_stream_contrasts(rows, {p1, p2})[name]
+    assert two["std"] == 0 and two["mean"] == 10 and two["n"] == 4
+    del rows[22][p2]["arms"]["tsvm"]["regimes"]["ncm"]
+    matched = aggregate_within_stream_contrasts(rows, {p1, p2})[name]
+    assert matched["matched_cells"] == [list(p1)] and matched["mean"] == -30 and matched["n"] == 2
+
+
+def test_stratum_fixed_vocabulary_and_incomplete_views():
+    from mnarm.eval.metrics import eval_view_suite
+
+    rows = [{"uid": "example", "label": 0}]
+    anns = {"example": {"label": 0, "label_image": 1, "label_text": 0}}
+    out = evaluate_predictions_by_disagreement({"method": {"image": [1]}}, rows, anns, [0, 1])
+    subset = out["arms"]["method"]["image_disagree"]
+    assert subset["macro_f1_vs_label_image"] == 0.5 and subset["acc_vs_label_image"] == 1
+    assert subset["macro_f1_present_targets_vs_label_image"] == 1
+    partial = eval_view_suite({"image": torch.tensor([[0., 1.]])}, torch.tensor([1]), [0, 1])
+    assert partial["summary"]["n_views"] == 1 and partial["summary"]["view3_mean_f1"] is None
+    with pytest.raises(ValueError, match="benchmark target"):
+        evaluate_predictions_by_disagreement({}, [{"uid": "example", "label": 1}], anns, [0, 1])

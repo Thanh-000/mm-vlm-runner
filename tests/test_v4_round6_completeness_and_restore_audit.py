@@ -51,6 +51,7 @@ def _write_locked_result(
         "protocol": pr,
         "seed": seed,
         "class_order_seed": cos,
+        "split_seed": 11,
         "mnar_missing_rate": 1.0,
     }
     dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": f"s_{ds}_{pr}_{cos}"}

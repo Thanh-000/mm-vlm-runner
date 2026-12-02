@@ -167,8 +167,9 @@ def eval_view_suite(
     }
     f1_vals = [views[vw]["macro_f1"] for vw in ("text", "image", "paired") if vw in views]
     summary: dict[str, Any] = {
-        "view3_mean_f1": sum(f1_vals) / max(len(f1_vals), 1),
-        "worst_view_f1": min(f1_vals) if f1_vals else 0.0,
+        "n_views": len(f1_vals),
+        "view3_mean_f1": sum(f1_vals) / 3 if len(f1_vals) == 3 else None,
+        "worst_view_f1": min(f1_vals) if len(f1_vals) == 3 else None,
     }
     if "paired" in views:
         er = views["paired"]["early_recall"]

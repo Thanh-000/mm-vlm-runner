@@ -1,4 +1,4 @@
-"""Task-vector merging operators (14 verbatim author methods covering 2023-2026)."""
+"""Task-vector merging operators and reference controls on shared stage-expert deltas."""
 
 from __future__ import annotations
 

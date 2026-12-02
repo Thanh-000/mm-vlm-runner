@@ -69,25 +69,32 @@ def summarize_piece1(
     eval_arms = resolve_eval_arms([r for d in by_seed.values() for r in d.values()])
     is_balanced, common_cells, all_cells, unbal_methods = audit_group_method_balance(
         by_seed, arms=eval_arms, min_groups=2, rejected_artifacts=rejected,
+        comparison_axis="coupled_seed" if expected_class_order_seed is None else "fixed_order_seed",
     )
     all_pfxs = {f"{k[-3]}:{k[-2]}" for k in all_cells}
     coverage = protocol_coverage_by_prefix(common_cells, all_prefixes=all_pfxs)
     union_cov = protocol_coverage_by_prefix(all_cells)
     is_complete_4 = bool(coverage) and all(v.startswith("4/4 ") for v in coverage.values())
-    std_estimated = len(seeds) >= 2
+    std_estimated = len(seeds) >= 2 and any(
+        all(cell_val(by_seed[s][key], arm, regime) is not None for s in seeds)
+        for key in common_cells for arm in eval_arms for regime in ("raw", "ncm", "cal_bias", "zero_mnar")
+    )
+    std_status = "estimated" if std_estimated else ("unestimated_single_seed" if len(seeds) == 1 else "no_matched_scores")
     per_seed_counts = {str(s): len(by_seed[s]) for s in seeds}
     warn = ""
     if not is_balanced or not std_estimated:
         u_tag = f", unbalanced_methods={unbal_methods[:6]}" if unbal_methods else ""
         cov_tag = f", coverage={coverage}" if coverage else ""
         std_tag = "" if std_estimated else ", std=chưa ước lượng (n=1)"
+        if len(seeds) >= 2 and not std_estimated:
+            std_tag = ", std unavailable: no matched scores"
         warn = (
             f"> [UNBALANCED PARTIAL CHECKPOINT | split={split_mode}] common={len(common_cells)}/{len(all_cells)} cells, "
             f"per_seed_counts={per_seed_counts}{cov_tag}{u_tag}{std_tag}; restricted strictly to per-(arm, regime) common matched complete-protocol cells.\n\n"
         )
     exp_note = (
-        "> Note: `P1/P2` follow Delayed Completion (`[3,0,3,2]`, Stage-1 UIDs re-observed paired at Stage 2); "
-        "`P3/P4` follow Persistent Controlled-Mask MNAR (`[2,2,2,2]`, 1x single-pass fit under class/stage masking). "
+        "> Note: `P1/P2` follow Delayed Completion (Stage-1 UIDs re-observed paired at Stage 2); "
+        "`P3/P4` follow Persistent Controlled-Mask MNAR (single-pass fit under class/stage masking). "
         "Coupling `class_order_seed = seed` changes early-class observation counts across seeds; see `within_stream_factorial_contrasts` and fixed-order runs for pure merge/readout separation.\n\n"
     )
     cov_line = f"> Protocol Coverage: {', '.join(f'`{k}={v}`' for k, v in coverage.items()) or 'none'}\n\n"
@@ -102,7 +109,7 @@ def summarize_piece1(
         "split_mode": split_mode,
         "balanced": is_balanced,
         "std_estimated": std_estimated,
-        "std_status": ("estimated" if std_estimated else "unestimated_single_seed"),
+        "std_status": std_status,
         "protocol_coverage": coverage,
         "union_protocol_coverage": union_cov,
         "is_complete_4_protocols": is_complete_4,

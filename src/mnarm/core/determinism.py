@@ -139,19 +139,31 @@ def compute_run_fingerprint(
     return sha256_bytes(json.dumps(payload, sort_keys=True).encode("utf8"))
 
 
-def comparison_mismatches(records: Iterable[dict[str, Any]], *, across_rates: bool = False) -> list[str]:
-    """Fields that should agree across protocols, or across rates of one protocol."""
+def comparison_mismatches(records: Iterable[dict[str, Any]], *, across_rates: bool = False,
+                          axis: str = "protocol") -> list[str]:
+    """Compare realized recipes, allowing only the variation declared for this contrast."""
+    if across_rates:
+        axis = "rate"
+    varying = {
+        "protocol": ("stage_contract_sha256", "protocol"),
+        "rate": ("stage_contract_sha256", "mnar_missing_rate"),
+        "coupled_seed": ("seed", "class_order_seed", "stage_contract_sha256"),
+        "fixed_order_seed": ("seed", "stage_contract_sha256"),
+        "backbone": ("backbone", "model_id", "model_override", "revision", "micro_batch_size"),
+    }[axis]
     signatures = []
     for record in records:
         prov = record.get("provenance") or {}
         config = record.get("config", {})
         fields = _run_identity_fields(config, prov, git_commit=prov.get("git_commit"),
                                       turbo_kernels=prov.get("turbo_kernels", False))
-        # Stage masks and the resulting contract legitimately vary in both comparisons.
-        del fields["stage_contract_sha256"]
-        del fields["mnar_missing_rate" if across_rates else "protocol"]
-        # An unspecified class order can select a different schedule from an explicit seed.
-        fields["class_order_seed"] = config.get("class_order_seed")
+        order = config.get("class_order_seed")
+        fields["class_order_seed"] = 11 if order is None else int(order)
+        if axis == "fixed_order_seed":
+            # Fractional missingness can change the observed masks even at a fixed class order.
+            fields["fit_cal_schedule"] = prov.get("observed_schedule_sha256") or prov.get("stage_contract_sha256")
+        for key in varying:
+            fields.pop(key)
         fields.update(split=record.get("split"), code_tree_sha256=prov.get("code_tree_sha256"),
                       effective_use_amp=prov.get("effective_use_amp"))
         signatures.append(fields)

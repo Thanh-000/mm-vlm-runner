@@ -80,7 +80,7 @@ def test_supplementary_rejects_disjoint_per_method_cells_across_pieces(tmp_path:
             arms["mg_clip"] = {"regimes": {"raw": {"paired": {"macro_f1": mg_f1, "early_recall": 0.4}, "summary": {"view3_mean_f1": mg_f1}}}}
         rid = f"rid_{ds}_{bb}_{pr}_{seed_v}_{int(round(mnar_r * 100))}"
         dh = {"dataset_manifest_sha256": f"m_{ds}", "stage_contract_sha256": f"s_{ds}_{pr}_{int(round(mnar_r * 100))}"}
-        cfg = {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_v, "class_order_seed": seed_v, "mnar_missing_rate": mnar_r}
+        cfg = {"dataset": ds, "backbone": bb, "protocol": pr, "seed": seed_v, "split_seed": 11, "class_order_seed": seed_v, "mnar_missing_rate": mnar_r}
         fp = compute_run_fingerprint(cfg, dh, git_commit="mock_commit_v4", turbo_kernels=False)
         path.write_text(json.dumps({
             "schema": "mnarm-iccv-protocol-v4", "split": "test",

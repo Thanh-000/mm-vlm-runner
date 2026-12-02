@@ -208,12 +208,18 @@ def compute_contract_hashes(
     ]
     exposure = {"stages": schedule, "meta": {k: v for k, v in (meta_contract or {}).items() if k != "mnar_missing_rate"}}
     exposure_sig = sha256_bytes(json.dumps(exposure, sort_keys=True).encode("utf8"))
-    return {"dataset_manifest_sha256": split_sig, "stage_contract_sha256": stage_sig,
+    # Preserve the masks for fixed-order seed comparisons, excluding stochastic replay choices.
+    observed = [{key: st[key] for key in ("stage", "new_classes", "seen_classes", "is_completion", "fit", "cal")}
+                for st in stages_payload]
+    observed_sig = sha256_bytes(json.dumps({"stages": observed, "meta": meta_contract or {}}, sort_keys=True).encode("utf8"))
+    return {"observed_schedule_sha256": observed_sig, "dataset_manifest_sha256": split_sig, "stage_contract_sha256": stage_sig,
             "exposure_schedule_sha256": exposure_sig, **ov_audit}
 
 
 def _eff_seed(cfg: dict[str, Any], key: str) -> Any:
     val = cfg.get(key)
+    if val is None and key == "class_order_seed":
+        return 11
     return cfg.get("seed") if val is None else val
 
 

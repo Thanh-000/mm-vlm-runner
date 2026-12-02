@@ -1,4 +1,4 @@
-"""Unified ICCV Same-Bank benchmark runner: 14 verbatim mergers + VLM-CL/Analytic SOTA vs CSS-CT."""
+"""Same-bank evaluation of merging operators, continual learners and analytic controls with CSS-CT."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def run_single_protocol_same_bank(
     base0_cache: dict[str, dict[str, torch.Tensor]] | None = None,
     confirm_freeze: bool = False,
 ) -> dict[str, Any]:
-    """Run all 14 author mergers + seq_ft(CSS-CT) + seq_replay256 + MG-CLIP + PAL-RLS + joint_oracle."""
+    """Run the configured same-bank mergers + seq_ft(CSS-CT) + seq_replay256 + MG-CLIP + PAL-RLS + joint_oracle."""
     allow_test = bool(confirm_freeze or config.get("confirm_freeze", False))
     if bool(config.get("allow_test", False)) and not allow_test:
         raise ValueError("ICCV Same-Bank benchmark forbids allow_test=True prior to final freeze.")
@@ -77,6 +77,7 @@ def run_single_protocol_same_bank(
         "has_uid_predictions": True,
         "dataset_manifest_sha256": ds["hashes"].get("dataset_manifest_sha256"),
         "stage_contract_sha256": ds["hashes"].get("stage_contract_sha256"),
+        "observed_schedule_sha256": ds["hashes"].get("observed_schedule_sha256"),
         "exposure_schedule_sha256": ds["hashes"].get("exposure_schedule_sha256"),
     }
     arms_subset = {str(a) for a in config["arms_subset"]} if config.get("arms_subset") else None
