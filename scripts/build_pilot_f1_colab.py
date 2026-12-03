@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import ast
-import base64
-import hashlib
 import json
 import textwrap
 import warnings
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_NB = ROOT / "colab" / "Pilot_F1_ZeroMNAR_ColabWeb.ipynb"
-OUT_ZIP = ROOT / "colab" / "mnarm_pilot_f1_code.zip"
+DEFAULT_GIT_URL = "https://github.com/Thanh-000/mm-vlm-runner.git"
 
 CRISISMMA_HF_REV = "10a5626ba112ab9c50369c473a2062bcf205d708"
 
@@ -25,23 +22,7 @@ def _cell(src: str, kind: str = "code", cid: str = "") -> dict:
     return {"id": cid, "cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": clean.splitlines(keepends=True)}
 
 
-def _pack_repo_zip(zip_path: Path) -> tuple[str, str]:
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    include_roots = ("pyproject.toml", "requirements.lock.txt", "LICENSE", "README.md")
-    include_dirs = ("configs", "src", "tests")
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fn in include_roots:
-            zf.write(ROOT / fn, fn)
-        for d in include_dirs:
-            for p in sorted((ROOT / d).rglob("*")):
-                if p.is_file() and "__pycache__" not in p.parts:
-                    zf.write(p, p.relative_to(ROOT).as_posix())
-    raw = zip_path.read_bytes()
-    return hashlib.sha256(raw).hexdigest(), base64.b64encode(raw).decode("ascii")
-
-
 def build() -> None:
-    code_sha, code_b64 = _pack_repo_zip(OUT_ZIP)
     cells = [
         _cell(
             """
@@ -57,28 +38,30 @@ def build() -> None:
             cid="pf1-cell-0",
         ),
         _cell(
-            """
-            #@title Configuration { display-mode: "form" }
-            RUN_CLIP = True  # @param {type:"boolean"}
-            RUN_SIGLIP = True  # @param {type:"boolean"}
-            PARALLEL_BACKBONES = True  # @param {type:"boolean"}
-            RUN_P4 = True  # @param {type:"boolean"}
-            RUN_P3 = True  # @param {type:"boolean"}
-            RUN_P2 = True  # @param {type:"boolean"}
-            RUN_P1 = True  # @param {type:"boolean"}
-            INCLUDE_LMNAR_ON_P1_P2 = False  # @param {type:"boolean"}
-            RESUME_COMPLETED = True  # @param {type:"boolean"}
-            MOUNT_DRIVE = False  # @param {type:"boolean"}
-            DRIVE_CONTRACTS_PATH = ""  # @param {type:"string"}
-            A2Z_INPUTS_URL = ""  # @param {type:"string"}
-            CRISISMMA_TAR_URL = ""  # @param {type:"string"}
-            AUTO_DOWNLOAD = True  # @param {type:"boolean"}
+            f"""
+            #@title Configuration {{ display-mode: "form" }}
+            REPO_GIT_URL = {DEFAULT_GIT_URL!r}  # @param {{type:"string"}}
+            REPO_BRANCH = "main"  # @param {{type:"string"}}
+            RUN_CLIP = True  # @param {{type:"boolean"}}
+            RUN_SIGLIP = True  # @param {{type:"boolean"}}
+            PARALLEL_BACKBONES = True  # @param {{type:"boolean"}}
+            RUN_P4 = True  # @param {{type:"boolean"}}
+            RUN_P3 = True  # @param {{type:"boolean"}}
+            RUN_P2 = True  # @param {{type:"boolean"}}
+            RUN_P1 = True  # @param {{type:"boolean"}}
+            INCLUDE_LMNAR_ON_P1_P2 = False  # @param {{type:"boolean"}}
+            RESUME_COMPLETED = True  # @param {{type:"boolean"}}
+            MOUNT_DRIVE = False  # @param {{type:"boolean"}}
+            DRIVE_CONTRACTS_PATH = ""  # @param {{type:"string"}}
+            A2Z_INPUTS_URL = ""  # @param {{type:"string"}}
+            CRISISMMA_TAR_URL = ""  # @param {{type:"string"}}
+            AUTO_DOWNLOAD = True  # @param {{type:"boolean"}}
             """,
             cid="pf1-cell-1",
         ),
         _cell(
-            f"""
-            import base64, concurrent.futures, hashlib, importlib, io, os, shutil, site, subprocess, sys, zipfile
+            """
+            import concurrent.futures, importlib, os, shutil, site, subprocess, sys
             from pathlib import Path
             import torch
 
@@ -89,19 +72,40 @@ def build() -> None:
             CODE_DIR = WS / "repo"
             OUT_DIR = WS / "outputs_p1_p4"
             IMG_DIR = Path("/dev/shm/crisismmd_v2") if Path("/dev/shm").exists() else (WS / "crisismmd_v2")
-            for d in (WS, CODE_DIR, OUT_DIR, IMG_DIR):
+            for d in (WS, OUT_DIR, IMG_DIR):
                 d.mkdir(parents=True, exist_ok=True)
 
-            CODE_SHA = {code_sha!r}
-            CODE_B64 = {code_b64!r}
-            raw_zip = base64.b64decode(CODE_B64)
-            if hashlib.sha256(raw_zip).hexdigest() != CODE_SHA:
-                raise ValueError("Embedded mnarm repo SHA mismatch!")
-            with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
-                zf.extractall(CODE_DIR)
+            git_url = str(REPO_GIT_URL).strip()
+            git_branch = str(REPO_BRANCH).strip() or "main"
+            gh_tok = os.environ.get("GH_TOKEN", "").strip()
+            if not gh_tok:
+                try:
+                    from google.colab import userdata as colab_userdata
+                    gh_tok = (colab_userdata.get("GH_TOKEN") or "").strip()
+                except Exception:
+                    gh_tok = ""
+            clone_url = git_url.replace("https://", f"https://{gh_tok}@", 1) if (gh_tok and git_url.startswith("https://")) else git_url
+
+            def _run_git_safe(args_list):
+                res_g = subprocess.run(args_list, capture_output=True, text=True)
+                if res_g.returncode != 0:
+                    err_txt = (res_g.stderr or res_g.stdout or "").strip()
+                    if gh_tok:
+                        err_txt = err_txt.replace(gh_tok, "***")
+                    raise RuntimeError(f"git command failed (exit={res_g.returncode}): {err_txt}")
+
+            if (CODE_DIR / ".git").is_dir():
+                _run_git_safe(["git", "-C", str(CODE_DIR), "fetch", "--depth", "1", clone_url, git_branch])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "reset", "--hard", "FETCH_HEAD"])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
+            else:
+                if CODE_DIR.exists():
+                    shutil.rmtree(CODE_DIR)
+                _run_git_safe(["git", "clone", "--depth", "1", "--branch", git_branch, clone_url, str(CODE_DIR)])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
 
             def _pip_deps():
-                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "datasets==3.2.0", "PyYAML", "scipy", "pillow", "huggingface_hub", "pytest", "wheel", "gdown"], check=True)
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "datasets==3.2.0", "pyarrow", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "pytest", "wheel", "gdown"], check=True)
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-build-isolation", "--no-deps", "-e", str(CODE_DIR)], check=True)
 
             def _apt_deps():
@@ -129,7 +133,10 @@ def build() -> None:
             import concurrent.futures, importlib, json, shutil, site, subprocess, sys, time, urllib.parse, zipfile
             from pathlib import Path
             import requests
-            from google.colab import files as colab_files
+            try:
+                from google.colab import files as colab_files
+            except ImportError:
+                colab_files = None
 
             WS = Path("/content/mnarm_ws")
             CODE_DIR = WS / "repo"
@@ -179,6 +186,8 @@ def build() -> None:
                 CONTRACTS_ZIP = dst_dl
 
             if CONTRACTS_ZIP is None:
+                if colab_files is None:
+                    raise RuntimeError("Provide A2Z_INPUTS_URL, MOUNT_DRIVE=True, or local /content/crisismmd_p1_p4_contracts.zip.")
                 print("Upload lightweight crisismmd_p1_p4_contracts.zip (~5.8 MB) or full JCMIL_A2Z_INPUTS.zip:")
                 up = colab_files.upload()
                 if not up:
@@ -253,14 +262,9 @@ def build() -> None:
                         IMG_DIR = IMG_DIR / "CrisisMMD_v2.0"
 
             test_only = {{r["image"] for r in manifest["rows"]["test"]}} - req_set
-            removed_test = 0
-            for rel_t in test_only:
-                tp = IMG_DIR / rel_t
-                if tp.is_file():
-                    tp.unlink()
-                    removed_test += 1
-            if removed_test:
-                print(f"[ISOLATION] Removed {{removed_test}} test-only image files from disk for strict dev-only Pilot F1.", flush=True)
+            n_test_disk = sum(1 for rel_t in test_only if (IMG_DIR / rel_t).is_file())
+            if n_test_disk:
+                print(f"[ISOLATION] Kept {{n_test_disk}} test-only image files untouched on disk; Pilot F1 loader runs with allow_test=False.", flush=True)
 
             req_imgs = sorted(p for p in req_set if not (IMG_DIR / p).is_file())
             if req_imgs:
@@ -306,10 +310,14 @@ def build() -> None:
         ),
         _cell(
             """
-            import concurrent.futures, os, threading
+            import concurrent.futures, os, threading, zipfile
             from collections import deque
             import torch
             from IPython.display import Markdown, display
+            try:
+                from google.colab import files as colab_files
+            except ImportError:
+                colab_files = None
 
             OUT_DIR = WS / "outputs_p1_p4"
             OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -374,7 +382,7 @@ def build() -> None:
                     if fp.is_file():
                         zout.write(fp, fp.relative_to(OUT_DIR).as_posix())
             print("[PACKAGED]", RES_ZIP, RES_ZIP.stat().st_size, "bytes")
-            if AUTO_DOWNLOAD:
+            if AUTO_DOWNLOAD and colab_files is not None:
                 colab_files.download(str(RES_ZIP))
             """,
             cid="pf1-cell-4",
@@ -392,16 +400,17 @@ def build() -> None:
     }
     nb_json = json.dumps(nb, indent=2, ensure_ascii=False)
     if "$" in nb_json:
-        raise AssertionError("Forbidden $ in Pilot F1 Colab notebook")
+        raise AssertionError("Forbidden dollar character in Pilot F1 Colab notebook")
     for idx, c in enumerate(cells):
         if c["cell_type"] == "code":
+            src_str = "".join(c["source"])
             with warnings.catch_warnings(record=True) as w:
                 warnings.simplefilter("always", SyntaxWarning)
-                ast.parse("".join(c["source"]))
+                ast.parse(src_str)
+                compile(src_str, f"{OUT_NB.name}:cell_{idx}", "exec")
                 if w:
                     raise SyntaxError(f"SyntaxWarning in cell {idx}: {w[0].message}")
     OUT_NB.write_text(nb_json, encoding="utf8")
-    print(f"Built {OUT_ZIP} ({len(base64.b64decode(code_b64))} B, sha={code_sha[:12]})")
     print(f"Built {OUT_NB} ({len(nb_json)} B)")
 
 

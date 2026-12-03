@@ -99,13 +99,23 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     gh_tok = ""
             clone_url = git_url.replace("https://", f"https://{gh_tok}@", 1) if (gh_tok and git_url.startswith("https://")) else git_url
 
+            def _run_git_safe(args_list):
+                res_g = subprocess.run(args_list, capture_output=True, text=True)
+                if res_g.returncode != 0:
+                    err_txt = (res_g.stderr or res_g.stdout or "").strip()
+                    if gh_tok:
+                        err_txt = err_txt.replace(gh_tok, "***")
+                    raise RuntimeError(f"git command failed (exit={res_g.returncode}): {err_txt}")
+
             if (CODE_DIR / ".git").is_dir():
-                subprocess.run(["git", "-C", str(CODE_DIR), "fetch", "--depth", "1", "origin", git_branch], check=True)
-                subprocess.run(["git", "-C", str(CODE_DIR), "reset", "--hard", f"origin/{git_branch}"], check=True)
+                _run_git_safe(["git", "-C", str(CODE_DIR), "fetch", "--depth", "1", clone_url, git_branch])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "reset", "--hard", "FETCH_HEAD"])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
             else:
                 if CODE_DIR.exists():
                     shutil.rmtree(CODE_DIR)
-                subprocess.run(["git", "clone", "--depth", "1", "--branch", git_branch, clone_url, str(CODE_DIR)], check=True)
+                _run_git_safe(["git", "clone", "--depth", "1", "--branch", git_branch, clone_url, str(CODE_DIR)])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
 
             def _pip_deps():
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "datasets==3.2.0", "pyarrow", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "hf_transfer", "pytest", "wheel", "gdown"], check=True)
@@ -218,12 +228,19 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
 
             def _dl_arc(u: str, dst: Path, min_b: int = 1_000_000) -> Path:
                 dst.unlink(missing_ok=True)
+                host_u = urllib.parse.urlparse(u.strip()).netloc.lower()
+                is_drive = "drive" in host_u and host_u.endswith("google.com")
                 du, ck = _resolve_drive(u)
                 try:
                     return aria2_download_file(du, dst, headers=({"Cookie": ck} if ck else None), min_bytes=min_b, max_conn=16)
                 except Exception:
                     dst.unlink(missing_ok=True)
+                    if not is_drive:
+                        raise
                     subprocess.run([sys.executable, "-m", "gdown", "--fuzzy", u, "-O", str(dst)], check=True)
+                    if not is_valid_binary_archive(dst, min_b):
+                        dst.unlink(missing_ok=True)
+                        raise RuntimeError(f"gdown returned invalid or truncated archive for {dst.name}")
                     return dst
 
             def _prep_ds(stem: str, url_v: str, prep_fn, chk_fn) -> Path:
@@ -272,9 +289,11 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                         if (IMG_DIR / "CrisisMMD_v2.0" / "data_image").is_dir():
                             IMG_DIR = IMG_DIR / "CrisisMMD_v2.0"
                 if not (SEQ_DIR / "splits.zip").is_file():
-                    sp_src = next((p for p in (IMG_DIR / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "CrisisMMD_v2.0" / "crisismmd_datasplit_all.zip") if p.is_file()), None)
+                    sp_src = next((p for p in (IMG_DIR / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "CrisisMMD_v2.0" / "crisismmd_datasplit_all.zip", Path("/content/crisismmd_datasplit_all.zip")) if p.is_file()), None)
                     if sp_src is not None:
                         shutil.copy2(sp_src, SEQ_DIR / "splits.zip")
+                if not (SEQ_DIR / "splits.zip").is_file():
+                    raise RuntimeError("Missing CrisisMMD splits.zip (Drive/QCRI archives unavailable or missing crisismmd_datasplit_all.zip). Upload crisismmd_datasplit_all.zip to /content/ or set a valid CRISISMMA_TAR_URL.")
                 from mnarm.core.io import sha256_file
                 for name, digest in json.loads((SEQ_DIR / "CONTRACT_SHA256.json").read_bytes()).items():
                     if sha256_file(SEQ_DIR / name) != digest:
@@ -376,7 +395,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             class _OOMRetryError(RuntimeError):
                 pass
 
-            def _run_job(tag, cfg_rel, seq_p, img_p, out_dir_sub, protos, extra_flags, skip_suite=False):
+            def _run_job(tag, cfg_rel, seq_p, img_p, out_dir_sub, protos, extra_flags, skip_suite=False, force_resume=False):
                 out_p = SUPP_OUT / out_dir_sub
                 out_p.mkdir(parents=True, exist_ok=True)
                 log_p = out_p / ("job_" + "_".join(protos).lower() + ".log")
@@ -387,7 +406,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 ]
                 if CONFIRM_FREEZE_TEST:
                     cmd.append("--confirm-freeze")
-                if RESUME_COMPLETED:
+                if RESUME_COMPLETED or force_resume:
                     cmd.append("--resume")
                 if skip_suite:
                     cmd.append("--skip-suite-summary")
@@ -489,27 +508,39 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             core_only = bool(globals().get("FIXED_ORDER_CORE_ONLY", False))
             eff_cls_mode = "fixed_11" if core_only else str(globals().get("CLASS_ORDER_MODE", "coupled")).strip().lower()
             arms_sub_list = ["tsvm", "mean", "theta0_frozen"] if core_only else None
+            enabled_bb = {b for b, _ in bb_specs}
+            sweep_bbs = [(b, s_suf) for b, s_suf in (("clip_b16", "clip"), ("siglip_b16", "siglip")) if b in enabled_bb]
+            reuse_rho100 = (11 in seeds) and RUN_DMD and (not core_only) and eff_cls_mode == "coupled"
             raw_groups = []
             for idx_s, s in enumerate(seeds):
                 cls_s = 11 if eff_cls_mode == "fixed_11" else int(s)
                 sub_root = "fixed_order_stability" if core_only else ("multiseed_fixed_order" if eff_cls_mode == "fixed_11" else "multiseed")
                 for ds in ds_order:
+                    if ds == "dmd" and not RUN_DMD:
+                        continue
                     sp, ip = DATASET_PATHS[ds]
                     for bb_id, cfg_suf in bb_specs:
                         fl = ["--seed", str(s), "--split-seed", "11", "--class-order-seed", str(cls_s), "--mnar-missing-rate", "1.0", *(["--arms-subset", *arms_sub_list] if arms_sub_list else [])]
                         raw_groups.append((f"s{s}_{ds}_{bb_id}", f"configs/iccv_{ds}_{cfg_suf}.yaml", sp, ip, f"{sub_root}/{ds}/seed_{s}/{bb_id}_same_bank", bb_id, ["P4", "P3", "P2", "P1"], fl, vram_tbl[bb_id][ds], s, 1.0, cls_s, arms_sub_list))
                 if idx_s == 0 and RUN_MNAR_SWEEP and "dmd" in DATASET_PATHS:
+                    if not sweep_bbs:
+                        print("[WARN] RUN_MNAR_SWEEP=True but neither RUN_CLIP_B16 nor RUN_SIGLIP_B16 is enabled; skipping MNAR sweep.", flush=True)
                     sp_d, ip_d = DATASET_PATHS["dmd"]
                     for r in rates:
-                        if abs(r - 1.0) < 1e-6 and (11 in seeds) and RUN_DMD:
+                        if abs(r - 1.0) < 1e-6 and reuse_rho100:
                             continue
                         r_tag = f"rho_{int(round(r * 100)):03d}"
-                        for sw_bb, sw_suf in (("clip_b16", "clip"), ("siglip_b16", "siglip")):
+                        for sw_bb, sw_suf in sweep_bbs:
                             fl = ["--seed", "11", "--split-seed", "11", "--class-order-seed", "11", "--mnar-missing-rate", f"{r:.4f}"]
                             raw_groups.append((f"sweep_dmd_{r_tag}_{sw_bb}", f"configs/iccv_dmd_{sw_suf}.yaml", sp_d, ip_d, f"mnar_sweep/dmd/{r_tag}/{sw_bb}_same_bank", sw_bb, ["P4", "P3"], fl, vram_tbl[sw_bb]["dmd"], 11, float(r)))
 
             sh_str = str(globals().get("SHARD_SPLIT", "1/1")).strip()
-            sh_idx, sh_tot = (int(p) for p in sh_str.split("/", 1)) if "/" in sh_str else (1, 1)
+            try:
+                sh_idx, sh_tot = (int(p.strip()) for p in sh_str.split("/", 1)) if "/" in sh_str else (1, 1)
+            except ValueError as exc_sh:
+                raise ValueError(f"SHARD_SPLIT must be k/n with 1<=k<=n, got {sh_str!r}") from exc_sh
+            if sh_tot < 1 or sh_idx < 1 or sh_idx > sh_tot:
+                raise ValueError(f"SHARD_SPLIT must be k/n with 1<=k<=n, got {sh_str!r}")
             if sh_tot > 1:
                 sorted_groups = sorted(raw_groups, key=lambda g: (-len(g[6]), -float(g[8]), g[0]))
                 sel_groups = [g for gi, g in enumerate(sorted_groups) if (gi % sh_tot) == (sh_idx - 1)]
@@ -554,9 +585,9 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                                 if grp_rem[gk] == 0:
                                     cfg_rel, sp, ip, out_sub, protos, flags, rem = grp_info[gk]
                                     if split_group_protos and len(protos) > 1 and len(rem) > 1:
-                                        _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False)
+                                        _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=True)
                                     elif len(protos) > 1 and len(rem) < len(protos):
-                                        _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False)
+                                        _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=True)
                                     write_supplementary_suite(SUPP_OUT)
                                     _pack_zip(CKPT_ZIP); done_since_ckpt = 0
                                     print(f"[CHECKPOINT SAVED] {gk} -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
@@ -567,7 +598,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     for gk, (cfg_rel, sp, ip, out_sub, protos, flags, rem) in grp_info.items():
                         _run_job(gk, cfg_rel, sp, ip, out_sub, rem, flags, False)
                         if len(protos) > 1 and len(rem) < len(protos):
-                            _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False)
+                            _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=True)
                         write_supplementary_suite(SUPP_OUT)
                         _pack_zip(CKPT_ZIP)
             finally:
@@ -588,15 +619,6 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                         print(f"[FINALLY-CHECKPOINT] Preserved completed protocols -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
                     except Exception:
                         pass
-
-            if RUN_MNAR_SWEEP and any(abs(r - 1.0) < 1e-6 for r in rates) and (11 in seeds):
-                for bs in ("clip_b16", "siglip_b16"):
-                    for pr in ("p3", "p4"):
-                        src_d = SUPP_OUT / "multiseed" / "dmd" / "seed_11" / f"{bs}_same_bank" / f"{bs}_{pr}"
-                        dst_d = SUPP_OUT / "mnar_sweep" / "dmd" / "rho_100" / f"{bs}_same_bank" / f"{bs}_{pr}"
-                        if src_d.is_dir():
-                            shutil.copytree(src_d, dst_d, dirs_exist_ok=True)
-                print("[DEDUP] Linked multiseed/dmd/seed_11 (P3, P4) -> mnar_sweep/dmd/rho_100", flush=True)
 
             master_md = write_supplementary_suite(SUPP_OUT)
             display(Markdown(master_md.read_text(encoding="utf8")))

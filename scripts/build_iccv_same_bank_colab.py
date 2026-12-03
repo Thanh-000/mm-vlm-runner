@@ -90,6 +90,7 @@ def build() -> None:
             RUN_P2 = True  # @param {{type:"boolean"}}
             RUN_P1 = True  # @param {{type:"boolean"}}
             RESUME_COMPLETED = True  # @param {{type:"boolean"}}
+            SAVE_CHECKPOINT_TO_GDRIVE = False  # @param {{type:"boolean"}}
             A2Z_INPUTS_URL = ""  # @param {{type:"string"}}
             CRISISMMA_TAR_URL = "https://drive.google.com/uc?id=1wOJzIezlrH-o2LmWHtcxv8KdAKL6a7K6&export=download"  # @param {{type:"string"}}
             DMD_ARCHIVE_URL = "https://drive.google.com/uc?id=1_1Bn0dHKqZ7sk4r2mVcShoQlvgZXcPL0&export=download"  # @param {{type:"string"}}
@@ -130,13 +131,23 @@ def build() -> None:
                     gh_tok = ""
             clone_url = git_url.replace("https://", f"https://{gh_tok}@", 1) if (gh_tok and git_url.startswith("https://")) else git_url
 
+            def _run_git_safe(args_list):
+                res_g = subprocess.run(args_list, capture_output=True, text=True)
+                if res_g.returncode != 0:
+                    err_txt = (res_g.stderr or res_g.stdout or "").strip()
+                    if gh_tok:
+                        err_txt = err_txt.replace(gh_tok, "***")
+                    raise RuntimeError(f"git command failed (exit={res_g.returncode}): {err_txt}")
+
             if (CODE_DIR / ".git").is_dir():
-                subprocess.run(["git", "-C", str(CODE_DIR), "fetch", "--depth", "1", "origin", git_branch], check=True)
-                subprocess.run(["git", "-C", str(CODE_DIR), "reset", "--hard", f"origin/{git_branch}"], check=True)
+                _run_git_safe(["git", "-C", str(CODE_DIR), "fetch", "--depth", "1", clone_url, git_branch])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "reset", "--hard", "FETCH_HEAD"])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
             else:
                 if CODE_DIR.exists():
                     shutil.rmtree(CODE_DIR)
-                subprocess.run(["git", "clone", "--depth", "1", "--branch", git_branch, clone_url, str(CODE_DIR)], check=True)
+                _run_git_safe(["git", "clone", "--depth", "1", "--branch", git_branch, clone_url, str(CODE_DIR)])
+                _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
 
             def _pip_deps():
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "datasets==3.2.0", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "hf_transfer", "pytest", "wheel", "gdown"], check=True)
@@ -171,9 +182,9 @@ def build() -> None:
             from pathlib import Path
             import requests
             try:
-                from google.colab import files as colab_files
+                from google.colab import drive as colab_drive, files as colab_files
             except ImportError:
-                colab_files = None
+                colab_drive, colab_files = None, None
 
             WS = Path("/content/mnarm_ws")
             CODE_DIR = WS / "repo"
@@ -352,9 +363,11 @@ def build() -> None:
                             IMG_DIR = IMG_DIR / "CrisisMMD_v2.0"
 
                 if not (SEQ_DIR / "splits.zip").is_file():
-                    split_src = next((p for p in (IMG_DIR / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "CrisisMMD_v2.0" / "crisismmd_datasplit_all.zip") if p.is_file() and zipfile.is_zipfile(p)), None)
+                    split_src = next((p for p in (IMG_DIR / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "crisismmd_datasplit_all.zip", IMG_DIR.parent / "CrisisMMD_v2.0" / "crisismmd_datasplit_all.zip", Path("/content/crisismmd_datasplit_all.zip")) if p.is_file() and zipfile.is_zipfile(p)), None)
                     if split_src is not None:
                         shutil.copy2(split_src, SEQ_DIR / "splits.zip")
+                if not (SEQ_DIR / "splits.zip").is_file():
+                    raise RuntimeError("Missing CrisisMMD splits.zip (Drive/QCRI archives unavailable or missing crisismmd_datasplit_all.zip). Upload crisismmd_datasplit_all.zip to /content/ or set a valid CRISISMMA_TAR_URL.")
                 if (SEQ_DIR / "CONTRACT_SHA256.json").is_file():
                     csha = json.loads((SEQ_DIR / "CONTRACT_SHA256.json").read_bytes())
                     for fn, exp in csha.items():
@@ -419,9 +432,9 @@ def build() -> None:
             import torch
             from IPython.display import Image as IPyImage, Markdown, display
             try:
-                from google.colab import files as colab_files
+                from google.colab import drive as colab_drive, files as colab_files
             except ImportError:
-                colab_files = None
+                colab_drive, colab_files = None, None
 
             OUT_DIR = WS / "outputs_iccv_same_bank"
             OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -447,6 +460,18 @@ def build() -> None:
                 raise RuntimeError("Enable at least one dataset and one protocol.")
 
             from mnarm.runners.iccv_report import write_ecosystem_master_summary
+            from mnarm.runners.provenance_audit import restore_checkpoint_zips_safe
+
+            CKPT_ZIP = Path("/content/ICCV_CHECKPOINT_LATEST.zip")
+            DRIVE_CKPT = None
+            if SAVE_CHECKPOINT_TO_GDRIVE and colab_drive is not None:
+                colab_drive.mount("/content/drive", force_remount=False)
+                DRIVE_CKPT = Path("/content/drive/MyDrive/ICCV_SAME_BANK_CHECKPOINT_LATEST.zip")
+
+            if RESUME_COMPLETED:
+                restored_z = restore_checkpoint_zips_safe([DRIVE_CKPT, CKPT_ZIP], OUT_DIR)
+                for rzp in restored_z:
+                    print(f"[RESTORED CHECKPOINT SAFELY] {rzp}", flush=True)
 
             class _OOMRetryError(RuntimeError):
                 pass
@@ -503,6 +528,10 @@ def build() -> None:
                             except FileNotFoundError:
                                 continue
                 tmp_z.replace(target_zip)
+                if DRIVE_CKPT is not None and target_zip == CKPT_ZIP:
+                    dtmp = DRIVE_CKPT.with_suffix(".tmp.zip")
+                    shutil.copy2(target_zip, dtmp)
+                    dtmp.replace(DRIVE_CKPT)
 
             vram_gib = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
             sys_ram_gib = ((os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3)) if hasattr(os, "sysconf") else 32.0
@@ -530,7 +559,6 @@ def build() -> None:
             )
             budget_gib = max(15.0, vram_gib * (0.82 if vram_gib >= 36.0 else 0.85))
 
-            CKPT_ZIP = Path("/content/ICCV_CHECKPOINT_LATEST.zip")
             ds_order = [d for d in ("crisismmd", "dmd", "disaster_m3", "incidents_vqa") if d in DATASET_PATHS] + [d for d in DATASET_PATHS if d not in ("crisismmd", "dmd", "disaster_m3", "incidents_vqa")]
             ran_jobs, group_meta, rem_cnt, queue_tasks = [], {}, {}, []
             split_protos = (max_slots >= 4 and len(sel_protos) > 1)

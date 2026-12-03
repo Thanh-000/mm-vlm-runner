@@ -66,8 +66,11 @@ def build() -> None:
             auth.authenticate_user()
             DRIVE_SVC = build("drive", "v3", cache_discovery=False)
 
+            def _q(s: str) -> str:
+                return s.replace(chr(92), chr(92) * 2).replace("'", chr(92) + "'")
+
             folder_name = str(DRIVE_FOLDER_NAME).strip() or "mnarm_iccv_datasets"
-            q_folder = f"name = '{folder_name}' and mimeType = 'application/vnd.google-apps.folder' and 'root' in parents and trashed = false"
+            q_folder = f"name = '{_q(folder_name)}' and mimeType = 'application/vnd.google-apps.folder' and 'root' in parents and trashed = false"
             found = DRIVE_SVC.files().list(q=q_folder, fields="files(id, name)").execute().get("files", [])
             if found:
                 DRIVE_FOLDER_ID = found[0]["id"]
@@ -137,8 +140,11 @@ def build() -> None:
                 except Exception:
                     return False
 
+            def _q_drive(s: str) -> str:
+                return s.replace(chr(92), chr(92) * 2).replace("'", chr(92) + "'")
+
             def _find_drive_file(name: str) -> dict | None:
-                q = f"name = '{name}' and '{DRIVE_FOLDER_ID}' in parents and trashed = false"
+                q = f"name = '{_q_drive(name)}' and '{DRIVE_FOLDER_ID}' in parents and trashed = false"
                 res = DRIVE_SVC.files().list(q=q, fields="files(id, name, size)").execute().get("files", [])
                 return res[0] if res else None
 
