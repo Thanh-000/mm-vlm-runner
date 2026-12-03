@@ -100,6 +100,8 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         lines.append(f"| Full adapted system vs frozen `theta0` + bank | `tsvm:zero_mnar - theta0_frozen:zero_mnar` | **{_df(sy_g)}** | {_df(sy_g, 'view3_mean_f1')} | {_df(sy_g, 'zero_support_unimodal_recall')} |")
         lines.append(f"| Merge x Readout Interaction DiD | `(tsvm[CSS-NCM]) - (mean[CSS-NCM])` | **{_df(dd_g)}** | {_df(dd_g, 'view3_mean_f1')} | N/A |")
 
+        for rec in fc.get("active_average_controls", {}).values():
+            lines.append(f"| Active-matrix averaging control | {rec['lhs']} - {rec['rhs']} | {_df(rec)} | {_df(rec, 'view3_mean_f1')} | {_df(rec, 'zero_support_unimodal_recall')} |")
         for arm, rec in fc.get("readout_css_minus_raw", {}).items():
             lines.append(f"| CSS-CT vs raw at fixed weights | {arm}:zero_mnar - {arm}:raw | {_df(rec)} | {_df(rec, 'view3_mean_f1')} | {_df(rec, 'zero_support_unimodal_recall')} |")
 

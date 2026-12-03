@@ -176,6 +176,7 @@ def run_pilot_f1(
     prov = {
         "run_id": lock_start["run_id"], "run_fingerprint": lock_start["run_fingerprint"],
         "code_tree_sha256": lock_start["code_tree_sha256"], "git_commit": lock_start["git_commit"], "effective_deterministic": lock_start["effective_deterministic"],
+        "optimizer_batch_policy": lock_start["optimizer_batch_policy"],
         "turbo_kernels": lock_start["turbo_kernels"], "effective_use_amp": bool(use_amp),
         "dataset_manifest_sha256": ds["hashes"].get("dataset_manifest_sha256"),
         "stage_contract_sha256": ds["hashes"].get("stage_contract_sha256"),

@@ -292,7 +292,8 @@ def is_resume_config_and_lock_valid(
         if not isinstance(cached_provenance, dict):
             return False
         if (
-            cached_provenance.get("run_id") != lock_rid
+            cached_provenance.get("optimizer_batch_policy") != lock.get("optimizer_batch_policy")
+            or cached_provenance.get("run_id") != lock_rid
             or cached_provenance.get("run_fingerprint") != lock_fp
             or cached_provenance.get("dataset_manifest_sha256") != exp_m
             or cached_provenance.get("stage_contract_sha256") != exp_s

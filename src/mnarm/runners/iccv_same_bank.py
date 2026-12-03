@@ -75,6 +75,7 @@ def run_single_protocol_same_bank(
         "effective_deterministic": lock_start["effective_deterministic"],
         "turbo_kernels": lock_start["turbo_kernels"], "effective_use_amp": bool(use_amp),
         "has_uid_predictions": True,
+        "optimizer_batch_policy": lock_start["optimizer_batch_policy"],
         "dataset_manifest_sha256": ds["hashes"].get("dataset_manifest_sha256"),
         "stage_contract_sha256": ds["hashes"].get("stage_contract_sha256"),
         "observed_schedule_sha256": ds["hashes"].get("observed_schedule_sha256"),

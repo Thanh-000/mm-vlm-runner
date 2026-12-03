@@ -137,10 +137,13 @@ def compute_factorial_contrasts(
     arms: dict[str, Any],
     zero_support_by_tower: dict[str, list[int]],
     bootstrap: dict[str, Any] | None = None,
+    *, completed_paired: bool = False,
 ) -> dict[str, Any]:
     """Compute the 2x2 Merge x Readout factorial contrasts within the exact same protocol/seed/bank."""
     has_zs = bool(zero_support_by_tower.get("text") or zero_support_by_tower.get("image"))
-    zs_status = "active" if has_zs else "not_applicable_completed_paired"
+    zs_status = "not_applicable_completed_paired" if completed_paired else "not_applicable_all_towers_supported"
+    if has_zs:
+        zs_status = "active"
     boot = bootstrap or {}
 
     def _pair_contrast(a1: str, r1: str, a0: str, r0: str, bkey: str | None = None) -> dict[str, Any]:
@@ -169,6 +172,10 @@ def compute_factorial_contrasts(
     )
     return {
         "zero_support_status": zs_status,
+        "active_average_controls": {
+            f"{lhs}_minus_{rhs}": _pair_contrast(lhs, "zero_mnar", rhs, "zero_mnar")
+            for lhs, rhs in (("exposure", "mean"), ("tsvm", "exposure"), ("opcm", "exposure"))
+        },
         "readout_css_minus_raw": {
             arm: _pair_contrast(arm, "zero_mnar", arm, "raw") for arm in ("tsvm", "mean")
         },

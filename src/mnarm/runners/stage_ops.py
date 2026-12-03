@@ -10,7 +10,7 @@ from typing import Any
 
 import torch
 
-from mnarm.data.tensor_store import PreprocessedTensorStore
+from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.methods.l_mnar import (
     analyze_co_observation_graph,
     compute_multimodal_lmnar_loss,
@@ -71,23 +71,21 @@ def train_lora_stage(
             raise ValueError(f"effective_batch_size ({eff_bs}) must be divisible by micro_batch_size ({micro_bs})")
         accum_steps = eff_bs // micro_bs
 
-        specs = tensor_store.make_batch_specs(records, micro_bs, shuffle=True, seed=seed + stage_idx * 101)
         amp_on = bool(use_amp and vlm.device == "cuda")
         amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
         opt = _make_adamw(vlm.lora_parameters(), lr=float(lr), weight_decay=float(weight_decay), use_fused=(vlm.device == "cuda"))
-        total_steps = max(1, int(epochs) * max(1, math.ceil(len(specs) / max(accum_steps, 1))))
+        total_steps = max(1, int(epochs) * max(1, math.ceil(len(records) / eff_bs)))
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps, eta_min=float(lr) * 0.05)
         rng = random.Random(int(seed) + stage_idx * 101)
         scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
 
         vlm.clip.train()
-        optimizer_steps = 0
+        optimizer_steps = microbatches_processed = 0
         for _ in range(int(epochs)):
-            rng.shuffle(specs)
-            for group_start in range(0, len(specs), accum_steps):
-                group = specs[group_start : group_start + accum_steps]
+            for group in optimizer_batches(records, eff_bs, micro_bs, rng, tensor_store):
                 opt.zero_grad(set_to_none=True)
                 group_n = float(max(sum(len(c) for _, c in group), 1))
+                microbatches_processed += len(group)
                 for views, chunk in group:
                     batch = tensor_store.collate_chunk(views, chunk)
                     dev_inp = {
@@ -124,7 +122,7 @@ def train_lora_stage(
         vlm.clip.eval()
         meta = {
             "objective": objective, "effective_batch_size": eff_bs, "micro_batch_size": micro_bs,
-            "accum_steps": accum_steps, "optimizer_steps": optimizer_steps,
+            "accum_steps": accum_steps, "optimizer_steps": optimizer_steps, "microbatches_processed": microbatches_processed,
             "graph_components": graph_info["components"], "bipartite_components": graph_info["bipartite_components"],
             "has_zero_support_mnar": graph_info["has_zero_support_mnar"],
         }

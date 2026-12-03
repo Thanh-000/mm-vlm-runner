@@ -6,6 +6,7 @@ import concurrent.futures
 import os
 import random
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -242,6 +243,18 @@ class PreprocessedTensorStore:
         """Yield (views, batch_dict) across all records."""
         for views, chunk in self.make_batch_specs(records, batch_size=batch_size, shuffle=shuffle, seed=seed):
             yield views, self.collate_chunk(views, chunk)
+
+
+def optimizer_batches(
+    records: list[dict[str, Any]], effective_batch_size: int, micro_batch_size: int,
+    rng: random.Random, store: PreprocessedTensorStore,
+) -> Iterator[list[tuple[tuple[str, ...], list[dict[str, Any]]]]]:
+    """Draw optimizer batches first, then group their rows by authorized modalities for execution."""
+    order = list(records)
+    rng.shuffle(order)
+    for start in range(0, len(order), effective_batch_size):
+        batch = order[start : start + effective_batch_size]
+        yield store.make_batch_specs(batch, batch_size=micro_batch_size, shuffle=False)
 
 
 def make_seeded_loader_generator(seed: int) -> torch.Generator:

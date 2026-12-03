@@ -19,6 +19,9 @@ import transformers
 from mnarm.core.io import sha256_bytes
 
 
+OPTIMIZER_BATCH_POLICY = "shuffle_rows_then_split_by_mask_v1"
+
+
 def seed_everything(seed: int, deterministic: bool = True) -> None:
     """Set Python, PyTorch CPU/CUDA RNGs and optionally enforce deterministic kernels."""
     seed_i = int(seed)
@@ -149,7 +152,7 @@ def comparison_mismatches(records: Iterable[dict[str, Any]], *, across_rates: bo
         "rate": ("stage_contract_sha256", "mnar_missing_rate"),
         "coupled_seed": ("seed", "class_order_seed", "stage_contract_sha256"),
         "fixed_order_seed": ("seed", "stage_contract_sha256"),
-        "backbone": ("backbone", "model_id", "model_override", "revision", "micro_batch_size"),
+        "backbone": ("backbone", "model_id", "model_override", "revision"),
     }[axis]
     signatures = []
     for record in records:
@@ -162,6 +165,9 @@ def comparison_mismatches(records: Iterable[dict[str, Any]], *, across_rates: bo
         if axis == "fixed_order_seed":
             # Fractional missingness can change the observed masks even at a fixed class order.
             fields["fit_cal_schedule"] = prov.get("observed_schedule_sha256") or prov.get("stage_contract_sha256")
+        fields["optimizer_batch_policy"] = prov.get("optimizer_batch_policy")
+        if axis == "backbone" and fields["optimizer_batch_policy"] == OPTIMIZER_BATCH_POLICY:
+            fields.pop("micro_batch_size")
         for key in varying:
             fields.pop(key)
         fields.update(split=record.get("split"), code_tree_sha256=prov.get("code_tree_sha256"),
@@ -202,6 +208,7 @@ def build_run_lock(
     return {
         "schema": "mnarm-run-lock-v2",
         "run_id": rid,
+        "optimizer_batch_policy": OPTIMIZER_BATCH_POLICY,
         "run_fingerprint": fp,
         "status": str(status),
         "completed_splits": list(completed_splits or []),

@@ -252,3 +252,63 @@ def test_complete_hashes_and_crisismmd_exposure_stats(tmp_path: Path) -> None:
         assert sum(len(st["fit"]) for st in ds["stages"]) == exp_obs
         assert [len(st["new_classes"]) for st in ds["stages"]] == exp_sch
         assert len(ds["stages"][-1]["calibration_latest_views"]) == 1622
+
+
+def test_mixed_masks_and_partial_batch_preserve_updates_across_microbatch_sizes(tmp_path):
+    import random
+    from mnarm.data.tensor_store import optimizer_batches
+
+    lookup = {str(i): {"uid": str(i), "label": i % 2, "text": str(i),
+                      "image": Image.new("RGB", (4, 4), (20+i, 40, 60))} for i in range(9)}
+    rows = [{"uid": uid, "label": row["label"], "mask": ["text"] if int(uid) % 3 else ["image", "text"]}
+            for uid, row in lookup.items()]
+    vlm = _DummyVLMForV4(8)
+    store = PreprocessedTensorStore(lookup, vlm)
+    def memberships(micro):
+        batches = optimizer_batches(rows, 4, micro, random.Random(11), store)
+        return [sorted(row["uid"] for views, chunk in group for row in chunk) for group in batches]
+    m = memberships(4)
+    assert m == memberships(2) == memberships(1)
+    assert list(map(len, m)) == [4, 4, 1]
+    assert sorted(uid for group in m for uid in group) == sorted(lookup)
+    kwargs = dict(vlm=vlm, records=rows, protos_full=torch.eye(8)[:2], stage_idx=1, epochs=2,
+                  effective_batch_size=4, lr=0.001, weight_decay=.01, seed=11, tensor_store=store, use_amp=False)
+    for fit in ("source", "mg_clip"):
+        states = []
+        for micro in (2, 4):
+            if fit == "source":
+                state, meta = train_lora_stage(**kwargs, init_lora=None, objective="std_ce",
+                                              seen_classes=[0, 1], micro_batch_size=micro)
+                assert meta["optimizer_steps"] == 6
+            else:
+                state, _ = train_mg_clip_stage(**kwargs, prev_state=None, mg_heads={},
+                                               old_classes=[], new_classes=[0, 1], micro_batch_size=micro)
+            states.append(state)
+        for name in states[0]:
+            torch.testing.assert_close(states[0][name], states[1][name], atol=2e-6, rtol=1e-5)
+
+
+def test_active_matrix_controls_decompose_the_same_cell():
+    from mnarm.runners.iccv_uid_and_ckpt import compute_factorial_contrasts
+
+    arms = {a: {"regimes": {"zero_mnar": {"paired": {"macro_f1": v}}}}
+            for a, v in (("mean", .41), ("exposure", .435), ("tsvm", .47))}
+    contrasts = compute_factorial_contrasts(arms, {})
+    assert contrasts["zero_support_status"] == "not_applicable_all_towers_supported"
+    scales = contrasts["active_average_controls"]
+    assert scales["exposure_minus_mean"]["paired_f1"] == .025
+    assert scales["tsvm_minus_exposure"]["paired_f1"] == .035
+    assert scales["opcm_minus_exposure"]["paired_f1"] is None
+
+
+def test_backbone_comparison_allows_different_microbatches_only_with_verified_sampler():
+    from mnarm.core.determinism import OPTIMIZER_BATCH_POLICY, comparison_mismatches
+
+    rows = [{"config": {"backbone": bb, "micro_batch_size": size, "effective_batch_size": 64}, "provenance": {}}
+            for bb, size in [("clip_b16", 64), ("clip_l14", 32)]]
+    assert "micro_batch_size" in comparison_mismatches(rows, axis="backbone")
+    for row in rows:
+        row["provenance"]["optimizer_batch_policy"] = OPTIMIZER_BATCH_POLICY
+    assert comparison_mismatches(rows, axis="backbone") == []
+    rows[1]["config"]["effective_batch_size"] = 32
+    assert "effective_batch_size" in comparison_mismatches(rows, axis="backbone")

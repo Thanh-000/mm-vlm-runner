@@ -30,6 +30,9 @@ def aggregate_within_stream_contrasts(
     specs = (
         ("tsvm_css_minus_ncm", "tsvm", "zero_mnar", "tsvm", "ncm", None),
         ("tsvm_css_minus_oas", "tsvm", "zero_mnar", "tsvm", "oas_lda", None),
+        ("css_exposure_minus_mean", "exposure", "zero_mnar", "mean", "zero_mnar", None),
+        ("css_tsvm_minus_exposure", "tsvm", "zero_mnar", "exposure", "zero_mnar", None),
+        ("css_opcm_minus_exposure", "opcm", "zero_mnar", "exposure", "zero_mnar", None),
         ("css_tsvm_minus_mean", "tsvm", "zero_mnar", "mean", "zero_mnar", None),
         ("ncm_tsvm_minus_mean", "tsvm", "ncm", "mean", "ncm", None),
         ("tsvm_css_minus_theta0_frozen", "tsvm", "zero_mnar", "theta0_frozen", "zero_mnar", None),

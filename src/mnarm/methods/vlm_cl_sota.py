@@ -13,7 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from mnarm.data.tensor_store import PreprocessedTensorStore
+from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.models.vlm import MultimodalVLM, _fork_seeded_rng, l2_normalize
 
 
@@ -220,10 +220,8 @@ def train_mg_clip_stage(
     tok_p_dev = {k: v.to(vlm.device) for k, v in vlm.tokenize_texts([orig_prompts[c] for c in cls_ord]).items()} if orig_prompts is not None else None
     eff_bs = max(1, int(effective_batch_size))
     micro_bs = min(eff_bs, max(1, int(micro_batch_size)))
-    accum_steps = max(1, eff_bs // micro_bs)
-    specs = tensor_store.make_batch_specs(records, micro_bs, shuffle=False, seed=seed + stage_idx * 23)
     ev_bs = max(micro_bs, int(eval_batch_size or micro_bs))
-    eval_specs = specs if ev_bs == micro_bs else tensor_store.make_batch_specs(records, ev_bs, shuffle=False, seed=seed + stage_idx * 23)
+    eval_specs = tensor_store.make_batch_specs(records, ev_bs, shuffle=False)
     amp_on = bool(use_amp and vlm.device == "cuda")
     amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
@@ -235,14 +233,11 @@ def train_mg_clip_stage(
     opt = _make_adam(vlm.lora_parameters(), lr=float(lr), weight_decay=float(weight_decay), use_fused=can_fuse)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, int(epochs)), eta_min=float(lr) * 0.01)
     rng = random.Random(int(seed) + stage_idx * 23)
-    train_specs = list(specs)
     best_lora: dict[str, torch.Tensor] | None = None
     stopped_ep, best_drift = int(epochs), 0.0
     for ep_i in range(int(epochs)):
         vlm.clip.train()
-        rng.shuffle(train_specs)
-        for gs in range(0, len(train_specs), accum_steps):
-            group = train_specs[gs : gs + accum_steps]
+        for group in optimizer_batches(records, eff_bs, micro_bs, rng, tensor_store):
             opt.zero_grad(set_to_none=True)
             group_n = float(max(sum(len(c) for _, c in group), 1))
             for views, chunk in group:

@@ -98,6 +98,8 @@ def verify_v4_protocol_artifact(
             errs.append("lock_test_disallowed")
         if not isinstance(pv, dict) or pv.get("run_id") != lock_doc.get("run_id") or pv.get("run_fingerprint") != lock_doc.get("run_fingerprint"):
             errs.append("lock_provenance_run_mismatch")
+        if isinstance(pv, dict) and pv.get("optimizer_batch_policy") != lock_doc.get("optimizer_batch_policy"):
+            errs.append("optimizer_batch_policy_mismatch")
         if isinstance(pv, dict) and pv.get("git_commit") != lock_doc.get("git_commit"):
             errs.append("git_commit_mismatch")
         lk_ct, pv_ct = lock_doc.get("code_tree_sha256"), (pv.get("code_tree_sha256") if isinstance(pv, dict) else None)
