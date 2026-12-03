@@ -36,8 +36,7 @@ def _group_stratified_split(
         if k == 0:
             raise ValueError(f"Class {cls} has 0 clusters; cannot build valid P1-P4 split.")
         if k < 3:
-            split_rows["train"].extend(r for cl in cls_clusters for r in cl)
-            continue
+            raise ValueError(f"Class {cls} has only {k} clusters (< 3); cannot populate train/dev/test splits.")
         n_dev = max(1, round(0.15 * k))
         n_test = max(1, round(0.15 * k))
         if n_dev + n_test >= k:
@@ -51,6 +50,28 @@ def _group_stratified_split(
             split_rows["test"].extend(cl)
 
     return split_rows["train"], split_rows["dev"], split_rows["test"]
+
+
+def _select_monotonic_cluster_mask(rows: list[dict[str, Any]], rate: float, rng_seed: int) -> set[int]:
+    """Monotonic, cluster-preserving MNAR subset selection: r1 <= r2 => mask(r1) subseteq mask(r2)."""
+    n = len(rows)
+    if n == 0 or rate <= 1e-9:
+        return set()
+    if rate >= 1.0 - 1e-9:
+        return set(range(n))
+    by_gid: dict[str, list[int]] = defaultdict(list)
+    for pos, r in enumerate(rows):
+        by_gid[str(r.get("group_id") or r["uid"])].append(pos)
+    groups = [by_gid[g] for g in sorted(by_gid)]
+    random.Random(int(rng_seed)).shuffle(groups)
+    thresh = float(rate) * float(n)
+    selected: set[int] = set()
+    cum = 0.0
+    for grp in groups:
+        if cum + 0.5 * len(grp) <= thresh + 1e-12:
+            selected.update(grp)
+        cum += len(grp)
+    return selected
 
 
 def build_stages_from_splits(
@@ -71,6 +92,8 @@ def build_stages_from_splits(
     text_source_mode: str = "annotated_report",
     overlap_audit: dict[str, int] | None = None,
     official_eval_splits: bool = False,
+    allow_official_shared_views: bool = False,
+    hash_test_image_sha: bool = True,
     lookup_override: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build P1-P4 continual stages & MNAR masks from cluster-disjoint train/fit/cal/dev/test splits."""
@@ -85,7 +108,11 @@ def build_stages_from_splits(
     ov_audit = (
         overlap_audit
         if overlap_audit is not None
-        else assert_zero_split_overlap({"train": tr_rows, "dev": dev_rows_raw, "test": test_rows_raw})
+        else assert_zero_split_overlap(
+            {"train": tr_rows, "dev": dev_rows_raw, "test": test_rows_raw},
+            official_eval_splits=official_eval_splits,
+            allow_official_shared_views=allow_official_shared_views,
+        )
     )
 
     num_stages = max(3, k_cls // 2)
@@ -95,14 +122,15 @@ def build_stages_from_splits(
 
     cls_order = list(range(k_cls))
     if class_order_seed is not None and int(class_order_seed) != 11:
-        len_early = sum(
-            1
-            for c in range(k_cls)
-            if min(num_groups - 1, c // 2 if k_cls // 2 == num_groups else (c * num_groups) // k_cls) < n_early_st
-        )
+        ng_d, ne_d = num_stages - 1, 1
+        ng_p, ne_p = num_stages, (2 if num_stages >= 4 else 1)
+        len_d = sum(1 for c in range(k_cls) if min(ng_d - 1, c // 2 if k_cls // 2 == ng_d else (c * ng_d) // k_cls) < ne_d)
+        len_p = sum(1 for c in range(k_cls) if min(ng_p - 1, c // 2 if k_cls // 2 == ng_p else (c * ng_p) // k_cls) < ne_p)
         rng_co = random.Random(int(class_order_seed) * 997 + k_cls)
         rng_co.shuffle(cls_order)
-        if set(cls_order[:len_early]) == set(range(len_early)):
+        for _ in range(32):
+            if set(cls_order[:len_d]) != set(range(len_d)) and set(cls_order[:len_p]) != set(range(len_p)):
+                break
             rng_co.shuffle(cls_order)
 
     group_cls: list[list[int]] = [[] for _ in range(num_groups)]
@@ -124,7 +152,7 @@ def build_stages_from_splits(
     cal_all_rows = [r for rows in cal_by_cls.values() for r in rows]
     four_audit = assert_zero_split_overlap(
         {"fit": fit_all_rows, "cal": cal_all_rows, "dev": dev_rows_raw, "test": test_rows_raw},
-        official_eval_splits=official_eval_splits,
+        official_eval_splits=official_eval_splits, allow_official_shared_views=allow_official_shared_views,
     )
     ov_audit = {**ov_audit, **{f"four_split_{k}": v for k, v in four_audit.items()}}
 
@@ -153,22 +181,8 @@ def build_stages_from_splits(
             for c in cls_list:
                 c_fit = fit_by_cls[c]
                 c_cal = cal_by_cls[c]
-                if miss_rate >= 1.0 - 1e-9:
-                    miss_idx_f = set(range(len(c_fit)))
-                    miss_idx_c = set(range(len(c_cal)))
-                else:
-                    k_miss_f = int(round(miss_rate * len(c_fit)))
-                    k_miss_c = int(round(miss_rate * len(c_cal)))
-                    miss_idx_f = (
-                        set(random.Random(int(seed) * 131 + int(c) * 17 + 1).sample(range(len(c_fit)), k_miss_f))
-                        if k_miss_f > 0
-                        else set()
-                    )
-                    miss_idx_c = (
-                        set(random.Random(int(seed) * 131 + int(c) * 17 + 2).sample(range(len(c_cal)), k_miss_c))
-                        if k_miss_c > 0
-                        else set()
-                    )
+                miss_idx_f = _select_monotonic_cluster_mask(c_fit, miss_rate, int(seed) * 131 + int(c) * 17 + 1)
+                miss_idx_c = _select_monotonic_cluster_mask(c_cal, miss_rate, int(seed) * 131 + int(c) * 17 + 2)
 
                 def _stage_mask(pos: int, miss_idx: set[int]) -> list[str]:
                     if protocol == "P3":
@@ -232,55 +246,31 @@ def build_stages_from_splits(
     dev_out = [{"uid": r["uid"], "label": int(r["label"]), "mask": ["text", "image"]} for r in dev_rows_raw]
     test_out = [{"uid": r["uid"], "label": int(r["label"]), "mask": ["text", "image"]} for r in test_rows_raw] if allow_test else None
     meta_contract = {
-        "dataset_name": dataset_name,
-        "protocol": protocol,
-        "class_names": list(class_names),
-        "orig_prompts": list(orig_prompts),
-        "unseen_prompts": list(unseen_prompts),
-        "class_order": list(cls_order),
-        "early_classes": list(early_classes),
-        "late_classes": list(late_classes),
-        "mnar_missing_rate": round(float(miss_rate), 8),
-        "text_source_mode": str(text_source_mode),
+        "dataset_name": dataset_name, "protocol": protocol, "class_names": list(class_names),
+        "orig_prompts": list(orig_prompts), "unseen_prompts": list(unseen_prompts),
+        "class_order": list(cls_order), "early_classes": list(early_classes), "late_classes": list(late_classes),
+        "mnar_missing_rate": round(float(miss_rate), 8), "text_source_mode": str(text_source_mode),
     }
-    hashes = compute_contract_hashes(tr_rows, dev_rows_raw, test_rows_raw, stage_plans, ov_audit, meta_contract=meta_contract)
-
+    hashes = compute_contract_hashes(
+        tr_rows, dev_rows_raw, test_rows_raw, stage_plans, ov_audit,
+        meta_contract=meta_contract, hash_test_image_sha=hash_test_image_sha,
+    )
     return {
-        "name": dataset_name,
-        "protocol": protocol,
-        "text_source_mode": str(text_source_mode),
-        "allow_test": bool(allow_test),
-        "num_classes": k_cls,
-        "num_stages": num_stages,
-        "class_names": list(class_names),
-        "orig_prompts": list(orig_prompts),
-        "unseen_prompts": list(unseen_prompts),
-        "class_order": cls_order,
-        "mnar_missing_rate": miss_rate,
-        "early_classes": early_classes,
-        "late_classes": late_classes,
-        "stages": stage_plans,
-        "dev": dev_out,
-        "test": test_out,
-        "lookup": lookup,
-        "hashes": hashes,
+        "name": dataset_name, "protocol": protocol, "text_source_mode": str(text_source_mode), "allow_test": bool(allow_test),
+        "num_classes": k_cls, "num_stages": num_stages, "class_names": list(class_names),
+        "orig_prompts": list(orig_prompts), "unseen_prompts": list(unseen_prompts), "class_order": cls_order,
+        "mnar_missing_rate": miss_rate, "early_classes": early_classes, "late_classes": late_classes,
+        "stages": stage_plans, "dev": dev_out, "test": test_out, "lookup": lookup, "hashes": hashes,
     }
 
 
 def build_p1_p4_contracts(
     *,
-    dataset_name: str,
-    raw_records: list[dict[str, Any]],
-    class_names: list[str],
-    orig_prompts: list[str],
-    unseen_prompts: list[str],
-    protocol: str,
-    allow_test: bool = False,
-    seed: int = 11,
-    split_seed: int | None = None,
-    class_order_seed: int | None = None,
-    mnar_missing_rate: float = 1.0,
-    text_source_mode: str = "annotated_report",
+    dataset_name: str, raw_records: list[dict[str, Any]], class_names: list[str],
+    orig_prompts: list[str], unseen_prompts: list[str], protocol: str, allow_test: bool = False,
+    seed: int = 11, split_seed: int | None = None, class_order_seed: int | None = None,
+    mnar_missing_rate: float = 1.0, text_source_mode: str = "annotated_report",
+    preserve_official_splits: bool = False,
 ) -> dict[str, Any]:
     """Construct zero-leakage P1-P4 continual stages & MNAR modality contracts for any disaster dataset."""
     k_cls = len(class_names)
@@ -291,10 +281,12 @@ def build_p1_p4_contracts(
             "uid": str(r.get("uid") or uid_hash(dataset_name, str(r["image"]), str(r["text"]).strip())),
             "sample_id": str(r.get("uid") or uid_hash(dataset_name, str(r["image"]), str(r["text"]).strip())),
             "group_id": str(r.get("group_id") or str(r.get("uid") or uid_hash(dataset_name, str(r["image"]), str(r["text"]).strip()))),
-            "label": int(r["label"]),
-            "text": str(r["text"]).strip(),
+            "label": int(r["label"]), "text": str(r["text"]).strip(),
             "text_sha256": sha256_bytes(str(r["text"]).strip().encode("utf8")),
             "image": Path(r["image"]), "image_rel": r.get("image_rel") or Path(r["image"]).as_posix(),
+            "shared_instruction_prompt": bool(r.get("shared_instruction_prompt", False)),
+            **({"official_split": str(r["official_split"])} if r.get("official_split") else {}),
+            **({"skill": str(r["skill"])} if r.get("skill") else {}),
         }
         for r in raw_records
     ]
@@ -309,10 +301,26 @@ def build_p1_p4_contracts(
         if source.get("image_sha256") and source["image_sha256"] != digests[path]:
             raise ValueError(f"Image SHA mismatch for {row['uid']}")
     sp_seed = int(seed if split_seed is None else split_seed)
-    tr_rows, dev_rows_raw, test_rows_raw = _group_stratified_split(norm_recs, k_cls, seed=sp_seed)
-    return build_stages_from_splits(
+    use_official = bool(preserve_official_splits and norm_recs and all(r.get("official_split") in {"train", "dev", "test"} for r in norm_recs))
+    shared_uids: dict[str, list[str]] | None = None
+    if use_official:
+        tr_rows = [r for r in norm_recs if r["official_split"] == "train"]
+        dev_rows_raw = [r for r in norm_recs if r["official_split"] == "dev"]
+        test_rows_raw = [r for r in norm_recs if r["official_split"] == "test"]
+        tr_imgs = {r["image_sha256"] for r in tr_rows if r.get("image_sha256")}
+        dv_imgs = {r["image_sha256"] for r in dev_rows_raw if r.get("image_sha256")}
+        shared_uids = {"train": [], "dev": [r["uid"] for r in dev_rows_raw if r.get("image_sha256") in tr_imgs]}
+        if allow_test:
+            shared_uids["test"] = [r["uid"] for r in test_rows_raw if r.get("image_sha256") in (tr_imgs | dv_imgs)]
+    else:
+        tr_rows, dev_rows_raw, test_rows_raw = _group_stratified_split(norm_recs, k_cls, seed=sp_seed)
+    out = build_stages_from_splits(
         dataset_name=dataset_name, tr_rows=tr_rows, dev_rows_raw=dev_rows_raw, test_rows_raw=test_rows_raw,
         class_names=class_names, orig_prompts=orig_prompts, unseen_prompts=unseen_prompts,
-        protocol=protocol, allow_test=allow_test, seed=seed, split_seed=sp_seed, class_order_seed=class_order_seed, mnar_missing_rate=mnar_missing_rate,
-        text_source_mode=text_source_mode,
+        protocol=protocol, allow_test=allow_test, seed=seed, split_seed=sp_seed, class_order_seed=class_order_seed,
+        mnar_missing_rate=mnar_missing_rate, text_source_mode=text_source_mode,
+        official_eval_splits=use_official, allow_official_shared_views=use_official,
     )
+    if shared_uids is not None:
+        out["shared_image_uids"] = shared_uids
+    return out

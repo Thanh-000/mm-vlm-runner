@@ -13,6 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from mnarm.core.determinism import apply_scaled_update
 from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.models.vlm import MultimodalVLM, _fork_seeded_rng, l2_normalize
 
@@ -46,17 +47,10 @@ class PALRLSClassifier:
         self._dirty = False
 
     def _fill_pair(self, u_t: torch.Tensor | None, u_i: torch.Tensor | None, mask: tuple[str, ...]) -> torch.Tensor:
+        """Build train/test-consistent paired vector using zero-imputation for absent towers (avoids 0 -> late_mean shift)."""
         n = int(u_t.shape[0]) if u_t is not None else int(u_i.shape[0])  # type: ignore[union-attr]
-        if "text" in mask and u_t is not None:
-            xt = F.normalize(u_t.float().cpu(), dim=-1)
-        else:
-            ft = F.normalize(self.mod_sum["text"].float(), dim=-1) if self.mod_count["text"] > 0 else torch.zeros(self.embed_dim)
-            xt = ft.unsqueeze(0).expand(n, -1)
-        if "image" in mask and u_i is not None:
-            xi = F.normalize(u_i.float().cpu(), dim=-1)
-        else:
-            fi = F.normalize(self.mod_sum["image"].float(), dim=-1) if self.mod_count["image"] > 0 else torch.zeros(self.embed_dim)
-            xi = fi.unsqueeze(0).expand(n, -1)
+        xt = F.normalize(u_t.float().cpu(), dim=-1) if ("text" in mask and u_t is not None) else torch.zeros((n, self.embed_dim), dtype=torch.float32)
+        xi = F.normalize(u_i.float().cpu(), dim=-1) if ("image" in mask and u_i is not None) else torch.zeros((n, self.embed_dim), dtype=torch.float32)
         return torch.cat([xt, xi], dim=-1).to(torch.float64)
 
     def _expand(self, x_pair: torch.Tensor) -> torch.Tensor:
@@ -234,33 +228,37 @@ def train_mg_clip_stage(
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, int(epochs)), eta_min=float(lr) * 0.01)
     rng = random.Random(int(seed) + stage_idx * 23)
     best_lora: dict[str, torch.Tensor] | None = None
-    stopped_ep, best_drift = int(epochs), 0.0
+    stopped_ep, best_drift, amp_retries, opt_steps = int(epochs), 0.0, 0, 0
     for ep_i in range(int(epochs)):
         vlm.clip.train()
         for group in optimizer_batches(records, eff_bs, micro_bs, rng, tensor_store):
-            opt.zero_grad(set_to_none=True)
             group_n = float(max(sum(len(c) for _, c in group), 1))
-            for views, chunk in group:
-                batch = tensor_store.collate_chunk(views, chunk)
-                dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
-                y_loc = cls_lut.index_select(0, batch["label"].to(vlm.device, non_blocking=True))
-                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
-                    p_cur = l2_normalize(vlm.encode_text(tok_p_dev)) if tok_p_dev is not None else p_ord
-                    feats = {m: (vlm.encode_text(dev_inp) if m == "text" else vlm.encode_image(dev_inp)) for m in views}
-                    z = _mean_proto_logits(feats, p_cur, vlm.logit_scale)
-                    loss_c = F.cross_entropy(z, y_loc) if (stage_idx == 1 or not old_ord) else _intra_cls_loss(z, y_loc, len(old_ord))
-                    loss = loss_c * (float(len(chunk)) / group_n)
-                scaler.scale(loss).backward()
-            scaler.step(opt); scaler.update()
+
+            def backward() -> None:
+                for views, chunk in group:
+                    batch = tensor_store.collate_chunk(views, chunk)
+                    dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
+                    y_loc = cls_lut.index_select(0, batch["label"].to(vlm.device, non_blocking=True))
+                    with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
+                        p_cur = l2_normalize(vlm.encode_text(tok_p_dev)) if tok_p_dev is not None else p_ord
+                        feats = {m: (vlm.encode_text(dev_inp) if m == "text" else vlm.encode_image(dev_inp)) for m in views}
+                        z = _mean_proto_logits(feats, p_cur, vlm.logit_scale)
+                        loss_c = F.cross_entropy(z, y_loc) if (stage_idx == 1 or not old_ord) else _intra_cls_loss(z, y_loc, len(old_ord))
+                        loss = loss_c * (float(len(chunk)) / group_n)
+                    scaler.scale(loss).backward()
+
+            amp_retries += apply_scaled_update(opt, scaler, backward, clip_params=vlm.lora_parameters(), max_grad_norm=1.0)
+            opt_steps += 1
         sched.step()
         with torch.no_grad():
             p_ep = l2_normalize(vlm.encode_prompts_current([orig_prompts[c] for c in cls_ord])) if orig_prompts is not None else p_ord
         neg_ep = _measure_mean_neg_by_mask(vlm, eval_specs, tensor_store, p_ep, cls_lut, len(cls_ord), amp_dtype, amp_on)
-        rel_drift = max((abs(neg_ep[vw] - neg0[vw]) / max(abs(neg0[vw]), 1e-6) for vw in neg_ep), default=0.0)
+        neg_floor = max(0.05 * float(vlm.logit_scale), 1e-6)
+        rel_drift = max((abs(neg_ep[vw] - neg0[vw]) / max(abs(neg0[vw]), neg_floor) for vw in neg_ep), default=0.0)
         if ep_i >= 1 and rel_drift > float(gap_alpha) and best_lora is not None:
             vlm.load_lora_state(best_lora); stopped_ep = ep_i; break
         best_lora, stopped_ep, best_drift = vlm.lora_state(), ep_i + 1, rel_drift
-    mg_heads["text"].mgp_trace[int(stage_idx)] = {"neg0": {"+".join(vw): round(val, 4) for vw, val in neg0.items()}, "rel_drift": round(float(best_drift), 5), "stopped_epoch": int(stopped_ep)}
+    mg_heads["text"].mgp_trace[int(stage_idx)] = {"optimizer_steps": opt_steps, "amp_overflow_retries": amp_retries, "neg0": {"+".join(vw): round(val, 4) for vw, val in neg0.items()}, "rel_drift": round(float(best_drift), 5), "stopped_epoch": int(stopped_ep)}
 
     vlm.clip.eval()
     trained_state = vlm.lora_state()
@@ -314,29 +312,38 @@ def mg_clip_eval_logits(
     """Verbatim MG-CLIP inference: (a * softmax(cross) + b * softmax(unscaled MGC)) / (a + b)."""
     del logit_scale
     seen = [int(c) for c in seen_classes]
-    active_intra: dict[str, torch.Tensor] = {}
+    active_intra: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
     for tw, feat in (("text", u_text), ("image", u_image)):
         if feat is None or feat.shape[0] == 0:
             continue
         clf = mg_heads[tw]
-        part = clf(feat.to(clf.weight.device), seen).cpu()
-        uninit_mask = (~clf.initialized[seen]).cpu()
-        if bool(uninit_mask.any()):
-            part[:, uninit_mask] = -1e4
-        active_intra[tw] = part
+        part = clf(feat.to(clf.weight.device), seen).cpu().float()
+        init_mask = clf.initialized[seen].cpu().bool()
+        active_intra[tw] = (part, init_mask)
+
+    def _cond_intra_prob(part: torch.Tensor, init_mask: torch.Tensor, p_cross: torch.Tensor) -> torch.Tensor:
+        if bool(init_mask.all()):
+            return F.softmax(part, dim=-1)
+        if not bool(init_mask.any()):
+            return p_cross
+        # Condition MGC intra-modal distribution on observed classes without stealing mass from zero-support classes.
+        p_out = p_cross.clone()
+        mass_init = p_cross[:, init_mask].sum(dim=-1, keepdim=True)
+        p_out[:, init_mask] = mass_init * F.softmax(part[:, init_mask], dim=-1)
+        return p_out
 
     denom = float(a_weight) + float(b_weight)
     out: dict[str, torch.Tensor] = {}
     for vw in ("text", "image"):
-        if vw in cross_scores and vw in active_intra and cross_scores[vw].shape[0] == active_intra[vw].shape[0]:
+        if vw in cross_scores and vw in active_intra and cross_scores[vw].shape[0] == active_intra[vw][0].shape[0]:
             p_c = F.softmax(cross_scores[vw].float(), dim=-1)
-            p_i = F.softmax(active_intra[vw].float(), dim=-1)
+            p_i = _cond_intra_prob(active_intra[vw][0], active_intra[vw][1], p_c)
             out[vw] = torch.log(((float(a_weight) * p_c + float(b_weight) * p_i) / denom).clamp_min(1e-12))
     if "paired" in cross_scores:
         n_p = int(cross_scores["paired"].shape[0])
-        intra_p = [F.softmax(active_intra[tw].float(), dim=-1) for tw in ("text", "image") if tw in active_intra and int(active_intra[tw].shape[0]) == n_p]
+        p_cp = F.softmax(cross_scores["paired"].float(), dim=-1)
+        intra_p = [_cond_intra_prob(active_intra[tw][0], active_intra[tw][1], p_cp) for tw in ("text", "image") if tw in active_intra and int(active_intra[tw][0].shape[0]) == n_p]
         if intra_p:
-            p_cp = F.softmax(cross_scores["paired"].float(), dim=-1)
             p_ip = torch.stack(intra_p, dim=0).mean(dim=0)
             out["paired"] = torch.log(((float(a_weight) * p_cp + float(b_weight) * p_ip) / denom).clamp_min(1e-12))
     return out

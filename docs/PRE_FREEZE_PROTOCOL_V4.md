@@ -34,7 +34,7 @@ Every model-merging claim is evaluated on the **exact same protocol, split, UIDs
 
 ## 5. Dev-First Verification & Test-Freeze Governance
 
-- All model/hyperparameter/design verification MUST complete on locked `v4` `dev` runs (`CONFIRM_FREEZE_TEST = False`) with `RUN_LOCK.json` linking `run_id`, `run_fingerprint`, `code_tree_sha256`, `dataset_manifest_sha256`, and `stage_contract_sha256`. Historical pre-`v4` runs or sessions where `test` scores were inspected prior to method freeze are logged in `test_exposure_ledger` and never mixed with clean confirmatory `v4` `test` tables.
+- All model/hyperparameter/design verification MUST complete on locked `v4` `dev` runs (`CONFIRM_FREEZE_TEST = False`) with `RUN_LOCK.json` linking `run_id`, `run_fingerprint`, `code_tree_sha256`, `dataset_manifest_sha256`, and `stage_contract_sha256`. The audit ledger counts existing test files without reading their scores. It cannot establish whether someone inspected the scores earlier. For each proposed confirmatory claim, record the dated method freeze and prior use of the same holdout. If earlier test feedback informed development, report subsequent scores on those UIDs as a reused-holdout evaluation. Independent confirmation requires a separately reserved population. If prior use is unknown, report that uncertainty.
 
 
 ## Exact-image sensitivity and attribution
@@ -60,3 +60,5 @@ Compute disagreement and unseen-image-content Macro-F1 over the fixed benchmark 
 ### Expert-update magnitude control
 
 Treat active-matrix averaging as a secondary comparator for the primary TSV-M versus Mean contrast. Mean divides each accumulated matrix by the total number of stage experts. The exposure baseline divides by the number with Frobenius norm above 1e-12 for that matrix, returning zero when none is active. Report exposure minus Mean, TSV-M minus exposure and OPCM minus exposure in the same cell under CSS-CT. A difference after the exposure control can still reflect both update magnitude and direction. These contrasts are descriptive and use the existing trained experts and readouts. Historical runs keep the sampler used during training.
+
+On FP16 runs, a gradient overflow retries the same effective batch at the reduced gradient scale. Stage updates and their learning-rate schedules advance after a successful update. A persistent overflow aborts the run. New evidence records retry counts; older artifacts do not establish how many updates AMP skipped.

@@ -256,6 +256,19 @@ def test_bug5_factorial_audit_quarantines_spoofed_v4_and_deduplicates(tmp_path: 
     assert audit["tiers"]["v4_verified"]["n_dev_cells"] == 1
 
 
+def test_conflicting_factorial_cells_exclude_both_sources(tmp_path: Path) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    for src, val in ((a, 0.1), (b, 0.9)):
+        _write_locked_result(src / "c1", ds="dmd", bb="clip_b16", pr="P4", seed=11, val=val, split="dev", arms_list=("mean",))
+    for paths in ([a, b], [b, a]):
+        with pytest.raises(ValueError, match="Conflicting duplicate"):
+            audit_dev_factorial_sources(paths)
+        audit = audit_dev_factorial_sources(paths, raise_on_conflict=False)
+        assert audit["tiers"]["v4_verified"]["n_dev_cells"] == 0
+        assert audit["conflicting_cells_excluded"] == [["a::c1", "b::c1"]]
+        assert not audit["missing_diagnostics"]
+
+
 def test_bug6_code_tree_sha256_tampering_rejected_by_resume_and_collect(tmp_path: Path) -> None:
     res_p = _write_locked_result(tmp_path / "clip_b16_p1", ds="dmd", bb="clip_b16", pr="P1", seed=11, val=0.75, split="test", code_sha="live_code_sha")
     lk_p = res_p.parent / "RUN_LOCK.json"

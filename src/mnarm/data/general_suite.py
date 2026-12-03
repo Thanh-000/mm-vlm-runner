@@ -106,11 +106,14 @@ def prepare_scienceqa_mm8(dest_dir: Path, archive_path: Path | None = None) -> P
     idx_global = 0
     materialized = {}
     for rel_pq, digest in SCIENCEQA_PARQUETS.items():
-        pq_local = dest_dir / Path(rel_pq).name
+        pq_name = Path(rel_pq).name
+        sp_name = "train" if "train" in pq_name else ("dev" if "validation" in pq_name else "test")
+        pq_local = dest_dir / pq_name
         url = f"https://huggingface.co/datasets/{SCIENCEQA_HF_REPO}/resolve/{SCIENCEQA_HF_SHA}/{rel_pq}"
         aria2_download_file(url, pq_local, checksum=f"sha256={digest}", min_bytes=50_000_000, max_conn=16)
         with pq.ParquetFile(pq_local) as pf:
-            for batch in pf.iter_batches(batch_size=512, columns=["image", "question", "choices", "hint", "topic"]):
+            cols = ["image", "question", "choices", "hint", "topic"] + (["skill"] if "skill" in pf.schema_arrow.names else [])
+            for batch in pf.iter_batches(batch_size=512, columns=cols):
                 for row in batch.to_pylist():
                     topic_key = str(row.get("topic") or "").strip().lower()
                     cls_idx = _SQA_TOPIC_MAP.get(topic_key)
@@ -135,10 +138,12 @@ def prepare_scienceqa_mm8(dest_dir: Path, archive_path: Path | None = None) -> P
                     rec = {
                         "uid": f"sqa:{idx_global:06d}_{img_sha}",
                         "group_id": img_sha,
+                        "official_split": sp_name,
                         "label": int(cls_idx),
                         "text": txt,
                         "image_rel": f"images/{img_sha}.png",
                         "image_sha256": materialized[img_sha],
+                        **({"skill": str(row["skill"])} if row.get("skill") else {}),
                     }
                     rows_out.append(json.dumps(rec, ensure_ascii=False))
         pq_local.unlink(missing_ok=True)

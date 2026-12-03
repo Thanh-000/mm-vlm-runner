@@ -67,7 +67,7 @@ def gr_clip_logits(
     ut = l2_normalize(dev_t.detach().cpu().float())
     ui = l2_normalize(dev_i.detach().cpu().float())
     if gap_op.get("active", False):
-        q_mean = p_all_n.mean(dim=0, keepdim=True) if (len(seen_classes) <= 2 and p_all_n.shape[0] > 2) else q_norm.mean(dim=0, keepdim=True)
+        q_mean = q_norm.mean(dim=0, keepdim=True)
         q_gr = l2_normalize(q_norm - q_mean)
         dt_c = ut - gap_op["doc_text_mean"].detach().cpu().float().unsqueeze(0) if gap_op.get("has_t", False) else ut
         di_c = ui - gap_op["doc_image_mean"].detach().cpu().float().unsqueeze(0) if gap_op.get("has_i", False) else ui

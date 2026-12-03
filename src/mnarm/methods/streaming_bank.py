@@ -149,21 +149,27 @@ class StreamingClassBank:
         protos_0: torch.Tensor | None = None,
         protos_m: torch.Tensor | None = None,
     ) -> dict[str, Any]:
-        """Rotate canonical theta_0 moments by isometric O(d) map Q_{0->m} for un-reanchored target ablations."""
+        """Rotate canonical theta_0 moments by isometric O(d) map Q_{0->m} matching reanchor anchors (U_cal U P)."""
         del probe_y_t, probe_y_i
-        t0_bridge = bridge_u0_t if (bridge_u0_t is not None and bridge_u0_t.shape[0] >= 2) else protos_0
-        tm_bridge = bridge_um_t if (bridge_um_t is not None and bridge_um_t.shape[0] >= 2) else protos_m
+        t0_parts = [l2_normalize(x).to(dtype=torch.float64, device="cpu") for x in (bridge_u0_t, protos_0) if x is not None and x.shape[0] > 0]
+        tm_parts = [l2_normalize(x).to(dtype=torch.float64, device="cpu") for x in (bridge_um_t, protos_m) if x is not None and x.shape[0] > 0]
+        t0_bridge = torch.cat(t0_parts, dim=0) if (t0_parts and len(t0_parts) == len(tm_parts)) else (bridge_u0_t if bridge_u0_t is not None else protos_0)
+        tm_bridge = torch.cat(tm_parts, dim=0) if (tm_parts and len(t0_parts) == len(tm_parts)) else (bridge_um_t if bridge_um_t is not None else protos_m)
 
         maps: dict[str, torch.Tensor | None] = {"text": None, "image": None}
         for tw, u0, um in (("text", t0_bridge, tm_bridge), ("image", bridge_u0_i, bridge_um_i)):
-            if u0 is not None and um is not None and u0.shape[0] >= 2:
+            if u0 is not None and um is not None and u0.shape[0] >= 2 and u0.shape[0] == um.shape[0]:
                 u0_64 = l2_normalize(u0).to(dtype=torch.float64, device="cpu")
                 um_64 = l2_normalize(um).to(dtype=torch.float64, device="cpu")
                 maps[tw] = fit_canonical_reanchor(um_64, u0_64, anchor_weight=0.05)["q_mat"].to(dtype=torch.float64, device="cpu")
 
         tower_stats: dict[str, dict[str, Any]] = {}
+        target_protos: dict[str, torch.Tensor] = {}
         for tw in ("text", "image"):
             q0m = maps[tw]
+            if protos_0 is not None:
+                p0_64 = l2_normalize(protos_0).to(dtype=torch.float64, device="cpu")
+                target_protos[tw] = (p0_64 @ q0m.T).float() if q0m is not None else p0_64.float()
             centroids_out: dict[int, torch.Tensor] = {}
             for cls in seen_classes:
                 if cls not in self.class_centroids[tw]:
@@ -194,4 +200,4 @@ class StreamingClassBank:
                 "cross_ti": q_t @ self.paired_cross_ti @ q_i.T,
             }
 
-        return {"towers": {**tower_stats, "paired_moments": paired_moments}, "paired": (None, None), "paired_moments": paired_moments}
+        return {"towers": {**tower_stats, "paired_moments": paired_moments}, "paired": (None, None), "paired_moments": paired_moments, **({"target_protos": target_protos} if target_protos else {})}

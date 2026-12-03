@@ -37,10 +37,10 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
     cfg = results["config"]
     ds_name = str(cfg.get("dataset", "crisismmd"))
     split_name = str(results.get("split", "dev"))
-    split_tag = "Confirmatory Test, Frozen CSS-CT v4" if split_name == "test" else "Development Split"
+    split_tag = "Test Split, CSS-CT v4" if split_name == "test" else "Development Split"
     ps = results.get("protocol_stats")
     zs_tw = ps.get("zero_support_classes_by_tower", {}) if isinstance(ps, dict) else {}
-    zs_lbl = str(zs_tw) if (zs_tw.get("text") or zs_tw.get("image")) else "Not Applicable (paired completed)"
+    zs_lbl = str(zs_tw) if (zs_tw.get("text") or zs_tw.get("image")) else "No classes with zero observed support"
     fc_m = ps.get("fit_obs_modality_counts", {}) if isinstance(ps, dict) else {}
     ps_line = (
         f"- **Schedule & Exposure:** `new_classes_per_stage = {ps['new_classes_per_stage']}`, `unique_fit_uids = {ps['unique_fit_uids']}`, "
@@ -52,11 +52,11 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
     )
     lines = [
         f"# ICCV Same-Bank Report — {ds_name} {cfg['backbone']} {cfg['protocol']} ({split_tag})\n",
-        "- **Regimes:** `raw` · `gr_clip` (NeurIPS'25, `U_cal`) · `unlab_center` (`U_cal`) · `ncm` / `oas_lda` (0 `D_cal` labels) · `zero_mnar` (**CSS-CT v4: 0 `D_cal` labels, `U_cal` reanchor, O(|Y|d+d^2) bank**) · `cal_bias` (100% `D_cal` labels)",
-        "- **Privilege Disclosure:** `cal_bias` uses cluster-disjoint labeled `D_cal`; `gr_clip`/`unlab_center`/`zero_mnar` use unlabeled `U_cal` (in `P1/P2` `U_cal` completes Stage-1 views at Stage 2 alongside `D_fit`); `seq_replay256` keeps strict online buffer `<=256` with zero evicted sample resurrection; `joint_oracle` accesses all cumulative `D_fit`."
+        "- **Regimes:** `raw` · `gr_clip` (NeurIPS'25, `U_cal`) · `unlab_center` (`U_cal`) · `ncm` / `oas_lda` (0 `D_cal` labels, `U_cal` Procrustes transport) · `zero_mnar` (**CSS-CT v4: 0 `D_cal` labels, `U_cal` reanchor, O(|Y|d+d^2) bank**) · `cal_bias` (100% `D_cal` labels)",
+        "- **Privilege Disclosure:** `cal_bias` uses cluster-disjoint labeled `D_cal`; `gr_clip`/`unlab_center`/`ncm`/`oas_lda`/`zero_mnar` use unlabeled `U_cal` (in `P1/P2` `U_cal` completes Stage-1 views at Stage 2 alongside `D_fit`); `seq_replay256` keeps strict online buffer `<=256` with zero evicted sample resurrection; `joint_oracle` accesses all cumulative `D_fit`."
         + (f"\n{ps_line}" if ps_line else "") + "\n",
-        "| Arm | Track / Privilege | Raw (P) | +GR-CLIP (P) | +unlab (P) | +NCM (P) | +OAS-LDA (P) | +cal (P) | **+CSS-CT (P)** | +CSS-CT 3-View | Zero-Supp Uni Rec (Raw->CSS) | Early Rec (Raw->CSS) | ECE (CSS) | Prompt-Transfer F1 (Raw->Re) | I->T R@1 (Raw->Re) | thT/thI |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|---|---:|",
+        "| Arm | Track / Privilege | Raw (P) | +GR-CLIP (P) | +unlab (P) | +NCM (P) | +OAS-LDA (P) | +cal (P) | **+CSS-CT (P)** | CSS 7-cls | +CSS-CT 3-View | Zero-Supp Uni Rec (Raw->CSS) | Early Rec (Raw->CSS) | ECE / bECE (CSS) | Prompt-Transfer F1 (Raw->Re) | I->T R@1 (Raw->Re) | thT/thI |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|---|---:|",
     ]
     for arm in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS):
         arec = results["arms"].get(arm)
@@ -74,13 +74,18 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         css_early = zn_r["paired"].get("early_recall") if zn_r else None
         er_str = f"{early*100:.1f}->{css_early*100:.1f}" if early is not None and css_early is not None else "--"
         css_view = f"{zn_r['summary']['view3_mean_f1']*100:.2f}" if zn_r else "--"
-        css_ece = f"{zn_r['paired']['ece']:.3f}" if zn_r else "--"
+        css_7 = f"{zn_r['paired']['macro_f1_7cls']*100:.2f}" if (zn_r and zn_r["paired"].get("macro_f1_7cls") is not None) else "--"
+        css_ece = (
+            f"{zn_r['paired']['ece']:.3f} / {zn_r['paired']['balanced_ece']:.3f}"
+            if (zn_r and zn_r["paired"].get("balanced_ece") is not None)
+            else (f"{zn_r['paired']['ece']:.3f}" if zn_r else "--")
+        )
         ood_re = enc.get("unseen_prompt_reanchored_f1", enc["unseen_prompt_paired_f1"])
         r1_raw = enc["retrieval"]["i2t_r1"] * 100.0
         r1_re = enc.get("retrieval_reanchored", enc["retrieval"])["i2t_r1"] * 100.0
         lines.append(
             f"| `{arm}` | {ARM_REGIME_TAG[arm]} | {_pf1(arec, 'raw')} | {_pf1(arec, 'gr_clip')} | {_pf1(arec, 'unlab_center')} | "
-            f"{_pf1(arec, 'ncm')} | {_pf1(arec, 'oas_lda')} | {_pf1(arec, 'cal_bias')} | **{_pf1(arec, 'zero_mnar')}** | "
+            f"{_pf1(arec, 'ncm')} | {_pf1(arec, 'oas_lda')} | {_pf1(arec, 'cal_bias')} | **{_pf1(arec, 'zero_mnar')}** | {css_7} | "
             f"{css_view} | {zsu_s} | {er_str} | {css_ece} | {enc['unseen_prompt_paired_f1']*100:.2f}->{ood_re*100:.2f} | "
             f"{r1_raw:.2f}->{r1_re:.2f} | {th_t:.1f}/{th_i:.1f} |"
         )
@@ -104,6 +109,32 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             lines.append(f"| Active-matrix averaging control | {rec['lhs']} - {rec['rhs']} | {_df(rec)} | {_df(rec, 'view3_mean_f1')} | {_df(rec, 'zero_support_unimodal_recall')} |")
         for arm, rec in fc.get("readout_css_minus_raw", {}).items():
             lines.append(f"| CSS-CT vs raw at fixed weights | {arm}:zero_mnar - {arm}:raw | {_df(rec)} | {_df(rec, 'view3_mean_f1')} | {_df(rec, 'zero_support_unimodal_recall')} |")
+        by_vw = fc.get("readout_css_minus_raw_by_view") or {}
+        int_vw = fc.get("interaction_css_minus_raw_by_view") or {}
+        if by_vw or int_vw:
+            lines.extend(["\n### Per-View CSS-CT minus Raw & Raw Merge Interaction\n", "| Contrast | Text Delta (pts) | Image Delta (pts) | Paired Delta (pts) |", "|---|---:|---:|---:|"])
+            for arm_k, vm in by_vw.items():
+                lines.append(f"| `{arm_k}:zero_mnar - {arm_k}:raw` | {_df(vm, 'text')} | {_df(vm, 'image')} | {_df(vm, 'paired')} |")
+            if int_vw:
+                lines.append(f"| `(tsvm[CSS-raw]) - (mean[CSS-raw])` | {_df(int_vw, 'text')} | {_df(int_vw, 'image')} | {_df(int_vw, 'paired')} |")
+
+    ref_arm = results["arms"].get("tsvm") or next(iter(results["arms"].values()), None)
+    ref_p = (ref_arm or {}).get("regimes", {}).get("zero_mnar", {}).get("paired") if isinstance(ref_arm, dict) else None
+    if isinstance(ref_p, dict) and ref_p.get("per_class_support"):
+        lines.extend(["\n## Per-Class Support & Confusion Counts (`tsvm:zero_mnar` Paired)\n", "| Class | Support | TP | FP | FN | F1 (%) |", "|---|---:|---:|---:|---:|---:|"])
+        for ck, sup in ref_p["per_class_support"].items():
+            f1v = ref_p.get("per_class_f1", {}).get(ck)
+            lines.append(f"| `{ck}` | {sup} | {ref_p.get('per_class_tp', {}).get(ck, '--')} | {ref_p.get('per_class_fp', {}).get(ck, '--')} | {ref_p.get('per_class_fn', {}).get(ck, '--')} | {(f'{f1v*100:.2f}' if f1v is not None else '--')} |")
+
+    dis = results.get("label_disagreement_analysis")
+    if isinstance(dis, dict) and dis.get("arms"):
+        lines.append(f"\n## Modality Label-Disagreement Stratification (agree={dis.get('n_agree')}, disagree={dis.get('n_disagree')})\n")
+        lines.append("| Arm:Regime | Agree Paired F1 | Disagree Paired F1 | Image vs Joint (n) | Image vs label_image | Text vs Joint (n) | Text vs label_text |")
+        lines.append("|---|---:|---:|---:|---:|---:|---:|")
+        for ak, dv in list(dis["arms"].items())[:8]:
+            _d1 = lambda *ks: (lambda x: f"{x*100:.2f}" if x is not None else "--")(dv.get(ks[0], {}).get(ks[1]) if len(ks) == 2 else dv.get(ks[0]))
+            ij, tj = dv.get("image_disagree_subset") or {}, dv.get("text_disagree_subset") or {}
+            lines.append(f"| `{ak}` | {_d1('agree_paired', 'macro_f1')} | {_d1('disagree_paired', 'macro_f1')} | {_d1('image_disagree_subset', 'vs_joint_macro_f1')} ({ij.get('n', '--')}) | {_d1('image_disagree_subset', 'vs_modality_macro_f1')} | {_d1('text_disagree_subset', 'vs_joint_macro_f1')} ({tj.get('n', '--')}) | {_d1('text_disagree_subset', 'vs_modality_macro_f1')} |")
 
     subset = results.get("unseen_image_content")
     if subset:
@@ -141,8 +172,10 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             msf = f"{sr['mean_seen_paired_f1']*100:.2f}" if sr.get("mean_seen_paired_f1") is not None else "--"
             lines.append(f"| `{tn}` | {s1f} | {fnf} | {dg1} | {fgf} | {ac_f} | {msf} |")
 
-    lines.append("\n## Paired Bootstrap Comparisons (1,000 resamples)\n")
-    for bkey, brec in results.get("bootstrap", {}).items():
+    boot_dict = results.get("bootstrap", {})
+    n_res_b = next((int(v.get("n_resamples", 1000)) for v in boot_dict.values() if isinstance(v, dict)), 1000)
+    lines.append(f"\n## Paired Bootstrap Comparisons ({n_res_b:,} resamples)\n")
+    for bkey, brec in boot_dict.items():
         p_h = brec.get("p_value_holm", brec["p_value"])
         lines.append(
             f"- `{bkey}`: delta = `{brec['delta_macro_f1']*100:+.2f}` pts, "
@@ -250,6 +283,12 @@ def write_same_bank_suite_outputs(
         if last_merge_in_order is not None and arm == last_merge_in_order:
             tex_rows.append("\\midrule")
 
+    if p12_p34_means:
+        lines.extend(["\n## Delayed Completion (`P1/P2`) vs. Persistent MNAR (`P3/P4`) CSS-CT Breakdown\n", "| Arm | P1/P2 CSS-CT (%) | P3/P4 CSS-CT (%) |", "|---|---:|---:|"])
+        for arm_k, pv_m in p12_p34_means.items():
+            s12 = f"{pv_m['p12_css']:.2f}" if pv_m.get("p12_css") is not None else "--"
+            s34 = f"{pv_m['p34_css']:.2f}" if pv_m.get("p34_css") is not None else "--"
+            lines.append(f"| `{arm_k}` | {s12} | {s34} |")
     md_text = "\n".join(lines) + "\n"
     if "$" in md_text:
         raise AssertionError("Forbidden dollar character detected in ICCV_SAME_BANK summary markdown")

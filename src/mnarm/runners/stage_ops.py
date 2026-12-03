@@ -10,6 +10,7 @@ from typing import Any
 
 import torch
 
+from mnarm.core.determinism import apply_scaled_update
 from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.methods.l_mnar import (
     analyze_co_observation_graph,
@@ -80,49 +81,51 @@ def train_lora_stage(
         scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
 
         vlm.clip.train()
-        optimizer_steps = microbatches_processed = 0
+        optimizer_steps = microbatches_processed = amp_retries = 0
         for _ in range(int(epochs)):
             for group in optimizer_batches(records, eff_bs, micro_bs, rng, tensor_store):
-                opt.zero_grad(set_to_none=True)
                 group_n = float(max(sum(len(c) for _, c in group), 1))
-                microbatches_processed += len(group)
-                for views, chunk in group:
-                    batch = tensor_store.collate_chunk(views, chunk)
-                    dev_inp = {
-                        k: v.to(vlm.device, non_blocking=True)
-                        for k, v in batch.items()
-                        if k not in ("label", "sample_id")
-                    }
-                    y_global = batch["label"].to(vlm.device, non_blocking=True)
-                    with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
-                        feats: dict[str, torch.Tensor] = {}
-                        if "text" in views:
-                            feats["text"] = vlm.encode_text(dev_inp)
-                        if "image" in views:
-                            feats["image"] = vlm.encode_image(dev_inp)
-                    if objective == "l_mnar":
-                        loss = compute_multimodal_lmnar_loss(
-                            feats, protos_full, vlm.logit_scale, y_global, seen_classes, graph_info
-                        )
-                    elif objective == "tower_ce":
-                        loss = compute_per_tower_ce_loss(
-                            feats, protos_full, vlm.logit_scale, y_global, seen_classes
-                        )
-                    else:
-                        loss = compute_standard_ce_loss(
-                            feats, protos_full, vlm.logit_scale, y_global, seen_classes
-                        )
-                    scaled_loss = loss * (float(len(chunk)) / group_n)
-                    scaler.scale(scaled_loss).backward()
-                scaler.step(opt)
-                scaler.update()
+
+                def backward() -> None:
+                    for views, chunk in group:
+                        batch = tensor_store.collate_chunk(views, chunk)
+                        dev_inp = {
+                            k: v.to(vlm.device, non_blocking=True)
+                            for k, v in batch.items()
+                            if k not in ("label", "sample_id")
+                        }
+                        y_global = batch["label"].to(vlm.device, non_blocking=True)
+                        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
+                            feats: dict[str, torch.Tensor] = {}
+                            if "text" in views:
+                                feats["text"] = vlm.encode_text(dev_inp)
+                            if "image" in views:
+                                feats["image"] = vlm.encode_image(dev_inp)
+                        if objective == "l_mnar":
+                            loss = compute_multimodal_lmnar_loss(
+                                feats, protos_full, vlm.logit_scale, y_global, seen_classes, graph_info
+                            )
+                        elif objective == "tower_ce":
+                            loss = compute_per_tower_ce_loss(
+                                feats, protos_full, vlm.logit_scale, y_global, seen_classes
+                            )
+                        else:
+                            loss = compute_standard_ce_loss(
+                                feats, protos_full, vlm.logit_scale, y_global, seen_classes
+                            )
+                        scaled_loss = loss * (float(len(chunk)) / group_n)
+                        scaler.scale(scaled_loss).backward()
+
+                retries = apply_scaled_update(opt, scaler, backward, clip_params=vlm.lora_parameters(), max_grad_norm=1.0)
+                amp_retries += retries
+                microbatches_processed += len(group) * (1 + retries)
                 sched.step()
                 optimizer_steps += 1
 
         vlm.clip.eval()
         meta = {
             "objective": objective, "effective_batch_size": eff_bs, "micro_batch_size": micro_bs,
-            "accum_steps": accum_steps, "optimizer_steps": optimizer_steps, "microbatches_processed": microbatches_processed,
+            "accum_steps": accum_steps, "optimizer_steps": optimizer_steps, "microbatches_processed": microbatches_processed, "amp_overflow_retries": amp_retries,
             "graph_components": graph_info["components"], "bipartite_components": graph_info["bipartite_components"],
             "has_zero_support_mnar": graph_info["has_zero_support_mnar"],
         }

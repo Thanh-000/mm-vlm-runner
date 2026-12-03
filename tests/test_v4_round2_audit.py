@@ -6,6 +6,7 @@ import json
 import tarfile
 from pathlib import Path
 
+import pytest
 import torch
 from PIL import Image
 
@@ -312,3 +313,25 @@ def test_backbone_comparison_allows_different_microbatches_only_with_verified_sa
     assert comparison_mismatches(rows, axis="backbone") == []
     rows[1]["config"]["effective_batch_size"] = 32
     assert "effective_batch_size" in comparison_mismatches(rows, axis="backbone")
+
+
+def test_amp_retries_an_overflow_before_counting_the_optimizer_update():
+    from mnarm.core.determinism import apply_scaled_update
+    for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+        weight = torch.nn.Parameter(torch.tensor(1.0, device=device))
+        opt = torch.optim.SGD([weight], lr=0.25)
+        scaler = torch.amp.GradScaler(device, init_scale=65536)
+        def backward():
+            scaler.scale(weight.half().float() * 2.0).backward()
+
+        assert apply_scaled_update(opt, scaler, backward) == 2
+        assert weight.item() == 0.5
+        assert apply_scaled_update(opt, scaler, backward) == 0
+        assert weight.item() == 0.0
+
+        def invalid_backward():
+            scaler.scale(weight * float("nan")).backward()
+
+        with pytest.raises(FloatingPointError, match="overflow persisted"):
+            apply_scaled_update(opt, scaler, invalid_backward)
+        assert weight.item() == 0.0

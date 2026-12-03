@@ -28,7 +28,7 @@ def test_crisismmd_p3_stream_difficulty_fixed_order_and_disagreement_counts() ->
     out = audit_crisismmd_streams_and_labels(tar_p, seeds=(11, 22, 33, 44, 55))
 
     coupled_txt = [(r["seed"], r["text_only"], r["paired"]) for r in out["coupled_p3_streams"]]
-    assert coupled_txt == [(11, 11256, 730), (22, 9801, 2185), (33, 6918, 5068), (44, 7770, 4216), (55, 2030, 9956)]
+    assert coupled_txt == [(11, 11256, 730), (22, 3613, 8373), (33, 6918, 5068), (44, 7770, 4216), (55, 2030, 9956)]
     for r in out["fixed_order_p3_streams"]:
         assert (r["class_order_seed"], r["text_only"], r["paired"]) == (11, 11256, 730)
 

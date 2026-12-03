@@ -49,16 +49,16 @@ INCIDENTS_ORIG_PROMPTS = [
     "an emergency incident scene depicting fire flames, smoke, or burned structures.",
     "an emergency incident scene depicting transportation crash or industrial accidents.",
     "an emergency incident scene depicting floodwater inundation and submerged streets.",
-    "an emergency incident scene depicting severe storm winds, heavy rain, or debris.",
-    "an emergency incident scene depicting landslides, hurricanes, or other hazardous disasters.",
+    "an emergency incident scene depicting severe storm winds, hurricanes, heavy rain, or debris.",
+    "an emergency incident scene depicting landslides, mudslides, or other hazardous disasters.",
 ]
 INCIDENTS_UNSEEN_PROMPTS = [
     "seismic ruins, cracked concrete slabs, and collapsed walls",
     "blazing flames, thick black smoke, or firefighting response",
     "wrecked vehicles, road collisions, or mechanical mishaps",
     "inundated roadways, deep water levels, and stranded boats",
-    "violent weather winds, blown roofs, or downed power poles",
-    "mudslides, tropical cyclone impacts, or general hazard emergencies",
+    "violent weather winds, tropical cyclone impacts, blown roofs, or downed power poles",
+    "mudslides, landslides, or general hazard emergencies",
 ]
 
 M3_CLASSES = ["earthquake", "wildfire", "tornado", "hurricane", "flood", "tsunami", "explosion", "volcano"]
@@ -84,15 +84,19 @@ M3_UNSEEN_PROMPTS = [
 ]
 
 _INC_MAP = {
-    "earthquake": 0, "fire": 1, "accidents": 2, "flood": 3, "storm": 4,
-    "other_disasters": 5, "other": 5, "landslide": 5, "hurricane": 5,
+    "earthquake": 0, "fire": 1, "accidents": 2, "flood": 3, "storm": 4, "hurricane": 4,
+    "other_disasters": 5, "other": 5, "landslide": 5,
 }
 _M3_MAP = {
     "earthquake": 0, "wildfire": 1, "fire": 1, "bushfire": 1, "tornado": 2,
     "hurricane": 3, "flood": 4, "flooding": 4, "tsunami": 5, "explosion": 6, "volcano": 7,
 }
 _M3_MASK_RE = re.compile(
-    r"\b(earthquakes?|wildfires?|bushfires?|fires?|accidents?|storms?|landslides?|tornad(?:o|oes)|hurricanes?|flood(?:ing|s)?|tsunamis?|explosions?|volcan(?:o|oes|ic))\b",
+    r"\b(earthquakes?|seismic|aftershocks?|tremors?|wildfires?|bushfires?|fires?|burn(?:ed|ing|t|s)?|charred|flames?|smok(?:e|ing|y)|"
+    r"accidents?|storms?|landslides?|mudslides?|tornad(?:o|oes|ic)|hurricanes?|typhoons?|cyclones?|"
+    r"flood(?:ed|ing|s|waters?|plains?)?|inundat(?:ed|ing|ion)|tsunamis?|"
+    r"explosions?|explod(?:ed|ing|e|es)|explosives?|blasts?|detonations?|shockwaves?|craters?|"
+    r"volcan(?:o|oes|ic)|eruptions?|lava|ash(?:es)?|pyroclastic)\b",
     re.IGNORECASE,
 )
 _VQA_BOILER_RE = re.compile(r"\s*(?:Select all that apply\.|Answer with Yes or No\.)", re.IGNORECASE)
@@ -239,17 +243,23 @@ def _scan_disaster_m3_records(root: Path, text_source_mode: str = "annotated_rep
         img_p = img_base / rel
         if not valid_image_file(img_p):
             raise ValueError(f"Missing or undecodable benchmark image: {img_p}")
-        rep_body = re.sub(r"^DISASTER:[^\n\r]*[\n\r]*", "", raw_rep, flags=re.IGNORECASE)
+        rep_body = re.sub(r"^\s*DISASTER:[^\n\r]*[\n\r]*", "", raw_rep, flags=re.IGNORECASE | re.MULTILINE)
         adv_body = advice_by_img.get(str(r.get("post_image_path", "")).replace("\\", "/"), "")
         txt = _M3_MASK_RE.sub("hazard event", " ".join(f"{rep_body} {adv_body}".split()))
         partition_digest = sha256_bytes(txt.strip().encode("utf8"))
+        shared_prompt = False
         if text_source_mode == "pre_annotation_only":
-            raw_pre = str(r.get("pre_caption") or r.get("prompt") or "")
-            if not raw_pre.strip():
+            pre_cap = str(r.get("pre_caption") or "").strip()
+            raw_pre = pre_cap or str(r.get("prompt") or "").strip()
+            if not raw_pre:
                 raise ValueError(f"pre_annotation_only requires a pre_caption or prompt for {rel}")
+            shared_prompt = not bool(pre_cap)
             txt = _M3_MASK_RE.sub("hazard event", " ".join(raw_pre.split()))
-        pre_gid = str(r.get("pre_image_path", rel)).replace("\\", "/")
-        records.append({"uid": f"m3:{rel}", "group_id": pre_gid, "partition_text_sha256": partition_digest, "label": cls_idx, "text": txt, "image": img_p, "image_rel": rel})
+        pre_gid = str(r.get("event") or r.get("disaster_event") or r.get("event_id") or r.get("pre_image_path", rel)).replace("\\", "/")
+        records.append({
+            "uid": f"m3:{rel}", "group_id": pre_gid, "partition_text_sha256": partition_digest,
+            "shared_instruction_prompt": shared_prompt, "label": cls_idx, "text": txt, "image": img_p, "image_rel": rel,
+        })
     return records
 
 
@@ -293,6 +303,7 @@ def load_benchmark_contracts(
     if ds_key == "scienceqa_mm8":
         return build_p1_p4_contracts(
             dataset_name="scienceqa_mm8", raw_records=scan_scienceqa_mm8_records(images_dir), class_names=SCIENCEQA_CLASSES,
-            orig_prompts=SCIENCEQA_ORIG_PROMPTS, unseen_prompts=SCIENCEQA_UNSEEN_PROMPTS, protocol=protocol, allow_test=allow_test, seed=seed, **kw_ext,
+            orig_prompts=SCIENCEQA_ORIG_PROMPTS, unseen_prompts=SCIENCEQA_UNSEEN_PROMPTS, protocol=protocol, allow_test=allow_test,
+            seed=seed, preserve_official_splits=True, **kw_ext,
         )
     raise ValueError(f"Unsupported dataset={dataset_name!r}")

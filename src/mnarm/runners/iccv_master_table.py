@@ -35,32 +35,54 @@ def _verify_protocol_json(
     return res
 
 
-def _four_proto_cell(
-    proto_records: dict[str, dict[str, Any]], arm: str, reg: str, metric: str = "macro_f1", *, stream_ok: bool = True,
+def _proto_subset_cell(
+    proto_records: dict[str, dict[str, Any]], arm: str, reg: str, protos: tuple[str, ...],
+    metric: str = "macro_f1", *, stream_ok: bool = True,
 ) -> tuple[float | None, str, dict[str, str]]:
     p_vals: dict[str, float] = {}
-    for p in ("P1", "P2", "P3", "P4"):
+    for p in protos:
         rec = proto_records.get(p)
         if not rec:
             continue
         rg = rec.get("arms", {}).get(arm, {}).get("regimes", {}).get(reg)
         if not isinstance(rg, dict):
             continue
-        raw_v = rg.get("summary", {}).get("view3_mean_f1") if metric == "view3" else rg.get("paired", {}).get("macro_f1")
+        raw_v = rg.get("summary", {}).get("view3_mean_f1") if metric == "view3" else rg.get("paired", {}).get(metric)
         if raw_v is not None:
             p_vals[p] = float(raw_v) * 100.0
-    cov = f"{len(p_vals)}/4 protocol ({','.join(p_vals)})"
+    n_req = len(protos)
+    cov = f"{len(p_vals)}/{n_req} protocol ({','.join(p_vals)})"
     rids = {p: str((proto_records[p].get("provenance") or {}).get("run_id", "")) for p in p_vals}
-    valid = stream_ok and len(p_vals) == 4 and len(set(rids.values()) - {""}) == 4
-    return (round(sum(p_vals.values()) / 4.0, 4) if valid else None), cov, (rids if valid else {})
+    valid = stream_ok and len(p_vals) == n_req and len(set(rids.values()) - {""}) == n_req
+    return (round(sum(p_vals.values()) / float(n_req), 4) if valid else None), cov, (rids if valid else {})
+
+
+def _four_proto_cell(
+    proto_records: dict[str, dict[str, Any]], arm: str, reg: str, metric: str = "macro_f1", *, stream_ok: bool = True,
+) -> tuple[float | None, str, dict[str, str]]:
+    return _proto_subset_cell(proto_records, arm, reg, ("P1", "P2", "P3", "P4"), metric, stream_ok=stream_ok)
+
+
+def _row_recipe_sig(proto_records: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    rec = next(iter(proto_records.values()))
+    cfg, pv = rec.get("config", {}), rec.get("provenance") or {}
+    return {
+        "git_commit": pv.get("git_commit"),
+        "code_tree_sha256": pv.get("code_tree_sha256"),
+        "turbo_kernels": pv.get("turbo_kernels", False),
+        "amp_dtype": pv.get("amp_dtype"),
+        "seed": cfg.get("seed"),
+        "mnar_missing_rate": round(float(cfg.get("mnar_missing_rate", 1.0)), 8),
+        "text_source_mode": str(cfg.get("text_source_mode", "annotated_report")),
+    }
 
 
 def _extract_group_stats(
     sdir: Path, ds: str, bb: str, sp: str, fname: str, unv_out: list[str],
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     p_jsons = [(p, sdir / f"{bb}_{p.lower()}" / fname) for p in ("P1", "P2", "P3", "P4") if (sdir / f"{bb}_{p.lower()}" / fname).is_file()]
     if not p_jsons:
-        return None
+        return None, None
     proto_records: dict[str, dict[str, Any]] = {}
     per_proto: dict[str, Any] = {}
     ledger: dict[str, dict[str, Any]] = {}
@@ -89,7 +111,7 @@ def _extract_group_stats(
             for arm_k, arec in res.get("arms", {}).items()
         }
     if not proto_records:
-        return None
+        return None, None
 
     mismatches = comparison_mismatches(proto_records.values())
     stream_ok = not mismatches
@@ -112,10 +134,11 @@ def _extract_group_stats(
                 partial_methods.add(f"{arm}:{rg}={cov_m.split()[0]}")
 
     present_merge = [m for m in ALL_MERGE_METHODS if any(m in proto_records[p].get("arms", {}) for p in proto_records)]
-    def _pool(rg: str, metric: str = "macro_f1") -> float | None:
-        if not (files_4 and stream_ok and present_merge):
+
+    def _pool(rg: str, metric: str = "macro_f1", protos: tuple[str, ...] = ("P1", "P2", "P3", "P4")) -> float | None:
+        if not (stream_ok and present_merge and all(p in proto_records for p in protos)):
             return None
-        vals_m = [_four_proto_cell(proto_records, m, rg, metric, stream_ok=stream_ok)[0] for m in present_merge]
+        vals_m = [_proto_subset_cell(proto_records, m, rg, protos, metric, stream_ok=stream_ok)[0] for m in present_merge]
         return round(sum(vals_m) / len(vals_m), 4) if all(v is not None for v in vals_m) else None
 
     wins: dict[str, int] | None = None
@@ -143,8 +166,9 @@ def _extract_group_stats(
     if files_4 and not is_complete_4:
         tag = ("different " + ", ".join(mismatches)) if mismatches else f"partial: {','.join(sorted(partial_methods)[:4])}"
         cov = f"4/4 files ({','.join(p_list)}; {tag})"
-    return {
+    row = {
         "dataset": ds, "backbone": bb, "n_protocols": len(p_list), "coverage": cov,
+        "n_merge_methods": len(present_merge), "full_merge_suite": len(present_merge) == len(ALL_MERGE_METHODS),
         "files_complete_4_protocols": files_4, "is_complete_4_protocols": is_complete_4,
         "stream_homogeneous": stream_ok, "mismatched_fields": mismatches, "partial_methods": sorted(partial_methods),
         "per_protocol": per_proto, "per_method_p1_p4": per_method_p1_p4,
@@ -152,61 +176,88 @@ def _extract_group_stats(
         "cell_provenance_ledger": ledger,
         "raw": _pool("raw"), "gr_clip": _pool("gr_clip"), "unlab_center": _pool("unlab_center"),
         "ncm": _pool("ncm"), "oas_lda": _pool("oas_lda"), "cal_bias": _pool("cal_bias"),
-        "css_ct": _pool("zero_mnar"), "v3_cal": _pool("cal_bias", "view3"), "v3_css": _pool("zero_mnar", "view3"),
+        "css_ct": _pool("zero_mnar"), "p12_css": _pool("zero_mnar", protos=("P1", "P2")),
+        "p34_css": _pool("zero_mnar", protos=("P3", "P4")), "v3_cal": _pool("cal_bias", "view3"), "v3_css": _pool("zero_mnar", "view3"),
         "wins": wins, "win_denominators": comparisons if wins else None, "tsvm_css": _ref("tsvm", "zero_mnar"),
         "seq_mm_ncm": _ref("seq_magmax", "ncm"), "lmnar_css": _ref("seq_lmnar", "zero_mnar"),
         "mg_clip": _ref("mg_clip", "raw"), "pal_rls": _ref("pal_rls", "raw"),
-        "joint_ncm": _ref("joint_oracle", "ncm"),
+        "joint_ncm": _ref("joint_oracle", "ncm"), "joint_css": _ref("joint_oracle", "zero_mnar"),
     }
+    return row, _row_recipe_sig(proto_records)
 
 
-def write_ecosystem_master_summary(out_root: Path) -> Path:
-    """Aggregate 4-dataset x 2-backbone x 4-protocol dev & test results into ICCV master tables."""
-    master_data: dict[str, Any] = {"dev": [], "test": [], "unverified_artifacts": []}
+def write_ecosystem_master_summary(out_root: Path, *, splits: tuple[str, ...] = ("dev", "test")) -> Path:
+    """Aggregate 4-dataset x 2-backbone x 4-protocol dev/test results into ICCV master tables."""
+    sel_splits = tuple(sp for sp in ("dev", "test") if sp in set(splits)) or ("dev",)
+    master_data: dict[str, Any] = {"dev": [], "test": [], "unverified_artifacts": [], "cross_row_mismatches": {}}
     for sp, fname in (("dev", "ICCV_PROTOCOL_RESULTS.json"), ("test", "ICCV_PROTOCOL_TEST_RESULTS.json")):
+        if sp not in sel_splits:
+            continue
+        sigs: list[dict[str, Any]] = []
         for ds in ("crisismmd", "dmd", "incidents_vqa", "disaster_m3"):
             for bb in ("clip_b16", "siglip_b16"):
                 bdir = "clip_same_bank" if bb == "clip_b16" else "siglip_same_bank"
                 sdir = (out_root / bdir) if (ds == "crisismmd" and (out_root / bdir).is_dir()) else (out_root / ds / bdir)
-                row = _extract_group_stats(sdir, ds, bb, sp, fname, master_data["unverified_artifacts"])
+                row, sig = _extract_group_stats(sdir, ds, bb, sp, fname, master_data["unverified_artifacts"])
                 if row is not None:
                     master_data[sp].append(row)
+                    if sig is not None:
+                        sigs.append(sig)
+        if len(sigs) >= 2:
+            keys = sorted(set().union(*(s.keys() for s in sigs)))
+            master_data["cross_row_mismatches"][sp] = [k for k in keys if any(s.get(k) != sigs[0].get(k) for s in sigs[1:])]
+        else:
+            master_data["cross_row_mismatches"][sp] = []
 
-    md_lines = ["# ICCV 4-Benchmark Multi-Altitude Ecosystem Master Summary (`CSS-CT` v4)\n"]
-    tex_lines = ["% Auto-generated 4-benchmark ICCV Master Booktabs Table", "\\begin{tabular}{lllrrrrrrrrrrrr}", "\\toprule", "Split / Dataset & Backbone & Coverage & Raw & +GR & +NCM & +OAS & +cal & **CSS-CT** & TSV+CSS & SeqMM+NCM & MG-CLIP & PAL-RLS & Joint+NCM \\\\", "\\midrule"]
+    md_lines = [
+        "# ICCV 4-Benchmark Multi-Altitude Ecosystem Master Summary (`CSS-CT` v4)\n",
+        "> Note: `P1/P2` (Delayed Completion) and `P3/P4` (Persistent MNAR) are shown separately alongside `All P1-P4`. "
+        "`Wins` counts dependent `(merger, protocol)` pairs on a single seed over one shared bank (descriptive count, not independent tests).\n",
+    ]
+    tex_blocks: list[str] = ["% Auto-generated 4-benchmark ICCV Master Booktabs Table (split-separated)"]
     for sp in ("test", "dev"):
         rows = master_data[sp]
-        if not rows:
+        if sp not in sel_splits or not rows:
             continue
         md_lines.append(f"## Split: `{sp}` ({'Confirmatory Frozen Test' if sp == 'test' else 'Validation Dev'})\n")
-        md_lines.append("| Dataset | Backbone | Coverage | Raw | +GR-CLIP | +NCM (0 D_cal) | +OAS-LDA (0 D_cal) | +cal (100% D_cal) | **CSS-CT (0 D_cal)** | 3-View (+cal -> CSS) | Wins (vs Raw / NCM / cal) | TSV+CSS | SeqMM+NCM | LMNAR+CSS | MG-CLIP | PAL-RLS | Joint+NCM |")
-        md_lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|")
+        x_mism = master_data["cross_row_mismatches"].get(sp) or []
+        if x_mism:
+            md_lines.append(f"> [WARN] Cross-row recipe differences in `{sp}`: `{', '.join(x_mism)}`.\n")
+        md_lines.append("| Dataset | Backbone | Coverage | Raw | +GR-CLIP | +NCM (0 D_cal) | +OAS-LDA (0 D_cal) | +cal (100% D_cal) | **CSS-CT (0 D_cal)** | P1/P2 CSS | P3/P4 CSS | 3-View (+cal -> CSS) | Wins (vs Raw / NCM / cal) | TSV+CSS | SeqMM+NCM | LMNAR+CSS | MG-CLIP | PAL-RLS | Joint+NCM | Joint+CSS |")
+        md_lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+        tex_sp = [
+            f"% Split: {sp}",
+            "\\begin{tabular}{lllrrrrrrrrrrrrrrr}",
+            "\\toprule",
+            "Dataset & Backbone & Coverage & Raw & +GR & +NCM & +OAS & +cal & **CSS-CT** & P1/P2 & P3/P4 & TSV+CSS & SeqMM+NCM & MG-CLIP & PAL-RLS & Joint+NCM & Joint+CSS \\\\",
+            "\\midrule",
+        ]
         for r in rows:
-            w = r["wins"]
-            den = r["win_denominators"]
+            w, den = r["wins"], r["win_denominators"]
             w_str = " · ".join(
-                (f"{w[k]}/{den[k]}" if den[k] else "--") +
-                (f" ({den[k]}/{w['tot']} pairs)" if den[k] < w["tot"] else "")
+                (f"{w[k]}/{den[k]}" if den[k] else "--") + (f" ({den[k]}/{w['tot']} pairs)" if den[k] < w["tot"] else "")
                 for k in ("raw", "ncm", "cal_bias")
             ) if den else "--"
             css_md = f"**{_fm(r['css_ct'])}**" if r["css_ct"] is not None else "--"
             v3_md = f"{_fm(r['v3_cal'])} -> **{_fm(r['v3_css'])}**" if r["v3_css"] is not None else "--"
             md_lines.append(
                 f"| `{r['dataset']}` | `{r['backbone']}` | {r['coverage']} | {_fm(r['raw'])} | {_fm(r['gr_clip'])} | {_fm(r['ncm'])} | {_fm(r['oas_lda'])} | {_fm(r['cal_bias'])} | {css_md} | "
-                f"{v3_md} | {w_str} | {_fm(r['tsvm_css'])} | {_fm(r['seq_mm_ncm'])} | {_fm(r['lmnar_css'])} | {_fm(r['mg_clip'])} | {_fm(r['pal_rls'])} | {_fm(r['joint_ncm'])} |"
+                f"{_fm(r['p12_css'])} | {_fm(r['p34_css'])} | {v3_md} | {w_str} | {_fm(r['tsvm_css'])} | {_fm(r['seq_mm_ncm'])} | {_fm(r['lmnar_css'])} | {_fm(r['mg_clip'])} | {_fm(r['pal_rls'])} | {_fm(r['joint_ncm'])} | {_fm(r['joint_css'])} |"
             )
             ds_tex, bb_tex, cov_tex = r["dataset"].replace("_", "\\_"), r["backbone"].replace("_", "\\_"), r["coverage"].replace("_", "\\_")
             css_tex = f"\\textbf{{{_fm(r['css_ct'])}}}" if r["css_ct"] is not None else "--"
-            tex_lines.append(
-                f"{sp}:\\texttt{{{ds_tex}}} & \\texttt{{{bb_tex}}} & {cov_tex} & {_fm(r['raw'])} & {_fm(r['gr_clip'])} & {_fm(r['ncm'])} & {_fm(r['oas_lda'])} & {_fm(r['cal_bias'])} & {css_tex} & {_fm(r['tsvm_css'])} & {_fm(r['seq_mm_ncm'])} & {_fm(r['mg_clip'])} & {_fm(r['pal_rls'])} & {_fm(r['joint_ncm'])} \\\\"
+            tex_sp.append(
+                f"\\texttt{{{ds_tex}}} & \\texttt{{{bb_tex}}} & {cov_tex} & {_fm(r['raw'])} & {_fm(r['gr_clip'])} & {_fm(r['ncm'])} & {_fm(r['oas_lda'])} & {_fm(r['cal_bias'])} & {css_tex} & {_fm(r['p12_css'])} & {_fm(r['p34_css'])} & {_fm(r['tsvm_css'])} & {_fm(r['seq_mm_ncm'])} & {_fm(r['mg_clip'])} & {_fm(r['pal_rls'])} & {_fm(r['joint_ncm'])} & {_fm(r['joint_css'])} \\\\"
             )
+        tex_sp.extend(["\\bottomrule", "\\end{tabular}", ""])
+        (out_root / f"ICCV_ECOSYSTEM_MASTER_TABLE_{sp.upper()}.tex").write_text("\n".join(tex_sp), encoding="utf8")
+        tex_blocks.extend(tex_sp)
         md_lines.append("")
-    tex_lines.extend(["\\bottomrule", "\\end{tabular}", ""])
     md_text = "\n".join(md_lines) + "\n"
     if "$" in md_text:
         raise AssertionError("Forbidden dollar character detected in ICCV_ECOSYSTEM_MASTER_SUMMARY.md")
     md_path = out_root / "ICCV_ECOSYSTEM_MASTER_SUMMARY.md"
     md_path.write_text(md_text, encoding="utf8")
-    (out_root / "ICCV_ECOSYSTEM_MASTER_TABLE.tex").write_text("\n".join(tex_lines), encoding="utf8")
+    (out_root / "ICCV_ECOSYSTEM_MASTER_TABLE.tex").write_text("\n".join(tex_blocks), encoding="utf8")
     write_json_atomic(out_root / "ICCV_ECOSYSTEM_MASTER_RESULTS.json", master_data)
     return md_path

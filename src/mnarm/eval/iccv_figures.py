@@ -115,7 +115,8 @@ def _plot_mnar_hubness(backbone: str, anchor_name: str, anchor: dict[str, Any], 
             ax1.annotate(lbl, (x, y), xytext=(4, 3), textcoords="offset points", fontsize=7.5)
         gini = pr.get("excess_gini")
         ece = pr.get("ece")
-        if gini is not None and ece is not None:
+        # Exclude pal_rls:raw from temperature-1 softmax ECE panel (uncalibrated [0,1] ridge regression output).
+        if gini is not None and ece is not None and not (arm == "pal_rls" and reg == "raw"):
             ax2.scatter([gini], [ece], marker=mk, s=95 if reg == "zero_mnar" else 65, color=col, edgecolors="white", linewidths=0.6, zorder=4)
             ax2.annotate(lbl, (gini, ece), xytext=(4, 3), textcoords="offset points", fontsize=7.5)
 
@@ -130,7 +131,7 @@ def _plot_mnar_hubness(backbone: str, anchor_name: str, anchor: dict[str, Any], 
     ax2.axvline(0.0, color="#888888", linestyle="--", linewidth=1.0)
     ax2.set_xlabel("Excess Prediction Gini (Sato Hubness Concentration)")
     ax2.set_ylabel("Expected Calibration Error (ECE)")
-    ax2.set_title(f"{backbone} ({anchor_name}): Hubness Reduction & Calibration")
+    ax2.set_title(f"{backbone} ({anchor_name}): Hubness & Softmax Calibration (excl. ridge PAL-RLS)")
     return _save_pair(fig, fig_dir / f"fig2_mnar_pathology_hubness_{backbone}")
 
 
@@ -191,14 +192,17 @@ def _plot_ablation_bootstrap(backbone: str, anchor_name: str, anchor: dict[str, 
         pts = [boot[k]["delta_macro_f1"] * 100.0 for k in b_keys]
         lo_err = [max(0.0, boot[k]["delta_macro_f1"] * 100.0 - boot[k]["ci95_low"] * 100.0) for k in b_keys]
         hi_err = [max(0.0, boot[k]["ci95_high"] * 100.0 - boot[k]["delta_macro_f1"] * 100.0) for k in b_keys]
-        cols = ["#0072B2" if boot[k]["ci95_low"] > 0.0 else "#666666" for k in b_keys]
+        cols = [
+            "#0072B2" if (boot[k]["p_value_holm"] < 0.05 if "p_value_holm" in boot[k] else boot[k]["ci95_low"] > 0.0) else "#666666"
+            for k in b_keys
+        ]
         for idx, (pt, le, he, col) in enumerate(zip(pts, lo_err, hi_err, cols)):
             ax2.errorbar([pt], [idx], xerr=[[le], [he]], fmt="o", color=col, ecolor=col, elinewidth=2.0, capsize=3.5)
         ax2.axvline(0.0, color="#D55E00", linestyle="--", linewidth=1.2)
         ax2.set_yticks(ys)
         ax2.set_yticklabels([k.replace("tsvm:zero_mnar_vs_", "vs ") for k in b_keys], fontsize=8.5)
         ax2.invert_yaxis()
-        ax2.set_xlabel("Paired Macro-F1 Gain (pts, 95% Bootstrap CI)")
+        ax2.set_xlabel("Paired Macro-F1 Gain (pts, 95% Bootstrap CI; blue = Holm p < 0.05)")
         ax2.set_title(f"{backbone} ({anchor_name}): Paired Bootstrap vs SOTA")
     return _save_pair(fig, fig_dir / f"fig4_ablation_bootstrap_{backbone}")
 

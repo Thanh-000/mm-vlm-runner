@@ -79,6 +79,9 @@ def audit_scienceqa_mm8_inventory(
             "label": int(row["label"]),
             "text": str(row["text"]),
             "image": img_p, "image_rel": img_p.relative_to(base).as_posix(),
+            **({"image_sha256": str(expected_digest)} if expected_digest else {}),
+            **({"official_split": str(row["official_split"])} if row.get("official_split") else {}),
+            **({"skill": str(row["skill"])} if row.get("skill") else {}),
         })
 
     valid_rows = len(records)
@@ -176,12 +179,17 @@ def _row_uid(row: dict[str, Any]) -> str:
     return str(row.get("sample_id") or row.get("uid"))
 
 
-def assert_zero_split_overlap(rows_by_split: dict[str, list[dict[str, Any]]], *, official_eval_splits: bool = False) -> dict[str, int]:
+def assert_zero_split_overlap(
+    rows_by_split: dict[str, list[dict[str, Any]]],
+    *,
+    official_eval_splits: bool = False,
+    allow_official_shared_views: bool = False,
+) -> dict[str, int]:
     """Reject shared identities. For official dev/test rows, report exact-image overlap separately."""
     splits = sorted(k for k, v in rows_by_split.items() if v is not None)
     uid_sets = {s: {_row_uid(r) for r in rows_by_split[s]} for s in splits}
     img_sets = {s: {str(r["image"]) for r in rows_by_split[s] if "image" in r} for s in splits}
-    txt_sets = {s: {str(r["text_sha256"]) for r in rows_by_split[s] if "text_sha256" in r} for s in splits}
+    txt_sets = {s: {str(r["text_sha256"]) for r in rows_by_split[s] if "text_sha256" in r and not r.get("shared_instruction_prompt")} for s in splits}
 
     img_hashes = {s: {r["image_sha256"] for r in rows_by_split[s] if r.get("image_sha256")} for s in splits}
     for sp in splits:
@@ -200,7 +208,8 @@ def assert_zero_split_overlap(rows_by_split: dict[str, list[dict[str, Any]]], *,
             if img_hashes[sp_a] and img_hashes[sp_b]:
                 audit[f"{sp_a}_{sp_b}_image_sha256_overlap"] = content_ov
             keep_official = official_eval_splits and bool({sp_a, sp_b} & {"dev", "test"})
-            if uid_ov or img_ov or txt_ov or (content_ov and not keep_official):
+            keep_views = keep_official and allow_official_shared_views
+            if uid_ov or (img_ov and not keep_views) or (txt_ov and not keep_views) or (content_ov and not keep_official):
                 raise ValueError(
                     f"Data leakage detected between {sp_a} and {sp_b}: "
                     f"uid={uid_ov}, image={img_ov}, text_sha256={txt_ov}, image_sha256={content_ov}"

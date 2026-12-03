@@ -43,6 +43,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             REPO_BRANCH = "main"  # @param {{type:"string"}}
             PART_TAG = {part_tag!r}  # @param {{type:"string"}}
             CONFIRM_FREEZE_TEST = False  # @param {{type:"boolean"}}
+            TEXT_SOURCE_MODE = "annotated_report"  # @param ["annotated_report", "pre_annotation_only"]
             SEEDS = {default_seeds!r}  # @param {{type:"string"}}
             CLASS_ORDER_MODE = "coupled"  # @param ["coupled", "fixed_11"]
             FIXED_ORDER_CORE_ONLY = False  # @param {{type:"boolean"}}
@@ -323,8 +324,9 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 print("[READY] scienceqa_mm8:", sqa_d, sqa_inv["valid_rows"], flush=True)
 
             hf_fut.result(); hf_pool.shutdown(wait=True)
+            eff_txt_mode = str(globals().get("TEXT_SOURCE_MODE", "annotated_report")).strip() or "annotated_report"
             for ds_name, (sp, ip) in DATASET_PATHS.items():
-                chk = load_benchmark_contracts(ds_name, sp, ip, "P4", allow_test=bool(CONFIRM_FREEZE_TEST), seed=11)
+                chk = load_benchmark_contracts(ds_name, sp, ip, "P4", allow_test=bool(CONFIRM_FREEZE_TEST), seed=11, text_source_mode=eff_txt_mode)
                 n_tr = sum(len(s["fit"]) for s in chk["stages"]) + len(chk["stages"][-1]["calibration_latest_views"])
                 print(f"[VERIFIED] {ds_name}: train+cal={n_tr} dev={len(chk['dev'])} test={len(chk['test']) if chk.get('test') else 0}", flush=True)
             """,
@@ -399,10 +401,11 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 out_p = SUPP_OUT / out_dir_sub
                 out_p.mkdir(parents=True, exist_ok=True)
                 log_p = out_p / ("job_" + "_".join(protos).lower() + ".log")
+                eff_txt_mode = str(globals().get("TEXT_SOURCE_MODE", "annotated_report")).strip() or "annotated_report"
                 cmd = [
                     sys.executable, "-u", "-m", "mnarm.runners.iccv_same_bank",
                     "--config", str(CODE_DIR / cfg_rel), "--seq-inputs", str(seq_p), "--images", str(img_p),
-                    "--out", str(out_p), "--protocols", *protos, *extra_flags,
+                    "--out", str(out_p), "--protocols", *protos, "--text-source-mode", eff_txt_mode, *extra_flags,
                 ]
                 if CONFIRM_FREEZE_TEST:
                     cmd.append("--confirm-freeze")
@@ -440,12 +443,13 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             run_env["MNARM_ACTIVE_SLOTS"] = str(max_slots)
             budget_gib = max(15.0, vram_gib * (0.82 if vram_gib >= 36.0 else 0.85))
 
-            vram_tbl = {
+            shard_w_tbl = {
                 "clip_b32": {"crisismmd": 10.5, "scienceqa_mm8": 9.0, "dmd": 7.5, "disaster_m3": 6.0, "incidents_vqa": 4.5},
                 "clip_b16": {"crisismmd": 15.0, "scienceqa_mm8": 13.5, "dmd": 11.5, "disaster_m3": 9.5, "incidents_vqa": 6.5},
                 "siglip_b16": {"crisismmd": 15.8, "scienceqa_mm8": 14.2, "dmd": 12.2, "disaster_m3": 10.0, "incidents_vqa": 7.0},
                 "clip_l14": {"crisismmd": 20.5, "scienceqa_mm8": 18.5, "dmd": 16.5, "disaster_m3": 13.5, "incidents_vqa": 10.0},
-            } if vram_gib >= 36.0 else {
+            }
+            vram_tbl = shard_w_tbl if vram_gib >= 36.0 else {
                 "clip_b32": {"crisismmd": 6.5, "scienceqa_mm8": 5.8, "dmd": 5.2, "disaster_m3": 4.8, "incidents_vqa": 4.5},
                 "clip_b16": {"crisismmd": 8.5, "scienceqa_mm8": 7.5, "dmd": 6.8, "disaster_m3": 6.0, "incidents_vqa": 5.5},
                 "siglip_b16": {"crisismmd": 9.0, "scienceqa_mm8": 8.0, "dmd": 7.2, "disaster_m3": 6.4, "incidents_vqa": 6.0},
@@ -479,10 +483,11 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     return False
                 c_ord = int(seed_val if cls_seed is None else cls_seed)
                 sp_d, ip_d = DATASET_PATHS[ds_n]
-                hk = (ds_n, pr, int(seed_val), c_ord, round(float(mnar_r), 8), bool(CONFIRM_FREEZE_TEST))
+                eff_txt_mode = str(globals().get("TEXT_SOURCE_MODE", "annotated_report")).strip() or "annotated_report"
+                hk = (ds_n, pr, int(seed_val), c_ord, round(float(mnar_r), 8), eff_txt_mode, bool(CONFIRM_FREEZE_TEST))
                 if hk not in hashes_cache:
-                    hashes_cache[hk] = load_benchmark_contracts(ds_n, sp_d, ip_d, pr, allow_test=bool(CONFIRM_FREEZE_TEST), seed=int(seed_val), split_seed=11, class_order_seed=c_ord, mnar_missing_rate=float(mnar_r))["hashes"]
-                exp_cfg = {**raw_cfg, "protocol": pr, "revision": raw_cfg.get("revision"), "seed": int(seed_val), "split_seed": 11, "class_order_seed": c_ord, "mnar_missing_rate": float(mnar_r), **({"arms_subset": arms_sub} if arms_sub else {})}
+                    hashes_cache[hk] = load_benchmark_contracts(ds_n, sp_d, ip_d, pr, allow_test=bool(CONFIRM_FREEZE_TEST), seed=int(seed_val), split_seed=11, class_order_seed=c_ord, mnar_missing_rate=float(mnar_r), text_source_mode=eff_txt_mode)["hashes"]
+                exp_cfg = {**raw_cfg, "protocol": pr, "revision": raw_cfg.get("revision"), "seed": int(seed_val), "split_seed": 11, "class_order_seed": c_ord, "mnar_missing_rate": float(mnar_r), "text_source_mode": eff_txt_mode, **({"arms_subset": arms_sub} if arms_sub else {})}
                 if not _LIVE_COMMIT_BOX:
                     _LIVE_COMMIT_BOX.append(_git_metadata(CODE_DIR)["git_commit"])
                 live_c = _LIVE_COMMIT_BOX[0]
@@ -542,9 +547,13 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             if sh_tot < 1 or sh_idx < 1 or sh_idx > sh_tot:
                 raise ValueError(f"SHARD_SPLIT must be k/n with 1<=k<=n, got {sh_str!r}")
             if sh_tot > 1:
-                sorted_groups = sorted(raw_groups, key=lambda g: (-len(g[6]), -float(g[8]), g[0]))
+                def _shard_sort_key(g):
+                    bb_k = g[5]
+                    ds_k = next((d for d in ("crisismmd", "scienceqa_mm8", "dmd", "disaster_m3", "incidents_vqa") if d in g[0]), "dmd")
+                    return (-len(g[6]), -float(shard_w_tbl.get(bb_k, {}).get(ds_k, 10.0)), g[0])
+                sorted_groups = sorted(raw_groups, key=_shard_sort_key)
                 sel_groups = [g for gi, g in enumerate(sorted_groups) if (gi % sh_tot) == (sh_idx - 1)]
-                print(f"[SHARD {sh_idx}/{sh_tot}] Selected {len(sel_groups)}/{len(raw_groups)} compute-balanced groups", flush=True)
+                print(f"[SHARD {sh_idx}/{sh_tot}] Selected {len(sel_groups)}/{len(raw_groups)} hardware-invariant compute-balanced groups", flush=True)
             else:
                 sel_groups = raw_groups
             for g_spec in sel_groups:

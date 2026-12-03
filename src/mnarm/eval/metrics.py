@@ -227,7 +227,7 @@ def _batch_macro_f1(flat_idx: torch.Tensor, idx_c: torch.Tensor, k: int) -> torc
     return torch.where(den > 0, 2.0 * cm.diagonal(dim1=1, dim2=2) / den.clamp_min(1.0), 0.0).mean(dim=1)
 
 
-def _summarize_boot(point_diff: float, boot_parts: list[torch.Tensor], n_resamples: int) -> dict[str, Any]:
+def _summarize_boot(point_diff: float, boot_parts: list[torch.Tensor], n_resamples: int, estimand: str = "fixed_trained_models_row_resample") -> dict[str, Any]:
     boot_t = torch.cat(boot_parts, dim=0).sort().values if boot_parts else torch.zeros(0, dtype=torch.float64)
     ci_lo = float(torch.quantile(boot_t, 0.025).item())
     ci_hi = float(torch.quantile(boot_t, 0.975).item())
@@ -236,31 +236,57 @@ def _summarize_boot(point_diff: float, boot_parts: list[torch.Tensor], n_resampl
     return {
         "delta_macro_f1": float(point_diff), "ci95_low": ci_lo, "ci95_high": ci_hi,
         "p_value": min(1.0, 2.0 * min(p_pos, p_neg)), "n_resamples": int(n_resamples),
-        "estimand": "fixed_trained_models_row_resample",
+        "estimand": estimand,
     }
+
+
+def _cluster_group_cm(flat_idx: torch.Tensor, k: int, cluster_ids: list[str]) -> torch.Tensor:
+    cl_map: dict[str, int] = {}
+    rows_t = torch.tensor([cl_map.setdefault(str(cid), len(cl_map)) for cid in cluster_ids], dtype=torch.long)
+    cm_cl = torch.zeros((len(cl_map), k * k), dtype=torch.int64)
+    return cm_cl.index_put_((rows_t, flat_idx), torch.ones_like(flat_idx, dtype=torch.int64), accumulate=True)
+
+
+def _batch_cluster_macro_f1(cm_cl: torch.Tensor, idx_c: torch.Tensor, k: int) -> torch.Tensor:
+    cm = cm_cl[idx_c].sum(dim=1).view(idx_c.shape[0], k, k).double()
+    den = cm.sum(dim=1) + cm.sum(dim=2)
+    return torch.where(den > 0, 2.0 * cm.diagonal(dim1=1, dim2=2) / den.clamp_min(1.0), 0.0).mean(dim=1)
+
+
+def _run_boot_f1(flats: list[torch.Tensor], k: int, n: int, n_resamples: int, seed: int, cluster_ids: list[str] | None, combine) -> tuple[list[torch.Tensor], str]:
+    use_cl = cluster_ids is not None and len(cluster_ids) == n and len(set(cluster_ids)) < n
+    gen, parts, n_res = torch.Generator().manual_seed(int(seed)), [], int(n_resamples)
+    if use_cl:
+        assert cluster_ids is not None
+        cms = [_cluster_group_cm(fl, k, cluster_ids) for fl in flats]
+        n_cl = int(cms[0].shape[0])
+        for start in range(0, n_res, 250):
+            idx_c = torch.randint(0, n_cl, (min(250, n_res - start), n_cl), generator=gen)
+            parts.append(combine([_batch_cluster_macro_f1(cm, idx_c, k) for cm in cms]))
+        return parts, "fixed_trained_models_cluster_resample"
+    for start in range(0, n_res, 250):
+        idx_c = torch.randint(0, n, (min(250, n_res - start), n), generator=gen)
+        parts.append(combine([_batch_macro_f1(fl, idx_c, k) for fl in flats]))
+    return parts, "fixed_trained_models_row_resample"
 
 
 def paired_bootstrap_diff(
     logits_a: torch.Tensor, logits_b: torch.Tensor, labels: torch.Tensor, classes: list[int],
-    n_resamples: int = 1000, seed: int = 11,
+    n_resamples: int = 10000, seed: int = 11, cluster_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Paired bootstrap 95% CI and two-sided p-value for Macro-F1 difference (A minus B)."""
+    """Paired bootstrap 95% CI and two-sided p-value for Macro-F1 difference (A minus B; cluster-aware when clusters repeat)."""
     cls_map, k = {int(c): i for i, c in enumerate(classes)}, len(classes)
     y_loc = torch.tensor([cls_map[int(v)] for v in labels.detach().cpu().tolist()], dtype=torch.long)
     pa, pb = logits_a.detach().cpu().argmax(dim=-1), logits_b.detach().cpu().argmax(dim=-1)
     idx_all, n = list(range(k)), int(y_loc.shape[0])
     pt = lambda p: _macro_f1_from_cm(torch.bincount(k * y_loc + p, minlength=k * k).reshape(k, k), idx_all)
-    flat_a, flat_b = k * y_loc + pa, k * y_loc + pb
-    gen, boot_parts, n_res = torch.Generator().manual_seed(int(seed)), [], int(n_resamples)
-    for start in range(0, n_res, 250):
-        idx_c = torch.stack([torch.randint(0, n, (n,), generator=gen) for _ in range(min(250, n_res - start))], dim=0)
-        boot_parts.append(_batch_macro_f1(flat_a, idx_c, k) - _batch_macro_f1(flat_b, idx_c, k))
-    return _summarize_boot(pt(pa) - pt(pb), boot_parts, n_resamples)
+    parts, est = _run_boot_f1([k * y_loc + pa, k * y_loc + pb], k, n, n_resamples, seed, cluster_ids, lambda vs: vs[0] - vs[1])
+    return _summarize_boot(pt(pa) - pt(pb), parts, n_resamples, est)
 
 
 def paired_bootstrap_interaction_diff(
     logits_a1: torch.Tensor, logits_a0: torch.Tensor, logits_b1: torch.Tensor, logits_b0: torch.Tensor,
-    labels: torch.Tensor, classes: list[int], n_resamples: int = 1000, seed: int = 11,
+    labels: torch.Tensor, classes: list[int], n_resamples: int = 10000, seed: int = 11, cluster_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Paired bootstrap CI for interaction DiD: (F1(A1)-F1(A0)) - (F1(B1)-F1(B0))."""
     cls_map, k = {int(c): i for i, c in enumerate(classes)}, len(classes)
@@ -269,14 +295,8 @@ def paired_bootstrap_interaction_diff(
     idx_all, n = list(range(k)), int(y_loc.shape[0])
     pt = lambda p: _macro_f1_from_cm(torch.bincount(k * y_loc + p, minlength=k * k).reshape(k, k), idx_all)
     point_did = (pt(preds[0]) - pt(preds[1])) - (pt(preds[2]) - pt(preds[3]))
-    flats = [k * y_loc + p for p in preds]
-    gen, boot_parts, n_res = torch.Generator().manual_seed(int(seed)), [], int(n_resamples)
-    for start in range(0, n_res, 250):
-        idx_c = torch.stack([torch.randint(0, n, (n,), generator=gen) for _ in range(min(250, n_res - start))], dim=0)
-        d_a = _batch_macro_f1(flats[0], idx_c, k) - _batch_macro_f1(flats[1], idx_c, k)
-        d_b = _batch_macro_f1(flats[2], idx_c, k) - _batch_macro_f1(flats[3], idx_c, k)
-        boot_parts.append(d_a - d_b)
-    return _summarize_boot(point_did, boot_parts, n_resamples)
+    parts, est = _run_boot_f1([k * y_loc + p for p in preds], k, n, n_resamples, seed, cluster_ids, lambda vs: (vs[0] - vs[1]) - (vs[2] - vs[3]))
+    return _summarize_boot(point_did, parts, n_resamples, est)
 
 
 def holm_bonferroni_adjust(boot_map: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
@@ -295,14 +315,25 @@ def holm_bonferroni_adjust(boot_map: dict[str, dict[str, float]]) -> dict[str, d
 
 
 def eval_retrieval_r1(feats_t: torch.Tensor, feats_i: torch.Tensor) -> dict[str, float]:
-    """Compute exact zero-shot cross-modal Recall@1 (I->T and T->I) on paired L2 embeddings."""
+    """Compute multi-positive duplicate-safe cross-modal Recall@1 (I->T and T->I) plus strict diagonal diagnostics."""
     if feats_t.shape[0] == 0 or feats_t.shape[0] != feats_i.shape[0]:
         return {"i2t_r1": 0.0, "t2i_r1": 0.0}
     ut = torch.nn.functional.normalize(feats_t.detach().cpu().float(), dim=-1)
     ui = torch.nn.functional.normalize(feats_i.detach().cpu().float(), dim=-1)
     sim = ui @ ut.T
     diag_idx = torch.arange(sim.shape[0])
-    i2t_r1 = float((sim.argmax(dim=1) == diag_idx).float().mean().item())
-    t2i_r1 = float((sim.argmax(dim=0) == diag_idx).float().mean().item())
-    return {"i2t_r1": i2t_r1, "t2i_r1": t2i_r1}
+    top_t = sim.argmax(dim=1)
+    top_i = sim.argmax(dim=0)
+    # Any caption paired with an identical image embedding (cos >= 1 - 1e-6) is a valid I->T positive (and vice versa).
+    same_i = (ui @ ui.T) >= (1.0 - 1e-6)
+    same_t = (ut @ ut.T) >= (1.0 - 1e-6)
+    valid = same_i | same_t
+    i2t_r1 = float(valid[diag_idx, top_t].float().mean().item())
+    t2i_r1 = float(valid[diag_idx, top_i].float().mean().item())
+    return {
+        "i2t_r1": i2t_r1,
+        "t2i_r1": t2i_r1,
+        "i2t_r1_strict_diag": float((top_t == diag_idx).float().mean().item()),
+        "t2i_r1_strict_diag": float((top_i == diag_idx).float().mean().item()),
+    }
 

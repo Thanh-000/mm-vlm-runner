@@ -78,6 +78,7 @@ def build() -> None:
             REPO_GIT_URL = {DEFAULT_GIT_URL!r}  # @param {{type:"string"}}
             REPO_BRANCH = "main"  # @param {{type:"string"}}
             CONFIRM_FREEZE_TEST = False  # @param {{type:"boolean"}}
+            TEXT_SOURCE_MODE = "annotated_report"  # @param ["annotated_report", "pre_annotation_only"]
             RUN_CRISISMMD = True  # @param {{type:"boolean"}}
             RUN_DMD = True  # @param {{type:"boolean"}}
             RUN_INCIDENTS_VQA = True  # @param {{type:"boolean"}}
@@ -417,8 +418,9 @@ def build() -> None:
 
             hf_fut.result()
             hf_pool.shutdown(wait=True)
+            eff_txt_mode = str(globals().get("TEXT_SOURCE_MODE", "annotated_report")).strip() or "annotated_report"
             for ds_name, (seq_p, img_p) in DATASET_PATHS.items():
-                chk = load_benchmark_contracts(ds_name, seq_p, img_p, "P4", allow_test=bool(CONFIRM_FREEZE_TEST), seed=11)
+                chk = load_benchmark_contracts(ds_name, seq_p, img_p, "P4", allow_test=bool(CONFIRM_FREEZE_TEST), seed=11, text_source_mode=eff_txt_mode)
                 n_tr = sum(len(s["fit"]) for s in chk["stages"]) + len(chk["stages"][-1]["calibration_latest_views"])
                 n_dv, n_ts = len(chk["dev"]), (len(chk["test"]) if chk.get("test") else 0)
                 print(f"[FULL-DATASET VERIFIED] {{ds_name}}: train+cal={{n_tr}} dev={{n_dv}} test={{n_ts}} lookup_total={{len(chk['lookup'])}}", flush=True)
@@ -482,12 +484,14 @@ def build() -> None:
                 p_args = list(protos_list or sel_protos)
                 log_suffix = ("_" + "_".join(p_args).lower()) if skip_suite else ""
                 log_path = OUT_DIR / (out_sub.replace("/", "_") + log_suffix + ".log")
+                eff_txt_mode = str(globals().get("TEXT_SOURCE_MODE", "annotated_report")).strip() or "annotated_report"
                 cmd = [
                     sys.executable, "-u", "-m", "mnarm.runners.iccv_same_bank",
                     "--config", str(CODE_DIR / cfg_rel),
                     "--seq-inputs", str(seq_p), "--images", str(img_p),
                     "--out", str(out_path), "--protocols", *p_args,
                     "--seed", "11", "--split-seed", "11", "--class-order-seed", "11",
+                    "--text-source-mode", eff_txt_mode,
                 ]
                 if CONFIRM_FREEZE_TEST:
                     cmd.append("--confirm-freeze")
@@ -622,7 +626,7 @@ def build() -> None:
                                     g_meta = group_meta[k_grp]
                                     if g_meta["split"]:
                                         _run_job(f"{g_meta['tag']}:SUMMARY", g_meta["cfg"], g_meta["seq"], g_meta["img"], g_meta["sub"], g_meta["bb"], sel_protos, False, True)
-                                    write_ecosystem_master_summary(OUT_DIR)
+                                    write_ecosystem_master_summary(OUT_DIR, splits=("test", "dev") if CONFIRM_FREEZE_TEST else ("dev",))
                                     _pack_results_zip(CKPT_ZIP)
                                     print(f"[CHECKPOINT SAVED] {k_grp[0]}:{g_meta['bb']} -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} bytes)", flush=True)
                 else:
@@ -630,7 +634,7 @@ def build() -> None:
                         for tag, cfg_rel, sp2, ip2, sub, bb in ran_jobs:
                             if (sub == "clip_same_bank" or sub == "siglip_same_bank" if ds_name == "crisismmd" else sub.startswith(f"{ds_name}/")):
                                 _run_job(tag, cfg_rel, sp2, ip2, sub, bb, sel_protos, False, False)
-                        write_ecosystem_master_summary(OUT_DIR)
+                        write_ecosystem_master_summary(OUT_DIR, splits=("test", "dev") if CONFIRM_FREEZE_TEST else ("dev",))
                         _pack_results_zip(CKPT_ZIP)
                         print(f"[CHECKPOINT SAVED] {ds_name} -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} bytes)", flush=True)
             finally:
@@ -646,13 +650,13 @@ def build() -> None:
                             pass
                 if any(OUT_DIR.rglob("ICCV_PROTOCOL*RESULTS.json")):
                     try:
-                        write_ecosystem_master_summary(OUT_DIR)
+                        write_ecosystem_master_summary(OUT_DIR, splits=("test", "dev") if CONFIRM_FREEZE_TEST else ("dev",))
                         _pack_results_zip(CKPT_ZIP)
                         print(f"[FINALLY-CHECKPOINT] Preserved completed protocols -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} bytes)", flush=True)
                     except Exception:
                         pass
 
-            master_md = write_ecosystem_master_summary(OUT_DIR)
+            master_md = write_ecosystem_master_summary(OUT_DIR, splits=("test", "dev") if CONFIRM_FREEZE_TEST else ("dev",))
             display(Markdown(master_md.read_text(encoding="utf8")))
             for _, _, _, _, out_sub, bb_name in ran_jobs:
                 suf = "_TEST" if CONFIRM_FREEZE_TEST else ""

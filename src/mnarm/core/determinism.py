@@ -9,7 +9,7 @@ import random
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,35 @@ import transformers
 from mnarm.core.io import sha256_bytes
 
 
-OPTIMIZER_BATCH_POLICY = "shuffle_rows_then_split_by_mask_v1"
+OPTIMIZER_BATCH_POLICY = "shuffle_rows_then_split_by_mask_amp_retry_v2"
+
+
+def apply_scaled_update(
+    optimizer: torch.optim.Optimizer, scaler: torch.amp.GradScaler, backward: Callable[[], None],
+    *, clip_params: Iterable[torch.Tensor] | None = None, max_grad_norm: float | None = None,
+) -> int:
+    """Apply exactly one optimizer update, retrying the same rows on FP16 overflow (with optional FP16 grad clip)."""
+    scale = scaler.get_scale() if scaler.is_enabled() else None
+    retries = 0
+    while True:
+        optimizer.zero_grad(set_to_none=True)
+        backward()
+        if scale is not None and clip_params is not None and max_grad_norm is not None:
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(list(clip_params), float(max_grad_norm))
+        scaler.step(optimizer)
+        scaler.update()
+        if scale is None:
+            return retries
+        next_scale = scaler.get_scale()
+        if next_scale < 1.0:
+            raise FloatingPointError(f"Gradient overflow persisted (FP16 GradScaler underflow scale={next_scale}) after {retries} backoffs")
+        if next_scale >= scale:
+            return retries
+        retries += 1
+        if next_scale == 0 or retries >= 32:
+            raise FloatingPointError(f"Gradient overflow persisted on one optimizer batch after {retries} backoffs")
+        scale = next_scale
 
 
 def seed_everything(seed: int, deterministic: bool = True) -> None:
@@ -110,7 +138,7 @@ def _run_identity_fields(
         "model_override": config.get("model_override"),
         "seed": seed_val,
         "split_seed": seed_val if config.get("split_seed") is None else config.get("split_seed"),
-        "class_order_seed": seed_val if config.get("class_order_seed") is None else config.get("class_order_seed"),
+        "class_order_seed": 11 if config.get("class_order_seed") is None else int(config["class_order_seed"]),
         "mnar_missing_rate": round(float(config.get("mnar_missing_rate", 1.0)), 8),
         "text_source_mode": str(config.get("text_source_mode", "annotated_report")),
         "lora_rank": config.get("lora_rank"),
@@ -171,7 +199,9 @@ def comparison_mismatches(records: Iterable[dict[str, Any]], *, across_rates: bo
         for key in varying:
             fields.pop(key)
         fields.update(split=record.get("split"), code_tree_sha256=prov.get("code_tree_sha256"),
-                      effective_use_amp=prov.get("effective_use_amp"))
+                      effective_use_amp=prov.get("effective_use_amp"),
+                      amp_dtype=prov.get("amp_dtype"), gpu_name=prov.get("gpu_name"),
+                      svd_device=prov.get("svd_device"), torch_version=prov.get("torch_version"))
         signatures.append(fields)
     keys = set().union(*(s.keys() for s in signatures))
     return sorted(k for k in keys if any(s.get(k) != signatures[0].get(k) for s in signatures[1:]))
@@ -201,6 +231,11 @@ def build_run_lock(
     cuda_avail = torch.cuda.is_available()
     gpu_name = torch.cuda.get_device_name(0) if cuda_avail else "cpu"
     vram_gb = round(torch.cuda.get_device_properties(0).total_memory / 1e9, 2) if cuda_avail else 0.0
+    bf16_ok = bool(cuda_avail and torch.cuda.is_bf16_supported())
+    use_amp_cfg = bool(config.get("use_amp", True))
+    amp_dtype_str = ("bfloat16" if bf16_ok else "float16") if (use_amp_cfg and cuda_avail) else "float32"
+    active_slots = int(os.environ.get("MNARM_ACTIVE_SLOTS", "1"))
+    svd_dev_str = "cuda" if (cuda_avail and active_slots <= 2) else "cpu"
     git_info = _git_metadata(repo_root)
     turbo = os.environ.get("MNARM_TURBO_KERNELS", "0") == "1"
     rid = str(run_id or uuid.uuid4().hex)
@@ -214,7 +249,11 @@ def build_run_lock(
         "completed_splits": list(completed_splits or []),
         "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "allow_test": bool(config.get("allow_test", False)),
-        "use_amp": bool(config.get("use_amp", True)),
+        "use_amp": use_amp_cfg,
+        "amp_dtype": amp_dtype_str,
+        "bf16_supported": bf16_ok,
+        "mnarm_active_slots": active_slots,
+        "svd_device": svd_dev_str,
         "turbo_kernels": turbo,
         "effective_deterministic": bool(config.get("deterministic", True)) and (not turbo),
         "git_commit": git_info["git_commit"],

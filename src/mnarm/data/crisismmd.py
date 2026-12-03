@@ -236,6 +236,7 @@ def load_crisismmd_contracts(
             mnar_missing_rate=float(mnar_missing_rate),
             overlap_audit=overlap_audit,
             official_eval_splits=True,
+            hash_test_image_sha=False,
             lookup_override=lookup,
         )
         dyn["hashes"] = {
@@ -302,7 +303,7 @@ def load_crisismmd_contracts(
 
     from mnarm.data.replay_and_hashes import compute_contract_hashes
     leg_n = lambda rs: [{"uid": r["sample_id"], "label": int(r["label"]), "text_sha256": r["text_sha256"], "image": images_dir / r["image"], "image_rel": r["image"], "image_sha256": str(r.get("image_sha256", "")), "group_id": r["sample_id"]} for r in rs]
-    leg_h = compute_contract_hashes(leg_n(manifest["rows"]["train"]), leg_n(manifest["rows"]["dev"]), leg_n(manifest["rows"]["test"]), stage_plans, overlap_audit, {"protocol": protocol, "legacy": True})
+    leg_h = compute_contract_hashes(leg_n(manifest["rows"]["train"]), leg_n(manifest["rows"]["dev"]), leg_n(manifest["rows"]["test"]), stage_plans, overlap_audit, {"protocol": protocol, "legacy": True}, hash_test_image_sha=False)
     return {
         "name": "crisismmd", "protocol": protocol, "allow_test": bool(allow_test), "num_classes": 8, "num_stages": 4,
         "class_names": list(CRISISMMD_CLASSES), "orig_prompts": list(ORIGINAL_PROMPTS), "unseen_prompts": list(UNSEEN_PROMPTS),

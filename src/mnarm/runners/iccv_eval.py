@@ -138,6 +138,7 @@ def evaluate_protocol_splits(
     bi_uids = {str(r["uid"]) for r in bm_all if "image" in r.get("mask", ())}
     obs_t_c = {int(r["label"]) for r in bm_all if "text" in r.get("mask", ())}
     obs_i_c = {int(r["label"]) for r in bm_all if "image" in r.get("mask", ())}
+    paired_fit_complete = bool(fit_uids_all) and set(fit_uids_all) == bt_uids == bi_uids
     zs_by_tw = {"text": sorted(set(seen) - obs_t_c), "image": sorted(set(seen) - obs_i_c)}
     init_inc_cls = sorted({int(r["label"]) for st in ds["stages"] for r in st.get("fit", ()) if int(r["label"]) in set(seen) and len(r.get("mask", ())) < 2})
     proto_stats = {
@@ -178,7 +179,7 @@ def evaluate_protocol_splits(
             streaming_bank=bnk, cal0_fx=cal0_fx, store=store, eval_batch_size=eff_eval_bs, use_amp=use_amp,
             shrinkage=base_cfg.get("shrinkage"), profiler=fit_prof, mg_heads=mgh, cal_cache=cal_cache,
             include_ablations=(aname == "tsvm"), theta0_bank=theta0_bank if aname == "tsvm" else None,
-            precomputed_sigs=sigs_pair, already_loaded=has_cur_p,
+            precomputed_sigs=sigs_pair, already_loaded=has_cur_p, unseen_prompts=ds.get("unseen_prompts"),
         )
         fit_rec = fit_prof.records.get(f"fit_zero_mnar:{aname}")
         for sp_name, st in sp_state.items():
@@ -269,11 +270,12 @@ def evaluate_protocol_splits(
                 ("tsvm:zero_mnar_vs_theta0_frozen:zero_mnar", boot_map.get("theta0_frozen", {}).get("zero_mnar")),
                 ("tsvm:zero_mnar_vs_mg_clip:raw", boot_map.get("mg_clip", {}).get("raw")), ("tsvm:zero_mnar_vs_pal_rls:raw", boot_map.get("pal_rls", {}).get("raw")),
             ]
-            boot_in = {lbl: paired_bootstrap_diff(anchor, ref, st["y"], seen, seed=int(cfg["seed"])) for lbl, ref in boot_refs if ref is not None}
+            cl_ids = [str(r.get("group_id") or r.get("uid")) for r in st["rows"]]
+            boot_in = {lbl: paired_bootstrap_diff(anchor, ref, st["y"], seen, seed=int(cfg["seed"]), cluster_ids=cl_ids) for lbl, ref in boot_refs if ref is not None}
             if "ncm" in boot_map["tsvm"] and "mean" in boot_map and "zero_mnar" in boot_map["mean"] and "ncm" in boot_map["mean"]:
                 boot_in["did_tsvm_vs_mean_css_minus_ncm"] = paired_bootstrap_interaction_diff(
                     boot_map["tsvm"]["zero_mnar"], boot_map["tsvm"]["ncm"],
-                    boot_map["mean"]["zero_mnar"], boot_map["mean"]["ncm"], st["y"], seen, seed=int(cfg["seed"]),
+                    boot_map["mean"]["zero_mnar"], boot_map["mean"]["ncm"], st["y"], seen, seed=int(cfg["seed"]), cluster_ids=cl_ids,
                 )
         bootstrap = holm_bonferroni_adjust(boot_in)
         mod_lbls = ds.get("modality_labels", {}).get(sp_name)
@@ -283,10 +285,10 @@ def evaluate_protocol_splits(
         out_by_split[sp_name] = {
             **({"unseen_image_content": sensitivity} if sensitivity is not None else {}),
             "schema": "mnarm-iccv-protocol-v4", "split": sp_name, "config": cfg, "protocol_stats": proto_stats,
-            "provenance": dict(provenance or {}), **({"stage_trajectory": stage_trajectory} if stage_trajectory is not None else {}),
+            "provenance": dict(provenance or {}), **({"stage_trajectory": {**stage_trajectory, "split": "dev"}} if stage_trajectory is not None else {}),
             "arms": st["arms"], "ablation_tsvm": st["ablation"], "bootstrap": bootstrap,
             "factorial_contrasts": compute_factorial_contrasts(st["arms"], zs_by_tw, bootstrap,
-                completed_paired=cfg["protocol"] in ("P1", "P2") and proto_stats["bank_uid_modality_counts"]["paired"] == proto_stats["unique_fit_uids"]),
+                completed_paired=cfg.get("protocol") in ("P1", "P2") and paired_fit_complete),
             **({"label_disagreement_analysis": disagree} if disagree is not None else {}),
             "uid_predictions_file": f"UID_PREDICTIONS_{sp_name}.json",
             "_uid_predictions_artifact": build_uid_predictions_artifact(sp_name, st["rows"], st["uid_preds"], provenance),

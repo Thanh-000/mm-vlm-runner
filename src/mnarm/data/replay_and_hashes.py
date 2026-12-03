@@ -166,6 +166,8 @@ def compute_contract_hashes(
     stage_plans: list[dict[str, Any]],
     ov_audit: dict[str, int],
     meta_contract: dict[str, Any] | None = None,
+    *,
+    hash_test_image_sha: bool = True,
 ) -> dict[str, Any]:
     """Compute split-locked manifest hash and full stage-contract hash (never invariant to image/bank/prompt edits)."""
     split_payload = {
@@ -176,13 +178,15 @@ def compute_contract_hashes(
                 str(r["text_sha256"]),
                 str(r.get("image_rel") or Path(r["image"]).as_posix()),
                 str(r.get("group_id", "")),
-                str(r.get("image_sha256", "")),
+                str(r.get("image_sha256", "")) if (sp_name != "test" or hash_test_image_sha) else "",
             )
             for r in sorted(rows, key=lambda x: str(x["uid"]))
         ]
         for sp_name, rows in (("train", tr_rows), ("dev", dev_rows), ("test", test_rows))
     }
     split_sig = sha256_bytes(json.dumps(split_payload, sort_keys=True).encode("utf8"))
+    test_img_pairs = [(str(r["uid"]), str(r.get("image_sha256", ""))) for r in sorted(test_rows, key=lambda x: str(x["uid"])) if r.get("image_sha256")]
+    test_img_sig = sha256_bytes(json.dumps(test_img_pairs, sort_keys=True).encode("utf8")) if test_img_pairs else None
     stages_payload = [
         {
             "stage": int(s["stage"]),
@@ -213,7 +217,7 @@ def compute_contract_hashes(
                 for st in stages_payload]
     observed_sig = sha256_bytes(json.dumps({"stages": observed, "meta": meta_contract or {}}, sort_keys=True).encode("utf8"))
     return {"observed_schedule_sha256": observed_sig, "dataset_manifest_sha256": split_sig, "stage_contract_sha256": stage_sig,
-            "exposure_schedule_sha256": exposure_sig, **ov_audit}
+            "exposure_schedule_sha256": exposure_sig, **({"test_image_content_sha256": test_img_sig} if test_img_sig else {}), **ov_audit}
 
 
 def _eff_seed(cfg: dict[str, Any], key: str) -> Any:

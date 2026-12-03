@@ -22,8 +22,8 @@ from mnarm.methods.spherical_stats import (
 )
 from mnarm.models.vlm import l2_normalize
 
-VALID_BRIDGE_MODES = ("conjugate_bayes", "prompt_bridge", "cross_modal_transport", "hybrid_bridge", "none_zero_shot")
-VALID_PARTIAL_COV_MODES = ("marginal_epistemic", "spectral_floor", "isotropic_vmf", "raw_oas")
+VALID_BRIDGE_MODES = ("conjugate_bayes", "conjugate_bayes_no_pull", "prompt_bridge", "cross_modal_transport", "hybrid_bridge", "none_zero_shot")
+VALID_PARTIAL_COV_MODES = ("marginal_epistemic", "spectral_floor", "spectral_floor_noeq", "isotropic_vmf", "raw_oas")
 
 
 class SelfNormalizedBayesTransportHead:
@@ -80,13 +80,17 @@ class SelfNormalizedBayesTransportHead:
         raw_stats: dict[str, dict[str, Any]],
         paired_feats_t: torch.Tensor | None,
         paired_feats_i: torch.Tensor | None,
-        protos_full: torch.Tensor,
+        protos_full: torch.Tensor | dict[str, torch.Tensor],
         seen_classes: list[int],
         fallback_scale: float,
         paired_moments: dict[str, Any] | None = None,
     ) -> "SelfNormalizedBayesTransportHead":
         self.seen_classes = [int(c) for c in seen_classes]
-        p_all = l2_normalize(protos_full).to(dtype=torch.float64, device="cpu")
+        p_by_tw = (
+            {tw: l2_normalize(protos_full[tw]).to(dtype=torch.float64, device="cpu") for tw in ("text", "image")}
+            if isinstance(protos_full, dict)
+            else {tw: l2_normalize(protos_full).to(dtype=torch.float64, device="cpu") for tw in ("text", "image")}
+        )
         cross_maps: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         has_moments = paired_moments is not None and int(paired_moments.get("n_pairs", 0)) >= 2
         has_samples = (
@@ -112,6 +116,7 @@ class SelfNormalizedBayesTransportHead:
             "towers": {},
         }
         for tw in ("text", "image"):
+            p_all = p_by_tw[tw]
             other_tw = "image" if tw == "text" else "text"
             st, other_st = raw_stats[tw], raw_stats[other_tw]
             obs = st["observed_classes"]
@@ -130,9 +135,15 @@ class SelfNormalizedBayesTransportHead:
                 anchor_weight=max(self.anchor_weight, 1.0),
             )
             t_key = f"{other_tw}_to_{tw}"
-            conj = _estimate_conjugate_weights(obs, st["centroids"], p_all, other_st["centroids"], cross_maps.get(t_key), self.anchor_weight)
+            use_cm_sensor = self.bridge_mode not in ("none_zero_shot", "prompt_bridge")
+            conj = _estimate_conjugate_weights(
+                obs, st["centroids"], p_all,
+                other_st["centroids"] if use_cm_sensor else {},
+                cross_maps.get(t_key) if use_cm_sensor else None,
+                self.anchor_weight,
+            )
             gam_p, gam_cm = float(conj.get("cone_scale_p", 1.0)), float(conj.get("cone_scale_cm", 1.0))
-            r_best = max(float(conj.get("r_p_eff", 0.0)), float(conj.get("r_cm_eff", 0.0)))
+            r_best = max(float(conj.get("r_p_eff", 0.0)), float(conj.get("r_cm_eff", 0.0)) if use_cm_sensor else 0.0)
             miss_frac = 1.0 - float(len(obs)) / float(max(len(self.seen_classes), 1))
             alpha_ep = min(1.0, max(miss_frac, 1.0 - r_best * r_best)) if is_partial else 0.0
             prec = _safe_precision_from_cov(st["cov"], is_partial, self.partial_cov_mode, sigma2_trans=conj["sigma2_trans"], alpha_ep=alpha_ep)
@@ -170,7 +181,7 @@ class SelfNormalizedBayesTransportHead:
                 mu_by_class.append(mu_est)
 
             mu_stack = torch.stack(mu_by_class, dim=0)
-            if self.partial_cov_mode != "raw_oas":
+            if self.partial_cov_mode not in ("raw_oas", "spectral_floor_noeq"):
                 mu_stack = _equalize_mahalanobis_centroids(mu_stack, prec, obs_local_idx)
 
             tau_m = float(st["tau"])
@@ -230,7 +241,8 @@ class SelfNormalizedBayesTransportHead:
     ) -> "SelfNormalizedBayesTransportHead":
         """Fit from exemplar-free transported centroids, within-class scatter, O(d^2) cross-moments, and OOF taus."""
         raw_stats: dict[str, dict[str, Any]] = {}
-        d = int(protos_full.shape[-1])
+        p_ref = next(iter(protos_full.values())) if isinstance(protos_full, dict) else protos_full
+        d = int(p_ref.shape[-1])
         pm = paired_moments if paired_moments is not None else tower_stats.get("paired_moments")  # type: ignore[assignment]
         for tw in ("text", "image"):
             st = tower_stats.get(tw, {})

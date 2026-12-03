@@ -215,9 +215,9 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
             elif "mnarm-iccv-protocol-v4" in schemas.values():
                 status = "v4_verified" if (set(schemas.values()) == {"mnarm-iccv-protocol-v4"} and not reasons) else "quarantined_incomplete_or_mismatched"
             elif lk is not None and not any("mismatch" in rs or "disallowed" in rs or "duplicate" in rs for rs in reasons) and dh.get("dataset_manifest_sha256"):
-                status = "legacy_pre_v4_complete_cluster_disjoint"
+                status = "legacy_with_manifest_hash"
             elif lk is not None and not any("mismatch" in rs or "disallowed" in rs or "duplicate" in rs for rs in reasons) and dh.get("plans_sha256"):
-                status = "legacy_pre_v4_crisismmd_plans_overlap"
+                status = "legacy_with_plan_hash"
             else:
                 status = "quarantined_incomplete_or_mismatched"
 
@@ -236,7 +236,7 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
             })
         reports.append({"source": label, "counts": dict(src_counts), "unverified_missing_lock_or_provenance": unverified_missing, "cells": cells})
     all_unverified = [f"{r['source']}::{u}" for r in reports for u in r["unverified_missing_lock_or_provenance"]]
-    return {"schema": "mnarm-provenance-audit-v1", "total_counts": dict(totals), "unverified_count": len(all_unverified), "unverified_missing_lock_or_provenance": all_unverified, "sources": reports}
+    return {"schema": "mnarm-provenance-audit-v2", "total_counts": dict(totals), "unverified_count": len(all_unverified), "unverified_missing_lock_or_provenance": all_unverified, "sources": reports}
 
 
 def main() -> None:

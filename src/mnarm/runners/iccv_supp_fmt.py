@@ -26,6 +26,8 @@ SUPP_CHECK_REGIMES = ("raw", "ncm", "cal_bias", "zero_mnar")
 SWEEP_TRACKS = (
     ("opcm", "zero_mnar", "OPCM + CSS-CT (Ours)", "^", "#0072B2", 2.4),
     ("tsvm", "zero_mnar", "TSV-M + CSS-CT (Ours)", "s", "#009E73", 2.2),
+    ("mean", "zero_mnar", "Mean + CSS-CT", "h", "#1B9E77", 1.9),
+    ("theta0_frozen", "zero_mnar", "Frozen theta0 + CSS-CT", "*", "#666666", 1.9),
     ("tsvm", "ncm", "TSV-M + NCM (0-label)", "o", "#E69F00", 1.9),
     ("tsvm", "cal_bias", "TSV-M + cal (100% D_cal)", "D", "#56B4E9", 1.7),
     ("tsvm", "raw", "TSV-M (Raw)", "x", "#777777", 1.6),
@@ -156,14 +158,15 @@ def collect_proto_jsons(
 
 
 def select_strict_split(groups: list[Path], *, require_lock_and_provenance: bool = True) -> str:
-    """Choose 'test' only if every non-empty group has verified test JSONs (or any test exists without complete dev)."""
-    has_test = [bool(collect_proto_jsons(g, "test", raise_on_conflict=False, require_lock_and_provenance=require_lock_and_provenance)) for g in groups]
-    has_dev = [bool(collect_proto_jsons(g, "dev", raise_on_conflict=False, require_lock_and_provenance=require_lock_and_provenance)) for g in groups]
-    if any(has_test):
-        if all(has_test):
-            return "test"
-        if all(has_dev):
-            return "dev"
+    """Choose 'test' only if every verified dev cell across non-empty groups also has a verified test cell (or test exists with zero dev)."""
+    tests = [collect_proto_jsons(g, "test", raise_on_conflict=False, require_lock_and_provenance=require_lock_and_provenance) for g in groups]
+    devs = [collect_proto_jsons(g, "dev", raise_on_conflict=False, require_lock_and_provenance=require_lock_and_provenance) for g in groups]
+    non_empty = [(t, d) for t, d in zip(tests, devs) if t or d]
+    if not non_empty:
+        return "dev"
+    if all(bool(t) and set(d).issubset(t) for t, d in non_empty):
+        return "test"
+    if not any(d for _, d in non_empty) and any(t for t, _ in non_empty):
         return "test"
     return "dev"
 
@@ -287,15 +290,18 @@ def save_mnar_sweep_figure(rates: list[int], series: dict[str, dict[str, list[fl
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.6), layout="constrained")
     for _, _, lbl, mk, col, lw in SWEEP_TRACKS:
         ys_f1, ys_er = series[lbl]["f1"], series[lbl]["early_recall"]
-        ax1.plot(rates, ys_f1, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)
-        ax2.plot(rates, ys_er, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)
+        if any(v == v for v in ys_f1):
+            ax1.plot(rates, ys_f1, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)
+        if any(v == v for v in ys_er):
+            ax2.plot(rates, ys_er, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)
     ax1.set_title("Paired Macro-F1 (%) vs. MNAR Missingness Rate")
     ax2.set_title("Early-Class Recall (%) vs. MNAR Missingness Rate")
     for ax, ylab in ((ax1, "Paired Macro-F1 (%)"), (ax2, "Early-Class Recall (%)")):
         ax.set_xlabel("Early-Class Missing-Modality Rate (%)")
         ax.set_ylabel(ylab)
         ax.set_xticks(rates)
-    ax1.legend(loc="lower left", frameon=True, fontsize=7.5)
+    if ax1.get_legend_handles_labels()[0]:
+        ax1.legend(loc="lower left", frameon=True, fontsize=7.5)
     fig_dir = out_dir / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
     _save_pair(fig, fig_dir / "fig_mnar_severity_sweep")
