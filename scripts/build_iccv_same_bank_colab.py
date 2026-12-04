@@ -289,6 +289,24 @@ def build() -> None:
                 else:
                     subprocess.run(["tar", "-xf", str(arc), "-C", str(dest_dir)], check=True)
 
+            if SAVE_CHECKPOINT_TO_GDRIVE and colab_drive is not None and not Path("/content/drive/MyDrive").is_dir():
+                try:
+                    colab_drive.mount("/content/drive")
+                except Exception as exc_dm:
+                    print(f"[WARN] Early Drive mount skipped: {{exc_dm}}", flush=True)
+
+            def _find_local_arc(names: tuple[str, ...], min_b: int) -> Path | None:
+                roots = [Path("/content")]
+                mydrive = Path("/content/drive/MyDrive")
+                if mydrive.is_dir():
+                    roots.extend([mydrive / "mnarm_iccv_datasets", mydrive])
+                for root in roots:
+                    for nm in names:
+                        p = root / nm
+                        if is_valid_binary_archive(p, min_b):
+                            return p
+                return None
+
             DATASET_PATHS = {{}}
 
             if RUN_CRISISMMD:
@@ -298,7 +316,7 @@ def build() -> None:
                 xz_asset = CODE_DIR / "assets" / "crisismmd_contracts_json.tar.xz"
                 if xz_asset.is_file() and any(not (SEQ_DIR / fn).is_file() for fn in req_json):
                     with tarfile.open(xz_asset, mode="r:xz") as tf:
-                        tf.extractall(SEQ_DIR)
+                        tf.extractall(SEQ_DIR, **({{"filter": "data"}} if hasattr(tarfile, "data_filter") else {{}}))
 
                 if not (SEQ_DIR / "manifest.json").is_file():
                     LOCAL_CANDS = [Path("/content/crisismmd_p1_p4_contracts.zip"), Path("/content/JCMIL_A2Z_INPUTS.zip"), Path("/content/crisismmd_contracts_dl.zip")]
@@ -325,8 +343,7 @@ def build() -> None:
                 req_set = {{r["image"] for sp in active_sp for r in manifest["rows"][sp]}}
                 has_splits = (SEQ_DIR / "splits.zip").is_file() or (IMG_DIR / "crisismmd_datasplit_all.zip").is_file() or (IMG_DIR.parent / "CrisisMMD_v2.0" / "crisismmd_datasplit_all.zip").is_file()
                 if (not has_splits) or any(not (IMG_DIR / p).is_file() for p in req_set):
-                    arc_cands = [Path("/content/crisismmd_v2.tar"), Path("/content/CrisisMMD_v2.0.tar.gz"), Path("/content/CrisisMMD_v2.0.zip")]
-                    archive_path = next((p for p in arc_cands if p.is_file() and p.stat().st_size > 100_000_000), None)
+                    archive_path = _find_local_arc(("crisismmd_v2.tar", "CrisisMMD_v2.0.tar.gz", "CrisisMMD_v2.0.zip"), 100_000_000)
                     tar_u = str(CRISISMMA_TAR_URL).strip()
                     if archive_path is None and tar_u:
                         try:
@@ -370,7 +387,8 @@ def build() -> None:
                 if marker_check(ds_dir):
                     print(f"[REUSE] {{stem}} already unpacked at {{ds_dir}}", flush=True)
                     return ds_dir
-                arc = next((p for p in (Path(f"/content/{{stem}}.tar"), Path(f"/content/{{stem}}.tar.gz"), Path(f"/content/{{stem}}.zip")) if is_valid_binary_archive(p, 1_000_000)), None)
+                names = (f"{{stem}}.tar", f"{{stem}}.tar.gz", f"{{stem}}.zip")
+                arc = _find_local_arc(names, 1_000_000)
                 u_str = url_val.strip()
                 if arc is None and u_str:
                     try:
@@ -378,7 +396,24 @@ def build() -> None:
                     except Exception as exc_dl:
                         print(f"[WARN] Archive link failed for {{stem}} ({{exc_dl}}); falling back to direct Web/HF aria2c CDN.", flush=True)
                         arc = None
-                out_dir = prep_fn(ds_dir, archive_path=arc)
+                try:
+                    out_dir = prep_fn(ds_dir, archive_path=arc)
+                except Exception as exc_p:
+                    if arc is None and colab_drive is not None and not Path("/content/drive/MyDrive").is_dir():
+                        print(f"[INFO] {{stem}} mirror failed ({{exc_p}}); mounting Google Drive to check staged {{stem}}.tar ...", flush=True)
+                        try:
+                            colab_drive.mount("/content/drive")
+                            arc = _find_local_arc(names, 1_000_000)
+                        except Exception as exc_dm:
+                            print(f"[WARN] Drive mount fallback failed: {{exc_dm}}", flush=True)
+                            arc = None
+                        if arc is not None:
+                            print(f"[DRIVE] Using staged archive: {{arc}}", flush=True)
+                            out_dir = prep_fn(ds_dir, archive_path=arc)
+                        else:
+                            raise
+                    else:
+                        raise
                 if arc is not None and arc.parent == Path("/content"):
                     arc.unlink(missing_ok=True)
                 return out_dir

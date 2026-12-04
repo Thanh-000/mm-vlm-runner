@@ -150,6 +150,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             import concurrent.futures, html, json, os, re, shutil, site, subprocess, sys, tarfile, urllib.parse
             from pathlib import Path
             import requests
+            try:
+                from google.colab import drive as colab_drive
+            except ImportError:
+                colab_drive = None
 
             WS = Path("/content/mnarm_ws")
             CODE_DIR = WS / "repo"
@@ -246,18 +250,54 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                         raise RuntimeError(f"gdown returned invalid or truncated archive for {dst.name}")
                     return dst
 
+            if SAVE_CHECKPOINT_TO_GDRIVE and colab_drive is not None and not Path("/content/drive/MyDrive").is_dir():
+                try:
+                    colab_drive.mount("/content/drive")
+                except Exception as exc_dm:
+                    print(f"[WARN] Early Drive mount skipped: {exc_dm}", flush=True)
+
+            def _find_local_arc(names: tuple[str, ...], min_b: int) -> Path | None:
+                roots = [Path("/content")]
+                mydrive = Path("/content/drive/MyDrive")
+                if mydrive.is_dir():
+                    roots.extend([mydrive / "mnarm_iccv_datasets", mydrive])
+                for root in roots:
+                    for nm in names:
+                        p = root / nm
+                        if is_valid_binary_archive(p, min_b):
+                            return p
+                return None
+
             def _prep_ds(stem: str, url_v: str, prep_fn, chk_fn) -> Path:
                 d = DATA_ROOT / stem
                 if chk_fn(d):
                     return d
-                arc = next((p for p in (Path(f"/content/{stem}.tar"), Path(f"/content/{stem}.tar.gz"), Path(f"/content/{stem}.zip")) if is_valid_binary_archive(p, 1_000_000)), None)
+                names = (f"{stem}.tar", f"{stem}.tar.gz", f"{stem}.zip")
+                arc = _find_local_arc(names, 1_000_000)
                 if arc is None and url_v.strip():
                     try:
                         arc = _dl_arc(url_v.strip(), Path(f"/content/{stem}_dl.tar"))
                     except Exception as exc_d:
                         print(f"[WARN] {stem} Drive download failed ({exc_d}); falling back to direct mirror.", flush=True)
                         arc = None
-                out_d = prep_fn(d, archive_path=arc)
+                try:
+                    out_d = prep_fn(d, archive_path=arc)
+                except Exception as exc_p:
+                    if arc is None and colab_drive is not None and not Path("/content/drive/MyDrive").is_dir():
+                        print(f"[INFO] {stem} mirror failed ({exc_p}); mounting Google Drive to check staged {stem}.tar ...", flush=True)
+                        try:
+                            colab_drive.mount("/content/drive")
+                            arc = _find_local_arc(names, 1_000_000)
+                        except Exception as exc_dm:
+                            print(f"[WARN] Drive mount fallback failed: {exc_dm}", flush=True)
+                            arc = None
+                        if arc is not None:
+                            print(f"[DRIVE] Using staged archive: {arc}", flush=True)
+                            out_d = prep_fn(d, archive_path=arc)
+                        else:
+                            raise
+                    else:
+                        raise
                 if arc is not None and arc.parent == Path("/content"):
                     arc.unlink(missing_ok=True)
                 return out_d
@@ -266,7 +306,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             if RUN_CRISISMMD:
                 SEQ_DIR = WS / "crisismmd_seq_inputs"; SEQ_DIR.mkdir(parents=True, exist_ok=True)
                 with tarfile.open(CODE_DIR / "assets" / "crisismmd_contracts_json.tar.xz", mode="r:xz") as tf:
-                    tf.extractall(SEQ_DIR)
+                    tf.extractall(SEQ_DIR, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
                 if (IMG_DIR / "CrisisMMD_v2.0" / "data_image").is_dir():
                     IMG_DIR = IMG_DIR / "CrisisMMD_v2.0"
                 manifest = json.loads((SEQ_DIR / "manifest.json").read_bytes())
@@ -274,7 +314,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 req_set = {r["image"] for sp in active_sp for r in manifest["rows"][sp]}
                 has_sp = (SEQ_DIR / "splits.zip").is_file() or (IMG_DIR / "crisismmd_datasplit_all.zip").is_file() or (IMG_DIR.parent / "CrisisMMD_v2.0" / "crisismmd_datasplit_all.zip").is_file()
                 if (not has_sp) or any(not (IMG_DIR / p).is_file() for p in req_set):
-                    arc = next((p for p in (Path("/content/crisismmd_v2.tar"), Path("/content/CrisisMMD_v2.0.tar.gz"), Path("/content/CrisisMMD_v2.0.zip")) if p.is_file() and p.stat().st_size > 100_000_000), None)
+                    arc = _find_local_arc(("crisismmd_v2.tar", "CrisisMMD_v2.0.tar.gz", "CrisisMMD_v2.0.zip"), 100_000_000)
                     if arc is None and str(CRISISMMA_TAR_URL).strip():
                         try:
                             arc = _dl_arc(str(CRISISMMA_TAR_URL), Path("/content/crisismmd_archive.dl"), min_b=100_000_000)
@@ -288,7 +328,8 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                             print(f"[WARN] QCRI archive unavailable ({exc_qcri}); using pinned HF assets.", flush=True)
                     if arc is not None:
                         extract_archive_safe(arc, IMG_DIR)
-                        arc.unlink(missing_ok=True)
+                        if arc.parent == Path("/content"):
+                            arc.unlink(missing_ok=True)
                         if (IMG_DIR / "CrisisMMD_v2.0" / "data_image").is_dir():
                             IMG_DIR = IMG_DIR / "CrisisMMD_v2.0"
                 if not (SEQ_DIR / "splits.zip").is_file():

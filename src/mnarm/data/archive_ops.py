@@ -215,6 +215,16 @@ def _matches_hub_file(path: Path, size: int, digest: str, is_lfs: bool) -> bool:
     return h.hexdigest() == digest
 
 
+def _hf_auth_error(repo_id: str, tok: str, *, code: int = 401, gated: Any = None) -> RuntimeError:
+    status = f"gated={gated!r}" if gated else f"HTTP {code}"
+    hint = (
+        f"Accept access terms at https://huggingface.co/datasets/{repo_id} and set HF_TOKEN (Colab Secret or env var)"
+        if not tok
+        else f"Verify HF_TOKEN is valid and you accepted access terms at https://huggingface.co/datasets/{repo_id}"
+    )
+    return RuntimeError(f"Hugging Face access denied for {repo_id!r} ({status}). {hint}, or stage a local .tar archive.")
+
+
 def hf_lfs_batch_download(
     repo_id: str, revision: str, rel_paths: list[str] | None, dest_dir: Path, hf_token: str = ""
 ) -> None:
@@ -227,8 +237,13 @@ def hf_lfs_batch_download(
         req_hdrs["Authorization"] = f"Bearer {tok}"
     rev = urllib.parse.quote(revision, safe="")
     info_url = f"https://huggingface.co/api/datasets/{repo_id}/revision/{rev}?blobs=true"
-    with urllib.request.urlopen(urllib.request.Request(info_url, headers=req_hdrs), timeout=60) as resp:
-        info = json.load(resp)
+    try:
+        with urllib.request.urlopen(urllib.request.Request(info_url, headers=req_hdrs), timeout=60) as resp:
+            info = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise _hf_auth_error(repo_id, tok, code=exc.code) from exc
+        raise
     meta = {s["rfilename"]: s for s in info["siblings"]}
     paths = sorted(meta if rel_paths is None else {rel.replace("\\", "/").lstrip("/") for rel in rel_paths})
     pinned = info["sha"]
@@ -251,6 +266,8 @@ def hf_lfs_batch_download(
                 lfs_requests.append((digest, size))
     if not need:
         return
+    if info.get("gated") and not tok:
+        raise _hf_auth_error(repo_id, tok, gated=info.get("gated"))
     try:
         actions = _lfs_batch_resolve(repo_id, lfs_requests, hf_token=tok) if lfs_requests else {}
     except (urllib.error.URLError, TimeoutError):
@@ -281,8 +298,13 @@ def hf_lfs_batch_download(
         def publish(rel: str) -> None:
             tmp, url, headers = requests[rel]
             if not _matches_hub_file(tmp, *expected[rel]):
-                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as resp, tmp.open("wb") as out:
-                    shutil.copyfileobj(resp, out)
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as resp, tmp.open("wb") as out:
+                        shutil.copyfileobj(resp, out)
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (401, 403):
+                        raise _hf_auth_error(repo_id, tok, code=exc.code, gated=info.get("gated")) from exc
+                    raise
                 if not _matches_hub_file(tmp, *expected[rel]):
                     raise ValueError(f"Pinned Hub content mismatch: {rel}")
             dst = destinations[rel]

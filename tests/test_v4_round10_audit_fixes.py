@@ -313,3 +313,49 @@ def test_r10_c1_c2_c3_c4_d4_tables_reports_validation_and_reanchor(tmp_path: Pat
     op = fit_canonical_reanchor(torch.eye(d_sig), -torch.eye(d_sig), anchor_weight=0.01)
     chk = verify_projection_weight_fold(_SigStub(), "image", op, {"pixel_values": torch.randn(4, d_sig)})
     assert chk["fold_mode"] == "post_pool_orthogonal" and chk["extra_params"] == d_sig * d_sig
+
+
+def test_r10_hf_gated_auth_and_drive_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+    import io
+    import urllib.error
+    import mnarm.data.archive_ops as aops
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    rev = "a" * 40
+    payload = b"cached-content"
+    blob_id = hashlib.sha1(f"blob {len(payload)}\0".encode("ascii") + payload).hexdigest()
+    meta_resp = json.dumps({
+        "sha": rev,
+        "gated": "auto",
+        "siblings": [{"rfilename": "bench.json", "size": len(payload), "blobId": blob_id}],
+    }).encode("utf8")
+
+    class _Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *_a): self.close()
+
+    monkeypatch.setattr(aops.urllib.request, "urlopen", lambda req, timeout=60: _Resp(meta_resp))
+    with pytest.raises(RuntimeError, match="HF_TOKEN"):
+        aops.hf_lfs_batch_download("org/gated-ds", rev, ["bench.json"], tmp_path)
+
+    # Already cached locally -> gated check must not block
+    (tmp_path / "bench.json").write_bytes(payload)
+    aops.hf_lfs_batch_download("org/gated-ds", rev, ["bench.json"], tmp_path)
+
+    # HTTP 401 on info endpoint raises clear RuntimeError mentioning HF_TOKEN
+    def _raise_401(req, timeout=60):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr(aops.urllib.request, "urlopen", _raise_401)
+    with pytest.raises(RuntimeError, match="Hugging Face access denied"):
+        aops.hf_lfs_batch_download("org/private-ds", rev, ["bench.json"], tmp_path / "empty")
+
+    # Generated Colab notebooks check mounted Drive folder, guard unlink to /content, and use tarfile filter="data"
+    root = Path(__file__).resolve().parents[1]
+    for nb_name in ("ICCV_FullMatrix_PartA_ColabWeb.ipynb", "ICCV_FullMatrix_PartB_ColabWeb.ipynb", "ICCV_Supplementary_3Piece_ColabWeb.ipynb", "ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb"):
+        nb_src = "\n".join("".join(c.get("source", [])) for c in json.loads((root / "colab" / nb_name).read_text(encoding="utf8"))["cells"])
+        assert "mnarm_iccv_datasets" in nb_src
+        assert 'arc.parent == Path("/content")' in nb_src or 'archive_path.parent == Path("/content")' in nb_src
+        assert "data_filter" in nb_src
+        assert "tf.extractall(SEQ_DIR)" not in nb_src
