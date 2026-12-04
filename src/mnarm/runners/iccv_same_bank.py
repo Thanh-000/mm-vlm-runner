@@ -53,8 +53,10 @@ def run_single_protocol_same_bank(
     use_amp = bool(config.get("use_amp", True)) and vlm.device == "cuda"
     vram_bytes = torch.cuda.get_device_properties(0).total_memory if (vlm.device == "cuda" and torch.cuda.is_available()) else 0
     is_l14 = str(config.get("backbone", "")).endswith("_l14")
-    auto_eval_cap = (512 if is_l14 else 1024) if vram_bytes >= 40 * (1024 ** 3) else ((256 if is_l14 else 512) if vram_bytes >= 14 * (1024 ** 3) else int(config["eval_batch_size"]))
+    auto_eval_cap = (768 if is_l14 else 1536) if vram_bytes >= 75 * (1024 ** 3) else ((512 if is_l14 else 1024) if vram_bytes >= 36 * (1024 ** 3) else ((256 if is_l14 else 512) if vram_bytes >= 14 * (1024 ** 3) else int(config["eval_batch_size"])))
     eff_eval_bs = max(int(config["eval_batch_size"]), auto_eval_cap)
+    eff_bs_cfg, cfg_mbs = int(config["effective_batch_size"]), int(config["micro_batch_size"])
+    eff_micro_bs = eff_bs_cfg if (vram_bytes >= 36 * (1024 ** 3) and eff_bs_cfg <= 64 and eff_bs_cfg % max(cfg_mbs, 1) == 0) else cfg_mbs
     b0_cache = base0_cache if base0_cache is not None else {"text": {}, "image": {}}
     ds = load_benchmark_contracts(
         str(config.get("dataset", "crisismmd")), seq_inputs, images_dir, config["protocol"], allow_test=allow_test, seed=seed,
@@ -100,7 +102,7 @@ def run_single_protocol_same_bank(
         state, meta = train_lora_stage(
             vlm=vlm, init_lora=init_s, records=recs, protos_full=protos_full, seen_classes=cls_l,
             objective=obj, stage_idx=t_idx, epochs=int(config["epochs"]),
-            effective_batch_size=int(config["effective_batch_size"]), micro_batch_size=int(config["micro_batch_size"]),
+            effective_batch_size=eff_bs_cfg, micro_batch_size=eff_micro_bs,
             lr=float(config["lr"]), weight_decay=float(config["weight_decay"]), seed=seed + s_off, use_amp=use_amp, tensor_store=store, graph_records=grp,
         )
         training_updates.append({"arm": arm_lbl, "stage": t_idx, "seed_offset": s_off, "n_records": len(recs), **meta})
@@ -162,7 +164,7 @@ def run_single_protocol_same_bank(
             mg_state, mg_heads = train_mg_clip_stage(
                 vlm=vlm, prev_state=mg_state, mg_heads=mg_heads, records=st["fit"], protos_full=protos_full,
                 old_classes=old_c if new_c else [], new_classes=new_c if new_c else seen_so_far, stage_idx=t, epochs=int(config["epochs"]),
-                effective_batch_size=int(config["effective_batch_size"]), micro_batch_size=int(config["micro_batch_size"]),
+                effective_batch_size=eff_bs_cfg, micro_batch_size=eff_micro_bs,
                 lr=mg_lr, weight_decay=float(config["weight_decay"]), seed=seed + 3000, use_amp=use_amp, tensor_store=store,
                 eval_batch_size=eff_eval_bs, orig_prompts=ds["orig_prompts"],
             )

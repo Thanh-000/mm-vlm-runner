@@ -358,6 +358,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             }
             print_lock = threading.Lock()
             proc_lock = threading.Lock()
+            ckpt_lock = threading.Lock()
             active_procs = set()
             from mnarm.core import _git_metadata, compute_code_tree_sha256, load_yaml
             from mnarm.data import load_benchmark_contracts
@@ -382,19 +383,20 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     print(f"[RESTORED CHECKPOINT SAFELY] {part_tag_norm}: {rzp}", flush=True)
 
             def _pack_zip(target: Path) -> None:
-                tmp = target.with_suffix(".tmp.zip")
-                with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-                    for fp in sorted(SUPP_OUT.rglob("*")):
-                        if fp.is_file() and not (fp.name.endswith(".tmp") or fp.name.endswith(".tmp.zip")):
-                            try:
-                                zout.write(fp, fp.relative_to(SUPP_OUT).as_posix())
-                            except FileNotFoundError:
-                                continue
-                tmp.replace(target)
-                if DRIVE_CKPT is not None and target == CKPT_ZIP:
-                    dtmp = DRIVE_CKPT.with_suffix(".tmp.zip")
-                    shutil.copy2(target, dtmp)
-                    dtmp.replace(DRIVE_CKPT)
+                with ckpt_lock:
+                    tmp = target.with_suffix(".tmp.zip")
+                    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+                        for fp in sorted(SUPP_OUT.rglob("*")):
+                            if fp.is_file() and not (fp.name.endswith(".tmp") or fp.name.endswith(".tmp.zip")):
+                                try:
+                                    zout.write(fp, fp.relative_to(SUPP_OUT).as_posix())
+                                except FileNotFoundError:
+                                    continue
+                    tmp.replace(target)
+                    if DRIVE_CKPT is not None and target == CKPT_ZIP:
+                        dtmp = DRIVE_CKPT.with_suffix(".tmp.zip")
+                        shutil.copy2(target, dtmp)
+                        dtmp.replace(DRIVE_CKPT)
 
             class _OOMRetryError(RuntimeError):
                 pass
@@ -443,7 +445,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             cpu_th = str(max(2, min(6, (os.cpu_count() or 8) // max(max_slots, 1))))
             run_env["OMP_NUM_THREADS"] = cpu_th; run_env["MKL_NUM_THREADS"] = cpu_th
             run_env["MNARM_ACTIVE_SLOTS"] = str(max_slots)
-            budget_gib = max(15.0, vram_gib * (0.82 if vram_gib >= 36.0 else 0.85))
+            budget_gib = max(15.0, vram_gib * (0.86 if vram_gib >= 90.0 else (0.82 if vram_gib >= 36.0 else 0.85)))
 
             shard_w_tbl = {
                 "clip_b32": {"crisismmd": 10.5, "scienceqa_mm8": 9.0, "dmd": 7.5, "disaster_m3": 6.0, "incidents_vqa": 4.5},
@@ -451,7 +453,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 "siglip_b16": {"crisismmd": 15.8, "scienceqa_mm8": 14.2, "dmd": 12.2, "disaster_m3": 10.0, "incidents_vqa": 7.0},
                 "clip_l14": {"crisismmd": 20.5, "scienceqa_mm8": 18.5, "dmd": 16.5, "disaster_m3": 13.5, "incidents_vqa": 10.0},
             }
-            vram_tbl = shard_w_tbl if vram_gib >= 36.0 else {
+            vram_tbl = {
+                "clip_b32": {"crisismmd": 10.5, "scienceqa_mm8": 9.0, "dmd": 7.5, "disaster_m3": 6.0, "incidents_vqa": 4.5},
+                "clip_b16": {"crisismmd": 15.0, "scienceqa_mm8": 13.5, "dmd": 11.5, "disaster_m3": 9.5, "incidents_vqa": 6.5},
+                "siglip_b16": {"crisismmd": 15.8, "scienceqa_mm8": 14.2, "dmd": 12.2, "disaster_m3": 10.0, "incidents_vqa": 7.0},
+                "clip_l14": {"crisismmd": 20.0, "scienceqa_mm8": 18.0, "dmd": 16.0, "disaster_m3": 13.0, "incidents_vqa": 9.5},
+            } if vram_gib >= 36.0 else {
                 "clip_b32": {"crisismmd": 6.5, "scienceqa_mm8": 5.8, "dmd": 5.2, "disaster_m3": 4.8, "incidents_vqa": 4.5},
                 "clip_b16": {"crisismmd": 8.5, "scienceqa_mm8": 7.5, "dmd": 6.8, "disaster_m3": 6.0, "incidents_vqa": 5.5},
                 "siglip_b16": {"crisismmd": 9.0, "scienceqa_mm8": 8.0, "dmd": 7.2, "disaster_m3": 6.4, "incidents_vqa": 6.0},
@@ -470,7 +477,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             ds_order = [d for d in ("crisismmd", "dmd", "scienceqa_mm8", "disaster_m3", "incidents_vqa") if d in DATASET_PATHS]
             rates = [float(x.strip()) for x in str(SWEEP_RATES).split(",") if x.strip()]
             tasks, grp_rem, grp_info, skipped_cnt, hashes_cache = [], {}, {}, [0], {}
-            split_group_protos = (max_slots >= 4)
+            split_group_protos = False
 
             def _proto_done(out_sub: str, bb_id: str, pr: str, cfg_rel: str, seed_val: int, mnar_r: float, cls_seed: int | None = None, arms_sub: list[str] | None = None) -> bool:
                 if not RESUME_COMPLETED:
@@ -558,15 +565,35 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 print(f"[SHARD {sh_idx}/{sh_tot}] Selected {len(sel_groups)}/{len(raw_groups)} hardware-invariant compute-balanced groups", flush=True)
             else:
                 sel_groups = raw_groups
+            # Share 1 VLM + 1 TensorStore + 1 base0/dev cache across P4..P1 whenever groups already saturate GPU slots.
+            split_group_protos = (max_slots >= 4 and len(sel_groups) <= max_slots)
             for g_spec in sel_groups:
                 _add_group(*g_spec)
 
             done_since_ckpt = 0
             if skipped_cnt[0]:
                 print(f"[RESUME] Skipped {skipped_cnt[0]} already-verified protocol jobs.", flush=True)
+            _ckpt_stop = threading.Event()
+
+            def _bg_periodic_ckpt() -> None:
+                last_cnt = len(list(SUPP_OUT.rglob("ICCV_PROTOCOL*RESULTS.json")))
+                while not _ckpt_stop.wait(600.0):
+                    cur_cnt = len(list(SUPP_OUT.rglob("ICCV_PROTOCOL*RESULTS.json")))
+                    if cur_cnt > last_cnt:
+                        try:
+                            _pack_zip(CKPT_ZIP)
+                            last_cnt = cur_cnt
+                            with print_lock:
+                                print(f"[BG-CHECKPOINT] Backed up {cur_cnt} protocol results -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
+                        except Exception:
+                            pass
+
+            _bg_ckpt_thr = threading.Thread(target=_bg_periodic_ckpt, daemon=True)
+            _bg_ckpt_thr.start()
             try:
                 if max_slots >= 2 and len(tasks) > 1:
-                    print(f"[VRAM-QUEUE] {len(tasks)} pending tasks | slots={max_slots} budget={budget_gib:.1f}/{vram_gib:.1f} GiB CPU_threads={cpu_th}", flush=True)
+                    mode_lbl = "split-proto" if split_group_protos else "shared-cache-group"
+                    print(f"[VRAM-QUEUE] {len(tasks)} pending tasks ({mode_lbl}) | slots={max_slots} budget={budget_gib:.1f}/{vram_gib:.1f} GiB CPU_threads={cpu_th}", flush=True)
                     pending, in_flight, used = deque(tasks), {}, 0.0
                     with concurrent.futures.ThreadPoolExecutor(max_workers=max_slots) as pool:
                         while pending or in_flight:
@@ -613,6 +640,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                         write_supplementary_suite(SUPP_OUT)
                         _pack_zip(CKPT_ZIP)
             finally:
+                _ckpt_stop.set()
                 with proc_lock:
                     dangling = list(active_procs)
                 for dp in dangling:

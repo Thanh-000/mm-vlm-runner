@@ -420,3 +420,36 @@ def test_r9_h15_h17_h18_uid_dedup_mgclip_zero_support_and_palrls_stability() -> 
     pal.update(xt_late, xi_late, y_late, ("text", "image"))
     acc_after = float((pal.predict_batch(None, xi_early, ("image",), [0, 1, 2, 3]).argmax(-1) == y_early).float().mean().item())
     assert acc_before > 0.95 and acc_after > 0.95
+
+
+def test_r9_gpu_throughput_svd_device_bf16_bank_and_95gb_budget(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+    from mnarm.data.tensor_store import PreprocessedTensorStore
+    from mnarm.methods.subspace_merging import _svd_dev
+
+    # 1. _svd_dev uses CUDA on >=36 GiB GPUs even at 8 slots, and falls back to CPU on <36 GiB GPUs at 4+ slots
+    p_hi, p_lo = MagicMock(), MagicMock()
+    p_hi.total_memory = 95 * (1024 ** 3)
+    p_lo.total_memory = 24 * (1024 ** 3)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda _i=0: "Mock RTX 95GB")
+    monkeypatch.setenv("MNARM_ACTIVE_SLOTS", "8")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _i=0: p_hi)
+    assert _svd_dev().type == "cuda"
+    lk_hi = build_run_lock({"dataset": "dmd", "protocol": "P4", "backbone": "clip_l14", "seed": 11})
+    assert lk_hi["svd_device"] == "cuda"
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _i=0: p_lo)
+    assert _svd_dev().type == "cpu"
+
+    # 2. PreprocessedTensorStore divides PIL workers by MNARM_ACTIVE_SLOTS and picks bf16 on bf16 CUDA
+    class _StubVLM:
+        device = "cuda"
+        backbone_key = "clip_l14"
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (80 * (1024 ** 3), 95 * (1024 ** 3)))
+    img_p = tmp_path / "x.png"
+    _write_rgb(img_p, (10, 20, 30))
+    st = PreprocessedTensorStore({"u0": {"uid": "u0", "label": 0, "text": "a", "image": img_p}}, _StubVLM())
+    assert st.gpu_cache is True and st.img_dtype == torch.bfloat16 and st.workers <= 4
+

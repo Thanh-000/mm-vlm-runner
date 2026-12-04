@@ -563,11 +563,12 @@ def build() -> None:
                 if vram_gib >= 36.0
                 else {"crisismmd": 9.0, "dmd": 7.5, "disaster_m3": 6.5, "incidents_vqa": 5.0}
             )
-            budget_gib = max(15.0, vram_gib * (0.82 if vram_gib >= 36.0 else 0.85))
+            budget_gib = max(15.0, vram_gib * (0.86 if vram_gib >= 90.0 else (0.82 if vram_gib >= 36.0 else 0.85)))
 
             ds_order = [d for d in ("crisismmd", "dmd", "disaster_m3", "incidents_vqa") if d in DATASET_PATHS] + [d for d in DATASET_PATHS if d not in ("crisismmd", "dmd", "disaster_m3", "incidents_vqa")]
             ran_jobs, group_meta, rem_cnt, queue_tasks = [], {}, {}, []
-            split_protos = (max_slots >= 4 and len(sel_protos) > 1)
+            n_total_jobs = len(ds_order) * (int(bool(RUN_CLIP)) + int(bool(RUN_SIGLIP)))
+            split_protos = (max_slots >= 4 and len(sel_protos) > 1 and n_total_jobs <= max_slots)
             for ds_name in ds_order:
                 seq_p, img_p = DATASET_PATHS[ds_name]
                 ds_jobs = []

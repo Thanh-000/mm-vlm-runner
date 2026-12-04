@@ -230,12 +230,13 @@ def build_run_lock(
     """Capture full software, hardware, git, dataset, run_id, and fingerprint provenance."""
     cuda_avail = torch.cuda.is_available()
     gpu_name = torch.cuda.get_device_name(0) if cuda_avail else "cpu"
-    vram_gb = round(torch.cuda.get_device_properties(0).total_memory / 1e9, 2) if cuda_avail else 0.0
+    vram_bytes = torch.cuda.get_device_properties(0).total_memory if cuda_avail else 0
+    vram_gb = round(vram_bytes / 1e9, 2) if cuda_avail else 0.0
     bf16_ok = bool(cuda_avail and torch.cuda.is_bf16_supported())
     use_amp_cfg = bool(config.get("use_amp", True))
     amp_dtype_str = ("bfloat16" if bf16_ok else "float16") if (use_amp_cfg and cuda_avail) else "float32"
     active_slots = int(os.environ.get("MNARM_ACTIVE_SLOTS", "1"))
-    svd_dev_str = "cuda" if (cuda_avail and active_slots <= 2) else "cpu"
+    svd_dev_str = "cuda" if (cuda_avail and (active_slots <= 2 or vram_bytes >= 36 * (1024 ** 3))) else "cpu"
     git_info = _git_metadata(repo_root)
     turbo = os.environ.get("MNARM_TURBO_KERNELS", "0") == "1"
     rid = str(run_id or uuid.uuid4().hex)

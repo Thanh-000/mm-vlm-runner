@@ -76,7 +76,13 @@ def _tower_of(key: str) -> str:
 
 
 def _opcm_merge_tower(deltas: list[dict[str, torch.Tensor]], keys: list[str], alpha: float) -> dict[str, torch.Tensor]:
-    dev = torch.device("cuda" if (torch.cuda.is_available() and int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2) else "cpu")
+    vram_b = 0
+    if torch.cuda.is_available():
+        try:
+            vram_b = torch.cuda.get_device_properties(0).total_memory
+        except Exception:
+            vram_b = 0
+    dev = torch.device("cuda" if (torch.cuda.is_available() and (int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2 or vram_b >= 36 * (1024 ** 3))) else "cpu")
     merged = {k: deltas[0][k].float().to(dev).clone() for k in keys}
     norm0 = float(torch.cat([merged[k].reshape(-1) for k in keys]).norm().item())
     all_norms = [norm0]

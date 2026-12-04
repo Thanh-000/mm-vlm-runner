@@ -277,8 +277,10 @@ def test_part_a_and_part_b_cell4_dry_run_executes_cleanly(tmp_path: Path) -> Non
         c4_safe = c4.replace('Path("/content/', f'Path(r"{td_sub.as_posix()}/').replace('Path(f"/content/', f'Path(f"{td_sub.as_posix()}/')
         with patch("torch.cuda.get_device_properties", return_value=fake_prop), patch("torch.cuda.get_device_name", return_value="Mock A100"), patch("subprocess.Popen", side_effect=_FakeProc), patch("IPython.display.display"):
             exec(compile(c4_safe, f"{nb_name}:cell_4", "exec"), ns)
-        expected_tasks = 20 * 4 + (20 if exp_sweep else 0)
-        assert len(ns["tasks"]) == expected_tasks
+        # Shared-cache group mode activates when len(sel_groups) > max_slots (20+ groups -> 1 process per group sharing VLM & image bank across P4..P1)
+        expected_groups = 20 + (10 if exp_sweep else 0)
+        assert len(ns["tasks"]) == expected_groups
+        assert sum(len(t["args"][5]) for t in ns["tasks"]) == 20 * 4 + (20 if exp_sweep else 0)
         assert ns["vram_tbl"]["clip_l14"]["crisismmd"] >= 20.0
         assert ns["vram_tbl"]["clip_b16"]["crisismmd"] >= 15.0
         assert ns["budget_gib"] <= 80.0 * 0.82 + 0.1
@@ -306,7 +308,7 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
             with lock:
                 attempts[key] = attempts.get(key, 0) + 1
                 cnt = attempts[key]
-            is_target = (cfg_name == "iccv_crisismmd_clip_l14.yaml") and (proto == "P4") and ("--skip-suite-summary" in cmd)
+            is_target = (cfg_name == "iccv_crisismmd_clip_l14.yaml") and (proto == "P4")
             if is_target and cnt == 1:
                 self._rc = 1
                 self.stdout = iter(["torch.OutOfMemoryError: CUDA out of memory.\n"])
@@ -336,10 +338,11 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
     with patch("torch.cuda.get_device_properties", return_value=fake_prop), patch("torch.cuda.get_device_name", return_value="Mock G4"), patch("subprocess.Popen", side_effect=_FakeOOMOnceProc), patch("IPython.display.display"):
         exec(compile(c4_safe, "part_b:cell_4", "exec"), ns)
     assert attempts[("iccv_crisismmd_clip_l14.yaml", "P4")] >= 2
-    assert len(ns["tasks"]) == 80
+    assert len(ns["tasks"]) == 20 and sum(len(t["args"][5]) for t in ns["tasks"]) == 80
 
-    # Also verify default 5-seed + sweep Part A (1/2) & Part B (2/2) partition all 420 tasks with 0 overlap
+    # Also verify default 5-seed + sweep Part A (1/2) & Part B (2/2) partition all 110 groups / 420 protocol cells with 0 overlap
     part_tasks: dict[str, set[str]] = {}
+    part_cells: dict[str, int] = {}
     for nb_name in ("ICCV_FullMatrix_PartA_ColabWeb.ipynb", "ICCV_FullMatrix_PartB_ColabWeb.ipynb"):
         nb_p = json.loads((repo_root / "colab" / nb_name).read_text(encoding="utf8"))
         c1_p, c4_p = "".join(nb_p["cells"][1]["source"]), "".join(nb_p["cells"][4]["source"])
@@ -356,5 +359,7 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
         with patch("torch.cuda.get_device_properties", return_value=fake_prop), patch("torch.cuda.get_device_name", return_value="Mock G4"), patch("subprocess.Popen", side_effect=_FakeOOMOnceProc), patch("IPython.display.display"):
             exec(compile(c4_p_safe, f"{nb_name}:cell_4", "exec"), ns_p)
         part_tasks[nb_name] = {t["args"][0] for t in ns_p["tasks"]}
+        part_cells[nb_name] = sum(len(t["args"][5]) for t in ns_p["tasks"])
     ta, tb = part_tasks["ICCV_FullMatrix_PartA_ColabWeb.ipynb"], part_tasks["ICCV_FullMatrix_PartB_ColabWeb.ipynb"]
-    assert len(ta) == 210 and len(tb) == 210 and not (ta & tb) and len(ta | tb) == 420
+    assert len(ta) == 55 and len(tb) == 55 and not (ta & tb) and len(ta | tb) == 110
+    assert part_cells["ICCV_FullMatrix_PartA_ColabWeb.ipynb"] == 210 and part_cells["ICCV_FullMatrix_PartB_ColabWeb.ipynb"] == 210

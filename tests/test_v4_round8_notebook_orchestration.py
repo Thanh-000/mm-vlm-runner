@@ -198,7 +198,7 @@ def test_supplementary_cell4_runtime_behaviors(tmp_path: Path) -> None:
         exec(compile(c4_2, f"{nb_name}:c4_2", "exec"), ns2)
 
     sweep_tags = [t["args"][0] for t in ns2["tasks"]]
-    assert len(sweep_tags) == 12
+    assert sum(len(t["args"][5]) for t in ns2["tasks"]) == 12
     assert all("siglip_b16" in tag and "clip" not in tag for tag in sweep_tags)
     assert any("rho_100" in tag for tag in sweep_tags)
     assert all(not tag.startswith("s11_dmd") for tag in sweep_tags)

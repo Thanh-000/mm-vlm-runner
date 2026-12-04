@@ -97,8 +97,10 @@ class PreprocessedTensorStore:
         self.vlm = vlm
         self.max_cached_images = int(max_cached_images)
         n_est = min(len(row_lookup), self.max_cached_images)
-        self.workers = min(6, max(2, (os.cpu_count() or 4) // 2)) if int(workers) <= 0 else max(1, int(workers))
+        slots = max(1, int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")))
+        self.workers = min(6, max(2, (os.cpu_count() or 4) // max(slots, 2))) if int(workers) <= 0 else max(1, int(workers))
         self.gpu_cache = _auto_gpu_cache(vlm, n_est) if gpu_cache is None else bool(gpu_cache and getattr(vlm, "device", "cpu") == "cuda")
+        self.img_dtype = torch.bfloat16 if (self.gpu_cache and torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
         if not self.gpu_cache:
             avail_ram = _system_avail_ram_bytes()
             safe_cap = max(2048, int((avail_ram - 4.5 * (1024 ** 3)) // (3 * 224 * 224 * 2)))
@@ -118,7 +120,7 @@ class PreprocessedTensorStore:
 
     def _decode_pil_chunk(self, uids: list[str]) -> torch.Tensor:
         if not uids:
-            return torch.empty((0, 3, 224, 224), dtype=torch.float16, device=self.cache_device)
+            return torch.empty((0, 3, 224, 224), dtype=self.img_dtype, device=self.cache_device)
         refs = [self.row_lookup[u]["image"] for u in uids]
         if self.workers > 1 and len(refs) > 1:
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(self.workers, len(refs))) as pool:
@@ -129,7 +131,7 @@ class PreprocessedTensorStore:
         proc_bs = 256 if self.gpu_cache else 64
         for off in range(0, len(pils), proc_bs):
             pv = self.vlm.processor(images=pils[off : off + proc_bs], return_tensors="pt")["pixel_values"]
-            parts.append(pv.to(device=self.cache_device, dtype=torch.float16))
+            parts.append(pv.to(device=self.cache_device, dtype=self.img_dtype))
         self.decode_count += len(uids)
         return torch.cat(parts, dim=0)
 
@@ -169,10 +171,10 @@ class PreprocessedTensorStore:
                 need = cur + len(sub)
                 if self._img_bank is None:
                     cap_i = min(max(len(self.row_lookup), need, 1), self.max_cached_images)
-                    self._img_bank = torch.empty((cap_i, *tens.shape[1:]), dtype=torch.float16, device=self.cache_device)
+                    self._img_bank = torch.empty((cap_i, *tens.shape[1:]), dtype=self.img_dtype, device=self.cache_device)
                 elif need > self._img_bank.shape[0]:
                     extra = need - self._img_bank.shape[0]
-                    self._img_bank = torch.cat([self._img_bank, torch.empty((extra, *tens.shape[1:]), dtype=torch.float16, device=self.cache_device)], dim=0)
+                    self._img_bank = torch.cat([self._img_bank, torch.empty((extra, *tens.shape[1:]), dtype=self.img_dtype, device=self.cache_device)], dim=0)
                 self._img_bank[cur:need].copy_(tens)
                 for i, uid in enumerate(sub):
                     self._img_slot[uid] = cur + i
@@ -250,6 +252,12 @@ def optimizer_batches(
     rng: random.Random, store: PreprocessedTensorStore,
 ) -> Iterator[list[tuple[tuple[str, ...], list[dict[str, Any]]]]]:
     """Draw optimizer batches first, then group their rows by authorized modalities for execution."""
+    all_t = [r["uid"] for r in records if "text" in r["mask"]]
+    all_i = [r["uid"] for r in records if "image" in r["mask"]]
+    if all_t and callable(getattr(store, "ensure_text", None)):
+        store.ensure_text(all_t)
+    if all_i and callable(getattr(store, "ensure_images", None)):
+        store.ensure_images(all_i)
     order = list(records)
     rng.shuffle(order)
     for start in range(0, len(order), effective_batch_size):

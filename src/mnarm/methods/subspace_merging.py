@@ -18,8 +18,15 @@ from mnarm.methods.iterative_merging import (
 
 
 def _svd_dev() -> torch.device:
-    if torch.cuda.is_available() and int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2:
+    if not torch.cuda.is_available():
+        return torch.device("cpu")
+    if int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2:
         return torch.device("cuda")
+    try:
+        if torch.cuda.get_device_properties(0).total_memory >= 36 * (1024 ** 3):
+            return torch.device("cuda")
+    except Exception:
+        pass
     return torch.device("cpu")
 
 
