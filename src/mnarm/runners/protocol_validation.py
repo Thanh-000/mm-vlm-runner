@@ -102,6 +102,10 @@ def verify_v4_protocol_artifact(
             errs.append("optimizer_batch_policy_mismatch")
         if isinstance(pv, dict) and pv.get("git_commit") != lock_doc.get("git_commit"):
             errs.append("git_commit_mismatch")
+        if isinstance(pv, dict):
+            for hw_k in ("turbo_kernels", "amp_dtype", "gpu_name", "svd_device", "torch_version"):
+                if hw_k in pv and hw_k in lock_doc and pv[hw_k] != lock_doc[hw_k]:
+                    errs.append(f"provenance_lock_mismatch:{hw_k}")
         lk_ct, pv_ct = lock_doc.get("code_tree_sha256"), (pv.get("code_tree_sha256") if isinstance(pv, dict) else None)
         if (lk_ct is not None or pv_ct is not None) and not (isinstance(lk_ct, str) and lk_ct and lk_ct == pv_ct):
             errs.append("code_tree_sha256_mismatch")

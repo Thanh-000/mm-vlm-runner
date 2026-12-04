@@ -237,7 +237,7 @@ def fit_arm_bundle(
             if bmode == "conjugate_bayes" and pcmode == "marginal_epistemic" and use_re:
                 ab_heads[ab_name] = (zn_head, True)
             else:
-                ab_heads[ab_name] = (_fit_head_prepared(bridge_mode=bmode, partial_cov_mode=pcmode, use_reanchor=use_re, use_target_stats=(not use_re), **kw_fit), use_re)
+                ab_heads[ab_name] = (_fit_head_prepared(bridge_mode=bmode, partial_cov_mode=pcmode, use_reanchor=use_re, use_target_stats=False, **kw_fit), use_re)
         if theta0_bank is not None:
             t0_b = theta0_bank.canonical_stats(seen_classes)
             t0_h = _fit_head_prepared(
@@ -322,8 +322,8 @@ def score_arm_on_split(
         "unseen_prompt_paired_f1": float(eval_view_suite({"text": zt_u, "image": zi_u, "paired": 0.5 * (zt_u + zi_u)}, dev_y, seen_classes, early_classes, late_classes)["paired"]["macro_f1"]),
         "unseen_prompt_vs_theta0_f1": float(eval_view_suite({"text": zt_u0, "image": zi_u0, "paired": 0.5 * (zt_u0 + zi_u0)}, dev_y, seen_classes, early_classes, late_classes)["paired"]["macro_f1"]),
         "unseen_prompt_reanchored_f1": float(eval_view_suite({"text": zt_ur, "image": zi_ur, "paired": 0.5 * (zt_ur + zi_ur)}, dev_y, seen_classes, early_classes, late_classes)["paired"]["macro_f1"]),
-        "retrieval": eval_retrieval_r1(dev_t, dev_i),
-        "retrieval_reanchored": eval_retrieval_r1(dev_t_re, dev_i_re),
+        "retrieval": eval_retrieval_r1(dev_t, dev_i, ref_t=eval0_t, ref_i=eval0_i),
+        "retrieval_reanchored": eval_retrieval_r1(dev_t_re, dev_i_re, ref_t=eval0_t, ref_i=eval0_i),
     }
     out_arm: dict[str, Any] = {"cone_drift": {"text": measure_cone_drift(dev_t, eval0_t), "image": measure_cone_drift(dev_i, eval0_i)}, "regimes": regimes, "encoder_preservation": enc_pres}
     if collect_uid_preds:

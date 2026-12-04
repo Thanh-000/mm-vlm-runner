@@ -1,4 +1,4 @@
-"""In-memory fp16 image and tokenized text store for reproducible batching."""
+"""In-memory fp16/bf16 image and tokenized text store for reproducible batching."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def _auto_gpu_cache(vlm: Any, est_images: int = 0) -> bool:
 
 
 class PreprocessedTensorStore:
-    """Caches tokenized text and fp16 images in contiguous RAM/VRAM banks for single-kernel gather."""
+    """Caches tokenized text and fp16/bf16 images in contiguous RAM/VRAM banks for single-kernel gather."""
 
     def __init__(
         self,
@@ -92,6 +92,7 @@ class PreprocessedTensorStore:
         max_cached_images: int = 25000,
         workers: int = 0,
         gpu_cache: bool | None = None,
+        allow_bf16: bool = True,
     ):
         self.row_lookup = row_lookup
         self.vlm = vlm
@@ -100,7 +101,7 @@ class PreprocessedTensorStore:
         slots = max(1, int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")))
         self.workers = min(6, max(2, (os.cpu_count() or 4) // max(slots, 2))) if int(workers) <= 0 else max(1, int(workers))
         self.gpu_cache = _auto_gpu_cache(vlm, n_est) if gpu_cache is None else bool(gpu_cache and getattr(vlm, "device", "cpu") == "cuda")
-        self.img_dtype = torch.bfloat16 if (self.gpu_cache and torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
+        self.img_dtype = torch.bfloat16 if (self.gpu_cache and bool(allow_bf16) and torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
         if not self.gpu_cache:
             avail_ram = _system_avail_ram_bytes()
             safe_cap = max(2048, int((avail_ram - 4.5 * (1024 ** 3)) // (3 * 224 * 224 * 2)))

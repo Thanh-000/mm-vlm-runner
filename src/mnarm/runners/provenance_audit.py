@@ -20,6 +20,7 @@ DERIVED_SUPP_FILES: frozenset[str] = frozenset({
     "ICCV_SUPP_PIECE2_SCALING_OOD.md", "ICCV_SUPP_PIECE2_SCALING_OOD.tex",
     "ICCV_SUPP_PIECE3_MNAR_SWEEP.md", "ICCV_SUPP_PIECE3_MNAR_SWEEP.tex",
     "ICCV_ECOSYSTEM_MASTER_RESULTS.json", "ICCV_ECOSYSTEM_MASTER_SUMMARY.md", "ICCV_ECOSYSTEM_MASTER_TABLE.tex",
+    "ICCV_ECOSYSTEM_MASTER_TABLE_DEV.tex", "ICCV_ECOSYSTEM_MASTER_TABLE_TEST.tex",
     "figures/fig_mnar_severity_sweep.png", "figures/fig_mnar_severity_sweep.pdf",
 })
 
@@ -158,21 +159,25 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
     for src in sources:
         label, blobs = _iter_source_files(src)
         dirs: dict[str, dict[str, Any]] = {}
+        raw_blobs: dict[str, dict[str, bytes]] = {}
         for rel, raw in blobs.items():
             p = Path(rel)
             dkey = p.parent.as_posix()
             dirs.setdefault(dkey, {})[p.name] = json.loads(raw.decode("utf8"))
+            raw_blobs.setdefault(dkey, {})[p.name] = raw
 
         cells: list[dict[str, Any]] = []
         src_counts = Counter()
         unverified_missing: list[str] = []
         seen_split_rids: dict[tuple[str, str], str] = {}
-        for dkey in sorted(dirs):
+        _is_rho100_dir = lambda dk: bool(re.search(r"(?:^|/)mnar_sweep/[^/]+/rho_100(?:/|$)", dk))
+        for dkey in sorted(dirs, key=lambda dk: (_is_rho100_dir(dk), dk)):
             files = dirs[dkey]
             lk = files.get("RUN_LOCK.json")
             res_dev = files.get("ICCV_PROTOCOL_RESULTS.json")
             res_tst = files.get("ICCV_PROTOCOL_TEST_RESULTS.json")
             reasons: list[str] = []
+            is_mirror = False
             if lk is None:
                 reasons.append("missing_run_lock")
             if res_dev is None and res_tst is None:
@@ -206,14 +211,21 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
                 rid = (r.get("provenance") or {}).get("run_id") if isinstance(r.get("provenance"), dict) else None
                 if isinstance(rid, str) and rid:
                     if (sp, rid) in seen_split_rids and seen_split_rids[(sp, rid)] != dkey:
-                        reasons.append(f"{sp}:duplicate_run_id")
+                        prev_dkey = seen_split_rids[(sp, rid)]
+                        if _is_rho100_dir(dkey) and raw_blobs.get(dkey, {}).get(fn) == raw_blobs.get(prev_dkey, {}).get(fn):
+                            is_mirror = True
+                        else:
+                            reasons.append(f"{sp}:duplicate_run_id")
                     else:
                         seen_split_rids[(sp, rid)] = dkey
 
             if res_dev is None and res_tst is None:
                 status = "quarantined_orphan_or_interrupted"
             elif "mnarm-iccv-protocol-v4" in schemas.values():
-                status = "v4_verified" if (set(schemas.values()) == {"mnarm-iccv-protocol-v4"} and not reasons) else "quarantined_incomplete_or_mismatched"
+                if set(schemas.values()) == {"mnarm-iccv-protocol-v4"} and not reasons:
+                    status = "mirror_of_seed_11" if is_mirror else "v4_verified"
+                else:
+                    status = "quarantined_incomplete_or_mismatched"
             elif lk is not None and not any("mismatch" in rs or "disallowed" in rs or "duplicate" in rs for rs in reasons) and dh.get("dataset_manifest_sha256"):
                 status = "legacy_with_manifest_hash"
             elif lk is not None and not any("mismatch" in rs or "disallowed" in rs or "duplicate" in rs for rs in reasons) and dh.get("plans_sha256"):
@@ -221,7 +233,7 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
             else:
                 status = "quarantined_incomplete_or_mismatched"
 
-            if status != "v4_verified":
+            if status not in ("v4_verified", "mirror_of_seed_11"):
                 unverified_missing.append(f"{dkey}:status={status},reasons={reasons}")
             src_counts[status] += 1
             totals[status] += 1
@@ -234,6 +246,7 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
                 "has_v4_controls": has_v4_controls,
                 "reasons": reasons,
             })
+        cells.sort(key=lambda c: c["dir"])
         reports.append({"source": label, "counts": dict(src_counts), "unverified_missing_lock_or_provenance": unverified_missing, "cells": cells})
     all_unverified = [f"{r['source']}::{u}" for r in reports for u in r["unverified_missing_lock_or_provenance"]]
     return {"schema": "mnarm-provenance-audit-v2", "total_counts": dict(totals), "unverified_count": len(all_unverified), "unverified_missing_lock_or_provenance": all_unverified, "sources": reports}

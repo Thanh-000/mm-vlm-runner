@@ -182,9 +182,9 @@ def load_crisismmd_contracts(
         earlier_images.update(split_images)
 
     overlap_audit = assert_zero_split_overlap(manifest["rows"], official_eval_splits=True)
-    dev_rows = [{"uid": r["sample_id"], "label": int(r["label"]), "mask": ["text", "image"]} for r in manifest["rows"]["dev"]]
+    dev_rows = [{"uid": r["sample_id"], "group_id": str(r.get("image_sha256") or r["sample_id"]), "label": int(r["label"]), "mask": ["text", "image"]} for r in manifest["rows"]["dev"]]
     test_rows = (
-        [{"uid": r["sample_id"], "label": int(r["label"]), "mask": ["text", "image"]} for r in manifest["rows"]["test"]]
+        [{"uid": r["sample_id"], "group_id": str(r.get("image_sha256") or r["sample_id"]), "label": int(r["label"]), "mask": ["text", "image"]} for r in manifest["rows"]["test"]]
         if allow_test
         else None
     )
@@ -247,6 +247,12 @@ def load_crisismmd_contracts(
         }
         dyn["modality_labels"], dyn["event_overlap"] = mod_lbls, ev_ov
         dyn["shared_image_uids"] = shared_image_uids
+        sha_by_uid = {r["sample_id"]: str(r.get("image_sha256") or r["sample_id"]) for sp in active_splits for r in manifest["rows"][sp]}
+        for r_d in dyn["dev"]:
+            r_d["group_id"] = sha_by_uid.get(r_d["uid"], r_d["uid"])
+        if dyn.get("test"):
+            for r_t in dyn["test"]:
+                r_t["group_id"] = sha_by_uid.get(r_t["uid"], r_t["uid"])
         return dyn
     stage_plans: list[dict[str, Any]] = []
     joint_so_far: dict[str, dict[str, Any]] = {}

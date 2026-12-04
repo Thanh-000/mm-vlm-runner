@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import ast
-import base64
-import hashlib
 import io
 import json
 import tarfile
@@ -15,7 +13,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_NB = ROOT / "colab" / "ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb"
-OUT_ZIP = ROOT / "colab" / "mnarm_iccv_same_bank_code.zip"
 ASSETS_XZ = ROOT / "assets" / "crisismmd_contracts_json.tar.xz"
 DEFAULT_GIT_URL = "https://github.com/Thanh-000/mm-vlm-runner.git"
 
@@ -27,21 +24,6 @@ def _cell(src: str, kind: str = "code", cid: str = "") -> dict:
     if kind == "markdown":
         return {"id": cid, "cell_type": "markdown", "metadata": {}, "source": clean.splitlines(keepends=True)}
     return {"id": cid, "cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": clean.splitlines(keepends=True)}
-
-
-def _pack_repo_zip(zip_path: Path) -> tuple[str, str]:
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    include_roots = ("pyproject.toml", "requirements.lock.txt", "LICENSE", "README.md")
-    include_dirs = ("configs", "docs", "src", "tests")
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fn in include_roots:
-            zf.write(ROOT / fn, fn)
-        for d in include_dirs:
-            for p in sorted((ROOT / d).rglob("*")):
-                if p.is_file() and "__pycache__" not in p.parts:
-                    zf.write(p, p.relative_to(ROOT).as_posix())
-    raw = zip_path.read_bytes()
-    return hashlib.sha256(raw).hexdigest(), base64.b64encode(raw).decode("ascii")
 
 
 def _ensure_contracts_xz() -> Path:
@@ -58,7 +40,6 @@ def _ensure_contracts_xz() -> Path:
 
 
 def build() -> None:
-    code_sha, code_b64 = _pack_repo_zip(OUT_ZIP)
     _ensure_contracts_xz()
     cells = [
         _cell(
@@ -431,7 +412,7 @@ def build() -> None:
         ),
         _cell(
             """
-            import concurrent.futures, os, shutil, threading
+            import concurrent.futures, json, os, shutil, threading
             from collections import deque
             import torch
             from IPython.display import Image as IPyImage, Markdown, display
@@ -524,11 +505,22 @@ def build() -> None:
                     raise RuntimeError(f"{tag} failed (exit={rc}). Last lines:\\n{tail_msg}")
                 return out_sub, bb_name
 
+            def _inflight_dirs(root_d: Path) -> set[Path]:
+                bad = set()
+                for lk in root_d.rglob("RUN_LOCK.json"):
+                    try:
+                        if json.loads(lk.read_text(encoding="utf8")).get("status") != "completed":
+                            bad.add(lk.parent)
+                    except Exception:
+                        bad.add(lk.parent)
+                return bad
+
             def _pack_results_zip(target_zip: Path) -> None:
+                inflight = _inflight_dirs(OUT_DIR)
                 tmp_z = target_zip.with_suffix(".tmp.zip")
                 with zipfile.ZipFile(tmp_z, "w", compression=zipfile.ZIP_DEFLATED) as zout:
                     for fp in sorted(OUT_DIR.rglob("*")):
-                        if fp.is_file() and not (fp.name.endswith(".tmp") or fp.name.endswith(".tmp.zip")):
+                        if fp.is_file() and fp.parent not in inflight and not (fp.name.endswith(".tmp") or fp.name.endswith(".tmp.zip")):
                             try:
                                 zout.write(fp, fp.relative_to(OUT_DIR).as_posix())
                             except FileNotFoundError:
@@ -568,7 +560,7 @@ def build() -> None:
             ds_order = [d for d in ("crisismmd", "dmd", "disaster_m3", "incidents_vqa") if d in DATASET_PATHS] + [d for d in DATASET_PATHS if d not in ("crisismmd", "dmd", "disaster_m3", "incidents_vqa")]
             ran_jobs, group_meta, rem_cnt, queue_tasks = [], {}, {}, []
             n_total_jobs = len(ds_order) * (int(bool(RUN_CLIP)) + int(bool(RUN_SIGLIP)))
-            split_protos = (max_slots >= 4 and len(sel_protos) > 1 and n_total_jobs <= max_slots)
+            split_protos = (max_slots >= 4 and len(sel_protos) > 1 and n_total_jobs < max_slots)
             for ds_name in ds_order:
                 seq_p, img_p = DATASET_PATHS[ds_name]
                 ds_jobs = []
@@ -619,6 +611,7 @@ def build() -> None:
                                     if done_t.get("retries", 0) < 2:
                                         done_t["retries"] = done_t.get("retries", 0) + 1
                                         done_t["vram"] = budget_gib if done_t["retries"] >= 2 else min(budget_gib, round(done_t["vram"] * 1.4, 2))
+                                        done_t["args"] = (*done_t["args"][:8], True)
                                         print(f"[OOM-RETRY] Re-queueing {done_t['args'][0]} with VRAM={done_t['vram']:.1f} GiB (attempt {done_t['retries']}/2)", flush=True)
                                         pending.appendleft(done_t)
                                         continue
@@ -653,11 +646,15 @@ def build() -> None:
                             pass
                 if any(OUT_DIR.rglob("ICCV_PROTOCOL*RESULTS.json")):
                     try:
-                        write_ecosystem_master_summary(OUT_DIR, splits=("test", "dev") if CONFIRM_FREEZE_TEST else ("dev",))
                         _pack_results_zip(CKPT_ZIP)
                         print(f"[FINALLY-CHECKPOINT] Preserved completed protocols -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} bytes)", flush=True)
-                    except Exception:
-                        pass
+                    except Exception as exc_pk:
+                        print(f"[WARN] Final checkpoint pack failed: {exc_pk}", flush=True)
+                    try:
+                        write_ecosystem_master_summary(OUT_DIR, splits=("test", "dev") if CONFIRM_FREEZE_TEST else ("dev",))
+                        _pack_results_zip(CKPT_ZIP)
+                    except Exception as exc_sw:
+                        print(f"[WARN] Final master summary refresh failed: {exc_sw}", flush=True)
 
             master_md = write_ecosystem_master_summary(OUT_DIR, splits=("test", "dev") if CONFIRM_FREEZE_TEST else ("dev",))
             display(Markdown(master_md.read_text(encoding="utf8")))
@@ -697,7 +694,6 @@ def build() -> None:
                 if w:
                     raise SyntaxError(f"SyntaxWarning in cell {idx}: {w[0].message}")
     OUT_NB.write_text(nb_json, encoding="utf8")
-    print(f"Built {OUT_ZIP} ({len(base64.b64decode(code_b64))} B, sha={code_sha[:12]})")
     print(f"Built {OUT_NB} ({len(nb_json)} B)")
 
 

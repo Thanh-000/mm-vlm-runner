@@ -142,13 +142,14 @@ def _plot_encoder_preservation(backbone: str, anchor_name: str, anchor: dict[str
         a for a in ("mean", "tsvm", "knots", "iso_cts", "wudi", "dop", "dc_lora", "seq_ft", "seq_lmnar", "mg_clip")
         if a in arms and isinstance(arms[a].get("encoder_preservation"), dict) and "retrieval" in arms[a]["encoder_preservation"]
     ]
-    raw_lbl, re_lbl = "Raw Adapted Encoder", "After O(d) Isometric Re-Anchor"
+    raw_lbl, re_lbl = "Raw Adapted vs theta_0 Prompts", "After O(d) Isometric Re-Anchor"
     for idx, arm in enumerate(enc_arms):
         ep = arms[arm]["encoder_preservation"]
         x0 = ep["retrieval"]["i2t_r1"] * 100.0
-        y0 = ep["unseen_prompt_paired_f1"] * 100.0
+        y0_raw = ep.get("unseen_prompt_vs_theta0_f1", ep["unseen_prompt_paired_f1"])
+        y0 = y0_raw * 100.0
         x1 = ep.get("retrieval_reanchored", ep["retrieval"])["i2t_r1"] * 100.0
-        y1 = ep.get("unseen_prompt_reanchored_f1", ep["unseen_prompt_paired_f1"]) * 100.0
+        y1 = ep.get("unseen_prompt_reanchored_f1", y0_raw) * 100.0
         ax.scatter([x0], [y0], marker="o", s=65, color="#D55E00", edgecolors="white", zorder=3, label=raw_lbl if idx == 0 else None)
         ax.scatter([x1], [y1], marker="*", s=135, color="#009E73", edgecolors="white", zorder=4, label=re_lbl if idx == 0 else None)
         ax.annotate("", xy=(x1, y1), xytext=(x0, y0), arrowprops={"arrowstyle": "->", "color": "#009E73", "lw": 1.6, "alpha": 0.85})

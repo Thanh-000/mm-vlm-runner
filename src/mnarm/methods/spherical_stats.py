@@ -175,7 +175,7 @@ def _fit_direct_oof_tau(
         cov_f, _, _ = _oas_shrinkage_covariance(u_tr, y_tr, obs, shrinkage=shrinkage)
         prec_f = _safe_precision_from_cov(cov_f, is_partial, partial_cov_mode, sigma2_trans=sigma2_trans, alpha_ep=alpha_ep)
         mu_mat = torch.stack([u_tr[y_tr == c].mean(dim=0) for c in obs], dim=0)
-        if partial_cov_mode != "raw_oas":
+        if partial_cov_mode not in ("raw_oas", "spectral_floor_noeq"):
             mu_mat = _equalize_mahalanobis_centroids(mu_mat, prec_f, obs_rng)
         w_f = mu_mat @ prec_f
         oof_scores_list.append(u[f_idx] @ w_f.T + (-0.5 * (mu_mat * w_f).sum(dim=-1)).unsqueeze(0))
@@ -224,7 +224,7 @@ def _fit_stat_oof_tau(
             for c in obs
         ] + [ec.to(dtype=torch.float64, device="cpu") for ec in extra]
         mu_f = torch.stack(mu_fold, dim=0)
-        if partial_cov_mode != "raw_oas":
+        if partial_cov_mode not in ("raw_oas", "spectral_floor_noeq"):
             mu_f = _equalize_mahalanobis_centroids(mu_f, prec, obs_rng)
         w_f = mu_f @ prec
         b_f = -0.5 * (mu_f * w_f).sum(dim=-1)

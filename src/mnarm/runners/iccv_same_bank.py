@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
-import math
 import os
 import time
 from pathlib import Path
@@ -12,29 +10,20 @@ from typing import Any
 
 import torch
 
-from mnarm.core import _git_metadata, build_run_lock, compute_code_tree_sha256, load_yaml, seed_everything, write_json_atomic
+from mnarm.core import _git_metadata, build_run_lock, compute_code_tree_sha256, current_hardware_signature, load_yaml, seed_everything, write_json_atomic
 from mnarm.data import PreprocessedTensorStore, load_benchmark_contracts
-from mnarm.data.replay_and_hashes import is_resume_config_and_lock_valid
-from mnarm.methods import ALL_MERGE_METHODS, PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
+from mnarm.methods import PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
+from mnarm.methods.pal_downdate import pal_replace_completion
 from mnarm.models import MultimodalVLM
 from mnarm.runners.iccv_eval import evaluate_protocol_splits
-from mnarm.runners.iccv_report import SEQ_ORACLE_ARMS, render_protocol_report, write_ecosystem_master_summary, write_same_bank_suite_outputs
+from mnarm.runners.iccv_report import render_protocol_report, write_ecosystem_master_summary, write_same_bank_suite_outputs
+from mnarm.runners.iccv_resume import _is_v21_valid, _requested_arms
 from mnarm.runners.iccv_trajectory import record_stage_dev_snapshot, summarize_stage_trajectory
 from mnarm.runners.iccv_uid_and_ckpt import accumulate_stage_bank, cached_base0_features
 from mnarm.runners.stage_ops import collect_masked_cal_bundle, collect_train_features_by_modality, train_lora_stage
 
 _cached_base0_features = cached_base0_features
 _accumulate_stage_bank = accumulate_stage_bank
-
-
-def _requested_arms(config: dict[str, Any]) -> set[str]:
-    available = set(ALL_MERGE_METHODS) | set(SEQ_ORACLE_ARMS)
-    if not config.get("include_mg_clip", True):
-        available.remove("mg_clip")
-    selected = set(config.get("arms_subset") or available)
-    if selected - available:
-        raise ValueError(f"Unknown or disabled arms: {sorted(selected - available)}")
-    return selected
 
 
 def run_single_protocol_same_bank(
@@ -76,7 +65,7 @@ def run_single_protocol_same_bank(
         "git_commit": lock_start["git_commit"], "git_dirty": lock_start.get("git_dirty"),
         "code_tree_sha256": lock_start.get("code_tree_sha256"), "effective_deterministic": lock_start["effective_deterministic"],
         "turbo_kernels": lock_start["turbo_kernels"], "effective_use_amp": bool(use_amp),
-        "has_uid_predictions": True, "optimizer_batch_policy": lock_start["optimizer_batch_policy"],
+        "has_uid_predictions": True, "optimizer_batch_policy": lock_start["optimizer_batch_policy"], "effective_micro_batch_size": eff_micro_bs, "effective_eval_batch_size": eff_eval_bs,
         **{k: lock_start.get(k) for k in ("amp_dtype", "bf16_supported", "gpu_name", "torch_version", "cuda_version", "svd_device", "mnarm_active_slots")},
         **{k: ds["hashes"].get(k) for k in ("dataset_manifest_sha256", "stage_contract_sha256", "observed_schedule_sha256", "exposure_schedule_sha256")},
     }
@@ -125,8 +114,12 @@ def run_single_protocol_same_bank(
             b_obj.update_stage(u_expert_t=tf_st["text_x"], u_base_t=tf_b0_mod["text_x"], y_t=tf_st["text_y"], u_expert_i=tf_st["image_x"], u_base_i=tf_b0_mod["image_x"], y_i=tf_st["image_y"], paired_base_t=tf_b0_pair["paired_t"], paired_base_i=tf_b0_pair["paired_i"])
 
         _upd_b(b0_bank, tf_b0_mod)
-        for m_views, (m_t, m_i, m_y) in tf_b0_mod["by_mask"].items():
-            pal.update(m_t, m_i, m_y, m_views)
+        if st.get("is_completion") and t >= 2:
+            old_b0 = _cached_base0_features(vlm, ds["stages"][t - 2]["fit"], store, eff_eval_bs, use_amp, b0_cache)
+            pal_replace_completion(pal, old_b0["by_mask"], tf_b0["by_mask"])
+        else:
+            for m_views, (m_t, m_i, m_y) in tf_b0_mod["by_mask"].items():
+                pal.update(m_t, m_i, m_y, m_views)
 
         exp_s = _tr("stage_expert", None, st["fit"], fit_cls, "std_ce", t, 0)
         exp_deltas.append(vlm.extract_lora_delta(exp_s))
@@ -231,35 +224,6 @@ def run_single_protocol_same_bank(
     return payload_out
 
 
-def _is_v21_valid(
-    p_json: Path, expected_cfg: dict[str, Any] | None = None, expected_hashes: dict[str, Any] | None = None,
-    run_lock_path: Path | None = None, *, expected_split: str | None = None, expected_git_commit: str | None = None,
-    expected_turbo: bool | None = None, expected_code_tree_sha256: str | None = None,
-) -> dict[str, Any] | None:
-    if not p_json.is_file():
-        return None
-    cached_p = json.loads(p_json.read_text(encoding="utf8"))
-    arms, tsvm_rg = cached_p.get("arms", {}), cached_p.get("arms", {}).get("tsvm", {}).get("regimes", {})
-    requested = _requested_arms(expected_cfg if expected_cfg is not None else cached_p.get("config", {}))
-    raw_scores = [arms.get(a, {}).get("regimes", {}).get("raw", {}).get("paired", {}).get("macro_f1") for a in requested]
-    ok = (
-        cached_p.get("schema") == "mnarm-iccv-protocol-v4" and (expected_split is None or cached_p.get("split") == expected_split)
-        and all(isinstance(v, (int, float)) and math.isfinite(v) and 0 <= v <= 1 for v in raw_scores)
-        and ("tsvm" not in arms or (
-            "css_raw_frame" in cached_p.get("ablation_tsvm", {}) and "ncm" in tsvm_rg and "oas_lda" in tsvm_rg
-            and "balanced_ece" in tsvm_rg.get("raw", {}).get("paired", {})
-            and "cone_scale_p" in tsvm_rg.get("zero_mnar", {}).get("diagnostics", {}).get("towers", {}).get("text", {})
-        ))
-    )
-    if ok and not is_resume_config_and_lock_valid(
-        cached_p.get("config", {}), expected_cfg, expected_hashes, run_lock_path,
-        cached_provenance=cached_p.get("provenance"), expected_split=expected_split, expected_git_commit=expected_git_commit,
-        expected_turbo=expected_turbo, expected_code_tree_sha256=expected_code_tree_sha256,
-    ):
-        return None
-    return cached_p if ok else None
-
-
 def run_iccv_same_bank(
     config: dict[str, Any], seq_inputs: Path, images_dir: Path, out_dir: Path,
     protocols: list[str] | tuple[str, ...] | None = None, resume: bool = False,
@@ -280,28 +244,34 @@ def run_iccv_same_bank(
     if allow_test and not base_ds.get("test"):
         raise ValueError("Confirmatory evaluation requires a nonempty test split")
     eff_rev = None if model_override else config.get("revision")
-    vlm = vlm or MultimodalVLM(backbone, model_override or config["model_id"], device=device, rank=int(config["lora_rank"]), alpha=int(config["lora_alpha"]), revision=eff_rev, local_files_only=bool(model_override))
-    protos_full, unseen_protos = vlm.encode_prompts(base_ds["orig_prompts"]), vlm.encode_prompts(base_ds["unseen_prompts"])
-    store = store or PreprocessedTensorStore(base_ds["lookup"], vlm, max_cached_images=int(config.get("max_cached_images", 25000)), workers=int(config.get("workers", 0)))
+    protos_full: torch.Tensor | None = None
+    unseen_protos: torch.Tensor | None = None
     dev_cache, base0_cache, per_proto, per_proto_test = {}, {"text": {}, "image": {}}, {}, {}
     repo_root = Path(__file__).resolve().parents[3]
     git_c, code_sha, turbo_b = _git_metadata(repo_root)["git_commit"], compute_code_tree_sha256(repo_root), os.environ.get("MNARM_TURBO_KERNELS", "0") == "1"
+    exp_hw = current_hardware_signature(bool(config.get("use_amp", True)))
 
     for p in protos:
         p_out = out_dir / f"{backbone}_{p.lower()}"
         pcfg = {**config, "protocol": p, "revision": eff_rev, "use_amp": bool(config.get("use_amp", True)), "experiment": f"iccv_same_bank_{ds_name}_{backbone}_{p.lower()}", **({"model_override": model_override} if model_override else {})}
         p_hashes = base_ds["hashes"] if p == "P4" else load_benchmark_contracts(ds_name, seq_inputs, images_dir, p, allow_test=allow_test, seed=seed_i, split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=mnar_r, text_source_mode=txt_mode)["hashes"]
-        c_dev = _is_v21_valid(p_out / "ICCV_PROTOCOL_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="dev", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha) if resume else None
+        c_dev = _is_v21_valid(p_out / "ICCV_PROTOCOL_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="dev", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha, expected_hw=exp_hw) if resume else None
         tcfg = {**pcfg, "allow_test": True, "method_freeze": "CSS-CT-v4"}
-        c_tst = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha) if (resume and allow_test) else None
+        c_tst = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha, expected_hw=exp_hw) if (resume and allow_test) else None
         if c_dev is not None and ((not allow_test) or (c_tst is not None)):
             per_proto[p] = c_dev
             if c_tst is not None:
                 per_proto_test[p] = c_tst
         else:
+            if vlm is None:
+                vlm = MultimodalVLM(backbone, model_override or config["model_id"], device=device, rank=int(config["lora_rank"]), alpha=int(config["lora_alpha"]), revision=eff_rev, local_files_only=bool(model_override))
+            if protos_full is None or unseen_protos is None:
+                protos_full, unseen_protos = vlm.encode_prompts(base_ds["orig_prompts"]), vlm.encode_prompts(base_ds["unseen_prompts"])
+            if store is None:
+                store = PreprocessedTensorStore(base_ds["lookup"], vlm, max_cached_images=int(config.get("max_cached_images", 25000)), workers=int(config.get("workers", 0)), allow_bf16=bool(config.get("use_amp", True)))
             per_proto[p] = run_single_protocol_same_bank(pcfg, seq_inputs, images_dir, p_out, vlm, protos_full, unseen_protos, store, dev_cache, base0_cache=base0_cache, confirm_freeze=allow_test)
             if allow_test:
-                loaded_t = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha)
+                loaded_t = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha, expected_hw=exp_hw)
                 if loaded_t is None:
                     raise RuntimeError(f"{p}: confirmatory test result is missing or failed validation in {p_out}")
                 per_proto_test[p] = loaded_t

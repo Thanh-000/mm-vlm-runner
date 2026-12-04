@@ -232,7 +232,7 @@ def compute_theta0_preservation(
     zt_u, zi_u = proto_logits(e0_t, unseen_protos_full, seen, scale), proto_logits(e0_i, unseen_protos_full, seen, scale)
     r1 = eval_retrieval_r1(e0_t, e0_i)
     ood_f1 = float(eval_view_suite({"text": zt_u, "image": zi_u, "paired": 0.5 * (zt_u + zi_u)}, y, seen, early, late)["paired"]["macro_f1"])
-    return {"unseen_prompt_paired_f1": ood_f1, "unseen_prompt_reanchored_f1": ood_f1, "retrieval": r1, "retrieval_reanchored": r1}
+    return {"unseen_prompt_paired_f1": ood_f1, "unseen_prompt_vs_theta0_f1": ood_f1, "unseen_prompt_reanchored_f1": ood_f1, "retrieval": r1, "retrieval_reanchored": r1}
 
 
 def fit_pal_cal_biases(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ _REGIMES = ("raw", "gr_clip", "unlab_center", "ncm", "oas_lda", "cal_bias", "zer
 
 
 def _fm(v: float | None) -> str:
-    return f"{v:.2f}" if v is not None else "--"
+    return f"{float(v):.2f}" if (isinstance(v, (int, float)) and math.isfinite(float(v))) else "--"
 
 
 def _verify_protocol_json(
@@ -48,7 +49,7 @@ def _proto_subset_cell(
         if not isinstance(rg, dict):
             continue
         raw_v = rg.get("summary", {}).get("view3_mean_f1") if metric == "view3" else rg.get("paired", {}).get(metric)
-        if raw_v is not None:
+        if raw_v is not None and math.isfinite(float(raw_v)):
             p_vals[p] = float(raw_v) * 100.0
     n_req = len(protos)
     cov = f"{len(p_vals)}/{n_req} protocol ({','.join(p_vals)})"
@@ -66,14 +67,28 @@ def _four_proto_cell(
 def _row_recipe_sig(proto_records: dict[str, dict[str, Any]]) -> dict[str, Any]:
     rec = next(iter(proto_records.values()))
     cfg, pv = rec.get("config", {}), rec.get("provenance") or {}
+    seed_v = cfg.get("seed")
     return {
         "git_commit": pv.get("git_commit"),
         "code_tree_sha256": pv.get("code_tree_sha256"),
         "turbo_kernels": pv.get("turbo_kernels", False),
         "amp_dtype": pv.get("amp_dtype"),
-        "seed": cfg.get("seed"),
+        "gpu_name": pv.get("gpu_name"),
+        "svd_device": pv.get("svd_device"),
+        "torch_version": pv.get("torch_version"),
+        "effective_use_amp": pv.get("effective_use_amp"),
+        "optimizer_batch_policy": pv.get("optimizer_batch_policy"),
+        "seed": seed_v,
+        "split_seed": seed_v if cfg.get("split_seed") is None else cfg.get("split_seed"),
+        "class_order_seed": 11 if cfg.get("class_order_seed") is None else int(cfg["class_order_seed"]),
         "mnar_missing_rate": round(float(cfg.get("mnar_missing_rate", 1.0)), 8),
         "text_source_mode": str(cfg.get("text_source_mode", "annotated_report")),
+        "epochs": cfg.get("epochs"),
+        "lr": round(float(cfg["lr"]), 12) if cfg.get("lr") is not None else None,
+        "lora_rank": cfg.get("lora_rank"),
+        "lora_alpha": cfg.get("lora_alpha"),
+        "weight_decay": round(float(cfg["weight_decay"]), 12) if cfg.get("weight_decay") is not None else None,
+        "shrinkage": str(cfg.get("shrinkage", "oas")),
     }
 
 
@@ -106,8 +121,8 @@ def _extract_group_stats(
         proto_records[p_name] = res
         ledger[p_name] = {k: pv.get(k) for k in ("run_id", "run_fingerprint", "git_commit", "code_tree_sha256")} | {"path": jp.as_posix()}
         per_proto[p_name] = {
-            arm_k: {rk: round(rv["paired"]["macro_f1"] * 100.0, 4) for rk, rv in arec.get("regimes", {}).items()
-                    if isinstance(rv, dict) and rv.get("paired", {}).get("macro_f1") is not None}
+            arm_k: {rk: round(float(rv["paired"]["macro_f1"]) * 100.0, 4) for rk, rv in arec.get("regimes", {}).items()
+                    if isinstance(rv, dict) and rv.get("paired", {}).get("macro_f1") is not None and math.isfinite(float(rv["paired"]["macro_f1"]))}
             for arm_k, arec in res.get("arms", {}).items()
         }
     if not proto_records:
@@ -149,10 +164,12 @@ def _extract_group_stats(
             for m in present_merge:
                 rg = proto_records[p]["arms"][m]["regimes"]
                 zp = rg["zero_mnar"]["paired"]["macro_f1"]
+                if not math.isfinite(float(zp)):
+                    continue
                 w["tot"] += 1
                 for wk in comparisons:
                     score = rg.get(wk, {}).get("paired", {}).get("macro_f1")
-                    if score is not None:
+                    if score is not None and math.isfinite(float(score)):
                         comparisons[wk] += 1
                         w[wk] += int(zp > score)
         wins = w
@@ -217,7 +234,9 @@ def write_ecosystem_master_summary(out_root: Path, *, splits: tuple[str, ...] = 
     tex_blocks: list[str] = ["% Auto-generated 4-benchmark ICCV Master Booktabs Table (split-separated)"]
     for sp in ("test", "dev"):
         rows = master_data[sp]
+        sp_tex_p = out_root / f"ICCV_ECOSYSTEM_MASTER_TABLE_{sp.upper()}.tex"
         if sp not in sel_splits or not rows:
+            sp_tex_p.unlink(missing_ok=True)
             continue
         md_lines.append(f"## Split: `{sp}` ({'Confirmatory Frozen Test' if sp == 'test' else 'Validation Dev'})\n")
         x_mism = master_data["cross_row_mismatches"].get(sp) or []
@@ -225,11 +244,17 @@ def write_ecosystem_master_summary(out_root: Path, *, splits: tuple[str, ...] = 
             md_lines.append(f"> [WARN] Cross-row recipe differences in `{sp}`: `{', '.join(x_mism)}`.\n")
         md_lines.append("| Dataset | Backbone | Coverage | Raw | +GR-CLIP | +NCM (0 D_cal) | +OAS-LDA (0 D_cal) | +cal (100% D_cal) | **CSS-CT (0 D_cal)** | P1/P2 CSS | P3/P4 CSS | 3-View (+cal -> CSS) | Wins (vs Raw / NCM / cal) | TSV+CSS | SeqMM+NCM | LMNAR+CSS | MG-CLIP | PAL-RLS | Joint+NCM | Joint+CSS |")
         md_lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+        tex_hdr_cols = [
+            "Dataset", "Backbone", "Coverage", "Raw", "+GR", "+NCM", "+OAS", "+cal",
+            "\\textbf{CSS-CT}", "P1/P2", "P3/P4", "TSV+CSS", "SeqMM+NCM", "MG-CLIP",
+            "PAL-RLS", "Joint+NCM", "Joint+CSS",
+        ]
+        tex_col_spec = "lll" + "r" * (len(tex_hdr_cols) - 3)
         tex_sp = [
             f"% Split: {sp}",
-            "\\begin{tabular}{lllrrrrrrrrrrrrrrr}",
+            f"\\begin{{tabular}}{{{tex_col_spec}}}",
             "\\toprule",
-            "Dataset & Backbone & Coverage & Raw & +GR & +NCM & +OAS & +cal & **CSS-CT** & P1/P2 & P3/P4 & TSV+CSS & SeqMM+NCM & MG-CLIP & PAL-RLS & Joint+NCM & Joint+CSS \\\\",
+            " & ".join(tex_hdr_cols) + " \\\\",
             "\\midrule",
         ]
         for r in rows:
@@ -238,19 +263,20 @@ def write_ecosystem_master_summary(out_root: Path, *, splits: tuple[str, ...] = 
                 (f"{w[k]}/{den[k]}" if den[k] else "--") + (f" ({den[k]}/{w['tot']} pairs)" if den[k] < w["tot"] else "")
                 for k in ("raw", "ncm", "cal_bias")
             ) if den else "--"
-            css_md = f"**{_fm(r['css_ct'])}**" if r["css_ct"] is not None else "--"
-            v3_md = f"{_fm(r['v3_cal'])} -> **{_fm(r['v3_css'])}**" if r["v3_css"] is not None else "--"
+            css_md = f"**{_fm(r['css_ct'])}**" if _fm(r["css_ct"]) != "--" else "--"
+            v3_md = f"{_fm(r['v3_cal'])} -> **{_fm(r['v3_css'])}**" if _fm(r["v3_css"]) != "--" else "--"
+            cov_disp = r["coverage"] + ("" if r.get("full_merge_suite", True) else " (subset)")
             md_lines.append(
-                f"| `{r['dataset']}` | `{r['backbone']}` | {r['coverage']} | {_fm(r['raw'])} | {_fm(r['gr_clip'])} | {_fm(r['ncm'])} | {_fm(r['oas_lda'])} | {_fm(r['cal_bias'])} | {css_md} | "
+                f"| `{r['dataset']}` | `{r['backbone']}` | {cov_disp} | {_fm(r['raw'])} | {_fm(r['gr_clip'])} | {_fm(r['ncm'])} | {_fm(r['oas_lda'])} | {_fm(r['cal_bias'])} | {css_md} | "
                 f"{_fm(r['p12_css'])} | {_fm(r['p34_css'])} | {v3_md} | {w_str} | {_fm(r['tsvm_css'])} | {_fm(r['seq_mm_ncm'])} | {_fm(r['lmnar_css'])} | {_fm(r['mg_clip'])} | {_fm(r['pal_rls'])} | {_fm(r['joint_ncm'])} | {_fm(r['joint_css'])} |"
             )
-            ds_tex, bb_tex, cov_tex = r["dataset"].replace("_", "\\_"), r["backbone"].replace("_", "\\_"), r["coverage"].replace("_", "\\_")
-            css_tex = f"\\textbf{{{_fm(r['css_ct'])}}}" if r["css_ct"] is not None else "--"
+            ds_tex, bb_tex, cov_tex = r["dataset"].replace("_", "\\_"), r["backbone"].replace("_", "\\_"), cov_disp.replace("_", "\\_")
+            css_tex = f"\\textbf{{{_fm(r['css_ct'])}}}" if _fm(r["css_ct"]) != "--" else "--"
             tex_sp.append(
                 f"\\texttt{{{ds_tex}}} & \\texttt{{{bb_tex}}} & {cov_tex} & {_fm(r['raw'])} & {_fm(r['gr_clip'])} & {_fm(r['ncm'])} & {_fm(r['oas_lda'])} & {_fm(r['cal_bias'])} & {css_tex} & {_fm(r['p12_css'])} & {_fm(r['p34_css'])} & {_fm(r['tsvm_css'])} & {_fm(r['seq_mm_ncm'])} & {_fm(r['mg_clip'])} & {_fm(r['pal_rls'])} & {_fm(r['joint_ncm'])} & {_fm(r['joint_css'])} \\\\"
             )
         tex_sp.extend(["\\bottomrule", "\\end{tabular}", ""])
-        (out_root / f"ICCV_ECOSYSTEM_MASTER_TABLE_{sp.upper()}.tex").write_text("\n".join(tex_sp), encoding="utf8")
+        sp_tex_p.write_text("\n".join(tex_sp), encoding="utf8")
         tex_blocks.extend(tex_sp)
         md_lines.append("")
     md_text = "\n".join(md_lines) + "\n"

@@ -122,7 +122,7 @@ def verify_projection_weight_fold(
         return {
             "tower": tower,
             "fold_mode": fold_mode,
-            "extra_params": 0,
+            "extra_params": int(q_mat.shape[0]) * int(q_mat.shape[1]),
             "max_abs_diff": float((re_u - exp_u).abs().max().item()),
             "norm_preservation_diff": norm_diff,
             "restored": True,

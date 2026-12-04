@@ -21,6 +21,6 @@ lr: 3.0e-4
 mg_clip_lr: 5.0e-4
 weight_decay: 1.0e-4
 max_cached_images: 25000
-workers: 4
+workers: 0
 shrinkage: null
 include_mg_clip: true

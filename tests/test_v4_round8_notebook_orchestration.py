@@ -97,7 +97,7 @@ def test_supplementary_notebooks_static_safety_invariants() -> None:
         assert 'if ds == "dmd" and not RUN_DMD:' in c4
         assert "if sh_tot < 1 or sh_idx < 1 or sh_idx > sh_tot:" in c4
         summary_lines = [ln for ln in c4.splitlines() if ":SUMMARY" in ln and "_run_job(" in ln]
-        assert len(summary_lines) == 3, f"Expected 3 :SUMMARY calls in {nb_name}"
+        assert len(summary_lines) == 1, f"Expected 1 :SUMMARY call in {nb_name}"
         for ln in summary_lines:
             assert "force_resume=True" in ln, f"Missing force_resume=True in {nb_name}: {ln}"
 

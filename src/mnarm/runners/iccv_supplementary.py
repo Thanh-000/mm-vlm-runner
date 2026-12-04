@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
 import shutil
 from collections import defaultdict
@@ -139,19 +141,39 @@ def _collect_suite_split_groups(supp_root: Path) -> list[Path]:
 def write_supplementary_suite(supp_root: Path, *, split_mode: str | None = None) -> Path:
     """Aggregate all 3 supplementary pieces + Piece 1B fixed-order stability under one unified single-split mode."""
     supp_root.mkdir(parents=True, exist_ok=True)
-    sync_files = ("ICCV_PROTOCOL_RESULTS.json", "ICCV_PROTOCOL_TEST_RESULTS.json", "ICCV_PROTOCOL_REPORT.md", "ICCV_PROTOCOL_TEST_REPORT.md", "RUN_LOCK.json")
-    for bs in ("clip_b16", "siglip_b16"):
-        for pr in ("p3", "p4"):
-            src_d = supp_root / "multiseed" / "dmd" / "seed_11" / f"{bs}_same_bank" / f"{bs}_{pr}"
-            dst_d = supp_root / "mnar_sweep" / "dmd" / "rho_100" / f"{bs}_same_bank" / f"{bs}_{pr}"
-            if src_d.is_dir():
+    sync_files = (
+        "ICCV_PROTOCOL_RESULTS.json",
+        "ICCV_PROTOCOL_TEST_RESULTS.json",
+        "ICCV_PROTOCOL_REPORT.md",
+        "ICCV_PROTOCOL_TEST_REPORT.md",
+        "UID_PREDICTIONS_dev.json",
+        "UID_PREDICTIONS_test.json",
+        "RUN_LOCK.json",
+    )
+    if (supp_root / "mnar_sweep" / "dmd").is_dir():
+        for bs in ("clip_b16", "siglip_b16"):
+            for pr in ("p3", "p4"):
+                src_d = supp_root / "multiseed" / "dmd" / "seed_11" / f"{bs}_same_bank" / f"{bs}_{pr}"
+                dst_d = supp_root / "mnar_sweep" / "dmd" / "rho_100" / f"{bs}_same_bank" / f"{bs}_{pr}"
+                lk_p = src_d / "RUN_LOCK.json"
+                if not (src_d.is_dir() and lk_p.is_file()):
+                    continue
+                try:
+                    if json.loads(lk_p.read_text(encoding="utf8")).get("status") != "completed":
+                        continue
+                except Exception:
+                    continue
                 dst_d.mkdir(parents=True, exist_ok=True)
                 for fn in sync_files:
-                    if (src_d / fn).is_file():
-                        if (dst_d / fn).is_file() and (src_d / fn).read_bytes() != (dst_d / fn).read_bytes():
-                            raise ValueError(f"Conflicting seed_11 vs rho_100 artifact for {bs}/{pr}/{fn}")
-                        if not (dst_d / fn).is_file():
-                            shutil.copy2(src_d / fn, dst_d / fn)
+                    src_f, dst_f = src_d / fn, dst_d / fn
+                    if not src_f.is_file():
+                        continue
+                    src_b = src_f.read_bytes()
+                    if dst_f.is_file() and dst_f.read_bytes() == src_b:
+                        continue
+                    tmp_f = dst_f.with_suffix(dst_f.suffix + ".tmp")
+                    tmp_f.write_bytes(src_b)
+                    os.replace(tmp_f, dst_f)
 
     unified_split = split_mode or select_strict_split(_collect_suite_split_groups(supp_root))
     p1 = _summarize_piece1(supp_root / "multiseed", supp_root, split_mode=unified_split)
@@ -202,10 +224,10 @@ def write_supplementary_suite(supp_root: Path, *, split_mode: str | None = None)
     return out_md
 
 
-def merge_supplementary_zips(zip_paths: list[Path], out_dir: Path) -> Path:
+def merge_supplementary_zips(zip_paths: list[Path], out_dir: Path, *, split_mode: str | None = None) -> Path:
     """Verify collision-free zip inventories, unpack shard zips, and build unified split-pure reports."""
     verify_and_extract_supplementary_zips(zip_paths, out_dir)
-    return write_supplementary_suite(out_dir)
+    return write_supplementary_suite(out_dir, split_mode=split_mode)
 
 
 def main() -> None:
@@ -214,7 +236,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--split", choices=("dev", "test"), default=None)
     args = ap.parse_args()
-    out_md = merge_supplementary_zips(args.zips, args.out) if args.zips else write_supplementary_suite(args.out, split_mode=args.split)
+    out_md = merge_supplementary_zips(args.zips, args.out, split_mode=args.split) if args.zips else write_supplementary_suite(args.out, split_mode=args.split)
     print(f"[ICCV SUPPLEMENTARY MASTER WRITTEN] {out_md}", flush=True)
 
 

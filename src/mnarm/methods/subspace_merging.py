@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Callable
 
 import torch
@@ -10,6 +9,7 @@ import torch
 from mnarm.methods.iterative_merging import (
     _dop_merge,
     _dop_merge_pair,
+    _gpu_svd_allowed,
     _opcm_merge,
     _prep_active,
     _wudi_matrix,
@@ -18,16 +18,7 @@ from mnarm.methods.iterative_merging import (
 
 
 def _svd_dev() -> torch.device:
-    if not torch.cuda.is_available():
-        return torch.device("cpu")
-    if int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2:
-        return torch.device("cuda")
-    try:
-        if torch.cuda.get_device_properties(0).total_memory >= 36 * (1024 ** 3):
-            return torch.device("cuda")
-    except Exception:
-        pass
-    return torch.device("cpu")
+    return torch.device("cuda" if _gpu_svd_allowed() else "cpu")
 
 
 def _tower_group(key: str) -> str:

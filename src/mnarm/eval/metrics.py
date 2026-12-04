@@ -254,7 +254,8 @@ def _batch_cluster_macro_f1(cm_cl: torch.Tensor, idx_c: torch.Tensor, k: int) ->
 
 
 def _run_boot_f1(flats: list[torch.Tensor], k: int, n: int, n_resamples: int, seed: int, cluster_ids: list[str] | None, combine) -> tuple[list[torch.Tensor], str]:
-    use_cl = cluster_ids is not None and len(cluster_ids) == n and len(set(cluster_ids)) < n
+    n_unique_cl = len(set(cluster_ids)) if cluster_ids is not None else 0
+    use_cl = cluster_ids is not None and len(cluster_ids) == n and 20 <= n_unique_cl < n
     gen, parts, n_res = torch.Generator().manual_seed(int(seed)), [], int(n_resamples)
     if use_cl:
         assert cluster_ids is not None
@@ -314,19 +315,28 @@ def holm_bonferroni_adjust(boot_map: dict[str, dict[str, float]]) -> dict[str, d
     return boot_map
 
 
-def eval_retrieval_r1(feats_t: torch.Tensor, feats_i: torch.Tensor) -> dict[str, float]:
+def eval_retrieval_r1(
+    feats_t: torch.Tensor,
+    feats_i: torch.Tensor,
+    ref_t: torch.Tensor | None = None,
+    ref_i: torch.Tensor | None = None,
+) -> dict[str, float]:
     """Compute multi-positive duplicate-safe cross-modal Recall@1 (I->T and T->I) plus strict diagonal diagnostics."""
     if feats_t.shape[0] == 0 or feats_t.shape[0] != feats_i.shape[0]:
         return {"i2t_r1": 0.0, "t2i_r1": 0.0}
     ut = torch.nn.functional.normalize(feats_t.detach().cpu().float(), dim=-1)
     ui = torch.nn.functional.normalize(feats_i.detach().cpu().float(), dim=-1)
+    rt = torch.nn.functional.normalize(ref_t.detach().cpu().float(), dim=-1) if ref_t is not None else ut
+    ri = torch.nn.functional.normalize(ref_i.detach().cpu().float(), dim=-1) if ref_i is not None else ui
+    if rt.shape[0] != ut.shape[0] or ri.shape[0] != ui.shape[0]:
+        raise ValueError("Reference retrieval tensors must match feats row count")
     sim = ui @ ut.T
     diag_idx = torch.arange(sim.shape[0])
     top_t = sim.argmax(dim=1)
     top_i = sim.argmax(dim=0)
-    # Any caption paired with an identical image embedding (cos >= 1 - 1e-6) is a valid I->T positive (and vice versa).
-    same_i = (ui @ ui.T) >= (1.0 - 1e-6)
-    same_t = (ut @ ut.T) >= (1.0 - 1e-6)
+    # Any caption paired with an identical reference image embedding (cos >= 1 - 1e-6) is a valid I->T positive (and vice versa).
+    same_i = (ri @ ri.T) >= (1.0 - 1e-6)
+    same_t = (rt @ rt.T) >= (1.0 - 1e-6)
     valid = same_i | same_t
     i2t_r1 = float(valid[diag_idx, top_t].float().mean().item())
     t2i_r1 = float(valid[diag_idx, top_i].float().mean().item())

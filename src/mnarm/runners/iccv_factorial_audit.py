@@ -122,12 +122,18 @@ def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool 
                     p = Path(nm)
                     if p.name == "ICCV_PROTOCOL_TEST_RESULTS.json":
                         n_test_files += 1
-                    elif p.name == "ICCV_PROTOCOL_TEST_REPORT.md":
+                    elif p.name == "ICCV_PROTOCOL_TEST_REPORT.md" or (p.name.endswith(".tex") and "_TEST" in p.name) or ("TEST" in p.name and p.name.endswith("_SUMMARY.md")):
                         n_test_reports += 1
                     elif p.name == "UID_PREDICTIONS_test.json":
                         n_test_uids += 1
                     elif p.name == "ICCV_ECOSYSTEM_MASTER_SUMMARY.md" and "Split: `test`" in zf.read(nm).decode("utf8", errors="ignore"):
                         master_has_test = True
+                    elif p.name == "ICCV_SUPPLEMENTARY_MASTER_RESULTS.json":
+                        try:
+                            if json.loads(zf.read(nm).decode("utf8")).get("split_mode") == "test":
+                                master_has_test = True
+                        except Exception:
+                            pass
                     elif p.name == "ICCV_PROTOCOL_RESULTS.json":
                         dev_js[p.parent.as_posix()] = json.loads(zf.read(nm).decode("utf8"))
                     elif p.name == "RUN_LOCK.json":
@@ -141,12 +147,18 @@ def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool 
                 rel_p = fp.relative_to(src).parent.as_posix()
                 if fp.name == "ICCV_PROTOCOL_TEST_RESULTS.json":
                     n_test_files += 1
-                elif fp.name == "ICCV_PROTOCOL_TEST_REPORT.md":
+                elif fp.name == "ICCV_PROTOCOL_TEST_REPORT.md" or (fp.name.endswith(".tex") and "_TEST" in fp.name) or ("TEST" in fp.name and fp.name.endswith("_SUMMARY.md")):
                     n_test_reports += 1
                 elif fp.name == "UID_PREDICTIONS_test.json":
                     n_test_uids += 1
                 elif fp.name == "ICCV_ECOSYSTEM_MASTER_SUMMARY.md" and "Split: `test`" in fp.read_text(encoding="utf8", errors="ignore"):
                     master_has_test = True
+                elif fp.name == "ICCV_SUPPLEMENTARY_MASTER_RESULTS.json":
+                    try:
+                        if json.loads(fp.read_text(encoding="utf8")).get("split_mode") == "test":
+                            master_has_test = True
+                    except Exception:
+                        pass
                 elif fp.name == "ICCV_PROTOCOL_RESULTS.json":
                     dev_js[rel_p] = json.loads(fp.read_text(encoding="utf8"))
                 elif fp.name == "RUN_LOCK.json":
@@ -183,6 +195,7 @@ def audit_dev_factorial_sources(sources: list[Path], *, raise_on_conflict: bool 
                 tier, str(cfg.get("dataset", "crisismmd")), str(cfg.get("backbone", "")),
                 str(cfg.get("protocol", "")).upper(), int(cfg.get("seed", 11)),
                 class_order_seed_used(cfg), round(float(cfg.get("mnar_missing_rate", 1.0)), 8),
+                str(cfg.get("text_source_mode", "annotated_report")),
             )
             digest = sha256_bytes(json.dumps(d, sort_keys=True).encode("utf8"))
             source_cell = f"{src.name}::{dkey}"

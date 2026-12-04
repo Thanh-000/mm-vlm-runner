@@ -238,6 +238,7 @@ def is_resume_config_and_lock_valid(
     expected_git_commit: str | None = None,
     expected_turbo: bool | None = None,
     expected_code_tree_sha256: str | None = None,
+    expected_hw: dict[str, Any] | None = None,
 ) -> bool:
     """Strictly validate cached run config, completed RUN_LOCK status, run_id, and run_fingerprint provenance."""
     if expected_cfg is not None:
@@ -309,6 +310,12 @@ def is_resume_config_and_lock_valid(
                 return False
         if expected_code_tree_sha256 is not None and lk_ct != expected_code_tree_sha256:
             return False
+        if expected_hw is not None:
+            for hk, hv in expected_hw.items():
+                if hk not in lock or lock.get(hk) != hv:
+                    return False
+                if hk in cached_provenance and cached_provenance.get(hk) != hv:
+                    return False
         if expected_cfg is not None:
             eff_commit = lock.get("git_commit") if expected_git_commit is None else expected_git_commit
             eff_turbo = bool(lock.get("turbo_kernels", False)) if expected_turbo is None else bool(expected_turbo)

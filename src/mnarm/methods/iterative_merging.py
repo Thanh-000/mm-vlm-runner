@@ -75,14 +75,19 @@ def _tower_of(key: str) -> str:
     return "shared"
 
 
+def _gpu_svd_allowed() -> bool:
+    if not torch.cuda.is_available():
+        return False
+    if int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2:
+        return True
+    try:
+        return torch.cuda.get_device_properties(0).total_memory >= 36 * (1024 ** 3)
+    except Exception:
+        return False
+
+
 def _opcm_merge_tower(deltas: list[dict[str, torch.Tensor]], keys: list[str], alpha: float) -> dict[str, torch.Tensor]:
-    vram_b = 0
-    if torch.cuda.is_available():
-        try:
-            vram_b = torch.cuda.get_device_properties(0).total_memory
-        except Exception:
-            vram_b = 0
-    dev = torch.device("cuda" if (torch.cuda.is_available() and (int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2 or vram_b >= 36 * (1024 ** 3))) else "cpu")
+    dev = torch.device("cuda" if _gpu_svd_allowed() else "cpu")
     merged = {k: deltas[0][k].float().to(dev).clone() for k in keys}
     norm0 = float(torch.cat([merged[k].reshape(-1) for k in keys]).norm().item())
     all_norms = [norm0]
@@ -176,7 +181,7 @@ def _dop_merge_pair_batch(
     svd_eps: float = 0.99999,
 ) -> torch.Tensor:
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    gpu_svd = dev.type == "cuda" and int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) <= 2
+    gpu_svd = _gpu_svd_allowed()
     with torch.no_grad():
         d0_cpu = torch.stack([m.detach().float().cpu() for m in mats0], dim=0)
         d1_cpu = torch.stack([m.detach().float().cpu() for m in mats1], dim=0)

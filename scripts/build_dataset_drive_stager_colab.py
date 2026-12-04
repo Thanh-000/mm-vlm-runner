@@ -163,11 +163,7 @@ def build() -> None:
                 sz = local_tar.stat().st_size
                 dt_pack = max(time.perf_counter() - t0, 0.01)
                 digest = _digest_file(local_tar, "sha256")
-                shutil.rmtree(src_dir, ignore_errors=True)
-
                 existing = _find_drive_file(tar_name)
-                if existing:
-                    DRIVE_SVC.files().delete(fileId=existing["id"]).execute()
 
                 t1 = time.perf_counter()
                 media = MediaFileUpload(str(local_tar), mimetype="application/x-tar", chunksize=64 * 1024 * 1024, resumable=True)
@@ -180,7 +176,10 @@ def build() -> None:
                 dt_up = max(time.perf_counter() - t1, 0.01)
                 fid = resp["id"]
                 _share_if_requested(fid)
+                if existing and existing.get("id") and existing["id"] != fid:
+                    DRIVE_SVC.files().delete(fileId=existing["id"]).execute()
                 range_ok = _verify_drive_aria2_range(fid) if MAKE_SHAREABLE_LINKS else False
+                shutil.rmtree(src_dir, ignore_errors=True)
                 local_tar.unlink(missing_ok=True)
                 uc_url = f"https://drive.google.com/uc?id={fid}&export=download"
                 view_url = resp.get("webViewLink", f"https://drive.google.com/file/d/{fid}/view?usp=sharing")
@@ -301,9 +300,9 @@ def build() -> None:
             man_local = STAGE_ROOT / "DATASET_ARCHIVES_MANIFEST.json"
             man_local.write_text(json.dumps(RESULTS, indent=2), encoding="utf8")
             old_m = _find_drive_file(man_local.name)
-            if old_m:
+            new_m = DRIVE_SVC.files().create(body={"name": man_local.name, "parents": [DRIVE_FOLDER_ID]}, media_body=MediaFileUpload(str(man_local), mimetype="application/json"), fields="id").execute()
+            if old_m and old_m.get("id") and old_m["id"] != new_m.get("id"):
                 DRIVE_SVC.files().delete(fileId=old_m["id"]).execute()
-            DRIVE_SVC.files().create(body={"name": man_local.name, "parents": [DRIVE_FOLDER_ID]}, media_body=MediaFileUpload(str(man_local), mimetype="application/json"), fields="id").execute()
             man_local.unlink(missing_ok=True)
             print("[MANIFEST UPLOADED TO DRIVE]", flush=True)
             """,

@@ -54,6 +54,7 @@ def evaluate_arm_all_regimes(
     streaming_bank: StreamingClassBank | None, cal0_fx: dict[str, torch.Tensor] | None,
     store: PreprocessedTensorStore, eval_batch_size: int, use_amp: bool,
     shrinkage: float | None, profiler: Profiler, mg_heads: dict[str, Any] | None = None,
+    unseen_prompts: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     """Evaluate one merged/continual arm across all regimes on a single split."""
     fitted = fit_arm_bundle(
@@ -61,6 +62,7 @@ def evaluate_arm_all_regimes(
         protos_full=protos_full, seen_classes=seen_classes, cal_recs=cal_recs, train_recs=train_recs,
         streaming_bank=streaming_bank, cal0_fx=cal0_fx, store=store, eval_batch_size=eval_batch_size,
         use_amp=use_amp, shrinkage=shrinkage, profiler=profiler, mg_heads=mg_heads,
+        unseen_prompts=unseen_prompts,
     )
     return score_arm_on_split(
         fitted, arm_name=arm_name, kind=kind, payload=payload, vlm=vlm, unseen_protos_full=unseen_protos_full,
@@ -94,7 +96,7 @@ def _score_pal_rls_on_split(
     zt_u, zi_u = proto_logits(dev0_t, unseen_protos, seen, scale), proto_logits(dev0_i, unseen_protos, seen, scale)
     r1 = eval_retrieval_r1(dev0_t, dev0_i)
     ood_f1 = float(eval_view_suite({"text": zt_u, "image": zi_u, "paired": 0.5 * (zt_u + zi_u)}, dev_y, seen, early, late)["paired"]["macro_f1"])
-    enc = {"unseen_prompt_paired_f1": ood_f1, "unseen_prompt_reanchored_f1": ood_f1, "retrieval": r1, "retrieval_reanchored": r1}
+    enc = {"unseen_prompt_paired_f1": ood_f1, "unseen_prompt_vs_theta0_f1": ood_f1, "unseen_prompt_reanchored_f1": ood_f1, "retrieval": r1, "retrieval_reanchored": r1}
     return {"cone_drift": {"text": {"theta_deg": 0.0}, "image": {"theta_deg": 0.0}}, "regimes": regimes, "encoder_preservation": enc, "_uid_preds": uid_p}, boot_p
 
 

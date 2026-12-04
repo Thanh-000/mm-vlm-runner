@@ -243,8 +243,8 @@ def build_stages_from_splits(
         if lookup_override is not None
         else {r["uid"]: {"uid": r["uid"], "label": int(r["label"]), "text": r["text"], "image": r["image"]} for r in active_rows}
     )
-    dev_out = [{"uid": r["uid"], "label": int(r["label"]), "mask": ["text", "image"]} for r in dev_rows_raw]
-    test_out = [{"uid": r["uid"], "label": int(r["label"]), "mask": ["text", "image"]} for r in test_rows_raw] if allow_test else None
+    dev_out = [{"uid": r["uid"], "group_id": str(r.get("group_id") or r["uid"]), "label": int(r["label"]), "mask": ["text", "image"]} for r in dev_rows_raw]
+    test_out = [{"uid": r["uid"], "group_id": str(r.get("group_id") or r["uid"]), "label": int(r["label"]), "mask": ["text", "image"]} for r in test_rows_raw] if allow_test else None
     meta_contract = {
         "dataset_name": dataset_name, "protocol": protocol, "class_names": list(class_names),
         "orig_prompts": list(orig_prompts), "unseen_prompts": list(unseen_prompts),

@@ -2,6 +2,7 @@
 # Install CUDA-enabled PyTorch first on GPU machines (e.g. cu124/cu126 wheel).
 torch>=2.4.0
 transformers==4.57.6
+sentencepiece==0.2.2
 datasets==3.2.0
 huggingface-hub==0.36.0
 pillow>=10.0.0

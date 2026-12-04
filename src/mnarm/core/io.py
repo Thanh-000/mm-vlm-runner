@@ -29,7 +29,7 @@ def write_json_atomic(path: Path, payload: Any) -> None:
     """Write JSON atomically via temp file replacement with allow_nan=False."""
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, indent=2, allow_nan=False, ensure_ascii=False)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as stream:
         tmp = Path(stream.name)
     try:
         tmp.write_text(text, encoding="utf8")

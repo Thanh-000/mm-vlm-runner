@@ -336,7 +336,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
         ),
         _cell(
             """
-            import concurrent.futures, os, shutil, subprocess, sys, threading, zipfile
+            import concurrent.futures, json, os, shutil, subprocess, sys, threading, zipfile
             from collections import deque
             from pathlib import Path
             import torch
@@ -358,9 +358,9 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             }
             print_lock = threading.Lock()
             proc_lock = threading.Lock()
-            ckpt_lock = threading.Lock()
+            ckpt_lock = threading.RLock()
             active_procs = set()
-            from mnarm.core import _git_metadata, compute_code_tree_sha256, load_yaml
+            from mnarm.core import _git_metadata, compute_code_tree_sha256, current_hardware_signature, load_yaml
             from mnarm.data import load_benchmark_contracts
             from mnarm.runners.iccv_same_bank import _is_v21_valid
             from mnarm.runners.iccv_supplementary import write_supplementary_suite
@@ -382,12 +382,27 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 for rzp in restored_z:
                     print(f"[RESTORED CHECKPOINT SAFELY] {part_tag_norm}: {rzp}", flush=True)
 
+            def _write_suite_locked() -> Path:
+                with ckpt_lock:
+                    return write_supplementary_suite(SUPP_OUT, split_mode=(None if CONFIRM_FREEZE_TEST else "dev"))
+
+            def _inflight_dirs(root_d: Path) -> set[Path]:
+                bad = set()
+                for lk in root_d.rglob("RUN_LOCK.json"):
+                    try:
+                        if json.loads(lk.read_text(encoding="utf8")).get("status") != "completed":
+                            bad.add(lk.parent)
+                    except Exception:
+                        bad.add(lk.parent)
+                return bad
+
             def _pack_zip(target: Path) -> None:
                 with ckpt_lock:
+                    inflight = _inflight_dirs(SUPP_OUT)
                     tmp = target.with_suffix(".tmp.zip")
                     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zout:
                         for fp in sorted(SUPP_OUT.rglob("*")):
-                            if fp.is_file() and not (fp.name.endswith(".tmp") or fp.name.endswith(".tmp.zip")):
+                            if fp.is_file() and fp.parent not in inflight and not (fp.name.endswith(".tmp") or fp.name.endswith(".tmp.zip")):
                                 try:
                                     zout.write(fp, fp.relative_to(SUPP_OUT).as_posix())
                                 except FileNotFoundError:
@@ -501,23 +516,20 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     _LIVE_COMMIT_BOX.append(_git_metadata(CODE_DIR)["git_commit"])
                 live_c = _LIVE_COMMIT_BOX[0]
                 exp_h, lk_p = hashes_cache[hk], p_dir / "RUN_LOCK.json"
-                ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="dev", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA) is not None
-                ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg={**exp_cfg, "allow_test": True, "method_freeze": "CSS-CT-v4"}, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA) is not None)
+                exp_hw = current_hardware_signature(bool(raw_cfg.get("use_amp", True)), active_slots=max_slots)
+                ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="dev", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA, expected_hw=exp_hw) is not None
+                ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg={**exp_cfg, "allow_test": True, "method_freeze": "CSS-CT-v4"}, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA, expected_hw=exp_hw) is not None)
                 return ok_d and ok_t
 
-            def _add_group(grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost, seed_val=11, mnar_r=1.0, cls_seed=None, arms_sub=None):
-                rem = [pr for pr in protos if not _proto_done(out_sub, bb_id, pr, cfg_rel, seed_val, mnar_r, cls_seed=cls_seed, arms_sub=arms_sub)]
-                skipped_cnt[0] += len(protos) - len(rem)
-                if not rem:
-                    return
+            def _enqueue_group(grp_key, cfg_rel, sp, ip, out_sub, protos, flags, vram_cost, rem):
                 grp_info[grp_key] = (cfg_rel, sp, ip, out_sub, protos, flags, rem)
                 if split_group_protos and len(rem) > 1:
                     grp_rem[grp_key] = len(rem)
                     for pr in rem:
-                        tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (f"{grp_key}:{pr}", cfg_rel, sp, ip, out_sub, [pr], flags, True)})
+                        tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (f"{grp_key}:{pr}", cfg_rel, sp, ip, out_sub, [pr], flags, True, False)})
                 else:
                     grp_rem[grp_key] = 1
-                    tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (grp_key, cfg_rel, sp, ip, out_sub, rem, flags, False)})
+                    tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (grp_key, cfg_rel, sp, ip, out_sub, protos, flags, False, len(rem) < len(protos))})
 
             core_only = bool(globals().get("FIXED_ORDER_CORE_ONLY", False))
             eff_cls_mode = "fixed_11" if core_only else str(globals().get("CLASS_ORDER_MODE", "coupled")).strip().lower()
@@ -565,10 +577,22 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 print(f"[SHARD {sh_idx}/{sh_tot}] Selected {len(sel_groups)}/{len(raw_groups)} hardware-invariant compute-balanced groups", flush=True)
             else:
                 sel_groups = raw_groups
-            # Share 1 VLM + 1 TensorStore + 1 base0/dev cache across P4..P1 whenever groups already saturate GPU slots.
-            split_group_protos = (max_slots >= 4 and len(sel_groups) <= max_slots)
+            # Phase 1: pre-compute remaining protocols per selected group so split mode adapts to resumed workloads.
+            pending_groups = []
             for g_spec in sel_groups:
-                _add_group(*g_spec)
+                grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost = g_spec[:9]
+                seed_val = g_spec[9] if len(g_spec) > 9 else 11
+                mnar_r = g_spec[10] if len(g_spec) > 10 else 1.0
+                cls_seed = g_spec[11] if len(g_spec) > 11 else None
+                arms_sub = g_spec[12] if len(g_spec) > 12 else None
+                rem = [pr for pr in protos if not _proto_done(out_sub, bb_id, pr, cfg_rel, seed_val, mnar_r, cls_seed=cls_seed, arms_sub=arms_sub)]
+                skipped_cnt[0] += len(protos) - len(rem)
+                if rem:
+                    pending_groups.append((grp_key, cfg_rel, sp, ip, out_sub, protos, flags, vram_cost, rem))
+            # Phase 2: share 1 VLM + TensorStore + base0/dev cache across P4..P1 whenever pending groups saturate GPU slots.
+            split_group_protos = (max_slots >= 4 and len(pending_groups) < max_slots)
+            for grp_key, cfg_rel, sp, ip, out_sub, protos, flags, vram_cost, rem in pending_groups:
+                _enqueue_group(grp_key, cfg_rel, sp, ip, out_sub, protos, flags, vram_cost, rem)
 
             done_since_ckpt = 0
             if skipped_cnt[0]:
@@ -615,6 +639,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                                     if dt.get("retries", 0) < 2:
                                         dt["retries"] = dt.get("retries", 0) + 1
                                         dt["vram"] = budget_gib if dt["retries"] >= 2 else min(budget_gib, round(dt["vram"] * 1.4, 2))
+                                        dt["args"] = (*dt["args"][:8], True)
                                         print(f"[OOM-RETRY] Re-queueing {dt['args'][0]} with VRAM={dt['vram']:.1f} GiB (attempt {dt['retries']}/2)", flush=True)
                                         pending.appendleft(dt)
                                         continue
@@ -624,9 +649,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                                     cfg_rel, sp, ip, out_sub, protos, flags, rem = grp_info[gk]
                                     if split_group_protos and len(protos) > 1 and len(rem) > 1:
                                         _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=True)
-                                    elif len(protos) > 1 and len(rem) < len(protos):
-                                        _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=True)
-                                    write_supplementary_suite(SUPP_OUT)
+                                    _write_suite_locked()
                                     _pack_zip(CKPT_ZIP); done_since_ckpt = 0
                                     print(f"[CHECKPOINT SAVED] {gk} -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
                                 elif done_since_ckpt >= 4:
@@ -634,13 +657,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                                     print(f"[PERIODIC CHECKPOINT] -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
                 else:
                     for gk, (cfg_rel, sp, ip, out_sub, protos, flags, rem) in grp_info.items():
-                        _run_job(gk, cfg_rel, sp, ip, out_sub, rem, flags, False)
-                        if len(protos) > 1 and len(rem) < len(protos):
-                            _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=True)
-                        write_supplementary_suite(SUPP_OUT)
+                        _run_job(gk, cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=(len(rem) < len(protos)))
+                        _write_suite_locked()
                         _pack_zip(CKPT_ZIP)
             finally:
                 _ckpt_stop.set()
+                _bg_ckpt_thr.join(timeout=60)
                 with proc_lock:
                     dangling = list(active_procs)
                 for dp in dangling:
@@ -653,13 +675,17 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                             pass
                 if any(SUPP_OUT.rglob("ICCV_PROTOCOL*RESULTS.json")):
                     try:
-                        write_supplementary_suite(SUPP_OUT)
                         _pack_zip(CKPT_ZIP)
                         print(f"[FINALLY-CHECKPOINT] Preserved completed protocols -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
-                    except Exception:
-                        pass
+                    except Exception as exc_pk:
+                        print(f"[WARN] Final checkpoint pack failed: {exc_pk}", flush=True)
+                    try:
+                        _write_suite_locked()
+                        _pack_zip(CKPT_ZIP)
+                    except Exception as exc_sw:
+                        print(f"[WARN] Final suite summary refresh failed: {exc_sw}", flush=True)
 
-            master_md = write_supplementary_suite(SUPP_OUT)
+            master_md = _write_suite_locked()
             display(Markdown(master_md.read_text(encoding="utf8")))
             fig_png = SUPP_OUT / "figures" / "fig_mnar_severity_sweep.png"
             if fig_png.is_file():

@@ -109,9 +109,10 @@ def build() -> None:
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-build-isolation", "--no-deps", "-e", str(CODE_DIR)], check=True)
 
             def _apt_deps():
-                if shutil.which("aria2c") is None and shutil.which("apt-get"):
+                need_bins = [b for b in ("aria2c", "pigz", "unzip") if shutil.which(b) is None]
+                if need_bins and shutil.which("apt-get"):
                     subprocess.run(["apt-get", "-qq", "update"], check=False)
-                    subprocess.run(["apt-get", "-qq", "install", "-y", "aria2", "pigz"], check=False)
+                    subprocess.run(["apt-get", "-qq", "install", "-y", "aria2", "pigz", "unzip"], check=False)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 f1 = pool.submit(_pip_deps)
@@ -219,7 +220,7 @@ def build() -> None:
             req_set = {{r["image"] for sp in ("train", "dev") for r in manifest["rows"][sp]}}
             need_tar = any(not (IMG_DIR / p).is_file() for p in req_set)
             if need_tar:
-                tar_cands = [Path("/content/CrisisMMD_v2.0.tar.gz")]
+                tar_cands = [Path("/content/crisismmd_v2.tar"), Path("/content/CrisisMMD_v2.0.tar.gz"), Path("/content/CrisisMMD_v2.0.zip")]
                 for p in tar_cands:
                     if p.is_file() and p.stat().st_size <= 100_000_000:
                         p.unlink(missing_ok=True)
@@ -254,10 +255,17 @@ def build() -> None:
 
                 if tar_path is not None:
                     print(f"[EXTRACT] Extracting {{tar_path}} -> {{IMG_DIR}}...", flush=True)
-                    if shutil.which("pigz"):
-                        subprocess.run(["tar", "-I", "pigz", "-xf", str(tar_path), "-C", str(IMG_DIR)], check=True)
+                    with tar_path.open("rb") as fh_m:
+                        magic = fh_m.read(4)
+                    if zipfile.is_zipfile(tar_path):
+                        subprocess.run(["unzip", "-q", "-o", str(tar_path), "-d", str(IMG_DIR)], check=True)
+                    elif magic[:2] == b"\\x1f\\x8b":
+                        if shutil.which("pigz"):
+                            subprocess.run(["tar", "-I", "pigz", "-xf", str(tar_path), "-C", str(IMG_DIR)], check=True)
+                        else:
+                            subprocess.run(["tar", "-xzf", str(tar_path), "-C", str(IMG_DIR)], check=True)
                     else:
-                        subprocess.run(["tar", "-xzf", str(tar_path), "-C", str(IMG_DIR)], check=True)
+                        subprocess.run(["tar", "-xf", str(tar_path), "-C", str(IMG_DIR)], check=True)
                     if tar_path.parent == Path("/content"):
                         tar_path.unlink(missing_ok=True)
                     if (IMG_DIR / "CrisisMMD_v2.0" / "data_image").is_dir():

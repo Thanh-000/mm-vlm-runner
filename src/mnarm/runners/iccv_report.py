@@ -55,7 +55,7 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         "- **Regimes:** `raw` · `gr_clip` (NeurIPS'25, `U_cal`) · `unlab_center` (`U_cal`) · `ncm` / `oas_lda` (0 `D_cal` labels, `U_cal` Procrustes transport) · `zero_mnar` (**CSS-CT v4: 0 `D_cal` labels, `U_cal` reanchor, O(|Y|d+d^2) bank**) · `cal_bias` (100% `D_cal` labels)",
         "- **Privilege Disclosure:** `cal_bias` uses cluster-disjoint labeled `D_cal`; `gr_clip`/`unlab_center`/`ncm`/`oas_lda`/`zero_mnar` use unlabeled `U_cal` (in `P1/P2` `U_cal` completes Stage-1 views at Stage 2 alongside `D_fit`); `seq_replay256` keeps strict online buffer `<=256` with zero evicted sample resurrection; `joint_oracle` accesses all cumulative `D_fit`."
         + (f"\n{ps_line}" if ps_line else "") + "\n",
-        "| Arm | Track / Privilege | Raw (P) | +GR-CLIP (P) | +unlab (P) | +NCM (P) | +OAS-LDA (P) | +cal (P) | **+CSS-CT (P)** | CSS 7-cls | +CSS-CT 3-View | Zero-Supp Uni Rec (Raw->CSS) | Early Rec (Raw->CSS) | ECE / bECE (CSS) | Prompt-Transfer F1 (Raw->Re) | I->T R@1 (Raw->Re) | thT/thI |",
+        "| Arm | Track / Privilege | Raw (P) | +GR-CLIP (P) | +unlab (P) | +NCM (P) | +OAS-LDA (P) | +cal (P) | **+CSS-CT (P)** | CSS 7-cls | +CSS-CT 3-View | Zero-Supp Uni Rec (Raw->CSS) | Early Rec (Raw->CSS) | ECE / bECE (CSS) | Prompt-Transfer F1 (Raw->Re; adapted self-prompts) | I->T R@1 (Raw->Re) | thT/thI |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|---|---:|",
     ]
     for arm in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS):
@@ -80,13 +80,15 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             if (zn_r and zn_r["paired"].get("balanced_ece") is not None)
             else (f"{zn_r['paired']['ece']:.3f}" if zn_r else "--")
         )
-        ood_re = enc.get("unseen_prompt_reanchored_f1", enc["unseen_prompt_paired_f1"])
+        ood_raw0 = enc.get("unseen_prompt_vs_theta0_f1", enc["unseen_prompt_paired_f1"])
+        ood_re = enc.get("unseen_prompt_reanchored_f1", ood_raw0)
+        ood_self = enc["unseen_prompt_paired_f1"]
         r1_raw = enc["retrieval"]["i2t_r1"] * 100.0
         r1_re = enc.get("retrieval_reanchored", enc["retrieval"])["i2t_r1"] * 100.0
         lines.append(
             f"| `{arm}` | {ARM_REGIME_TAG[arm]} | {_pf1(arec, 'raw')} | {_pf1(arec, 'gr_clip')} | {_pf1(arec, 'unlab_center')} | "
             f"{_pf1(arec, 'ncm')} | {_pf1(arec, 'oas_lda')} | {_pf1(arec, 'cal_bias')} | **{_pf1(arec, 'zero_mnar')}** | {css_7} | "
-            f"{css_view} | {zsu_s} | {er_str} | {css_ece} | {enc['unseen_prompt_paired_f1']*100:.2f}->{ood_re*100:.2f} | "
+            f"{css_view} | {zsu_s} | {er_str} | {css_ece} | {ood_raw0*100:.2f}->{ood_re*100:.2f} (self {ood_self*100:.2f}) | "
             f"{r1_raw:.2f}->{r1_re:.2f} | {th_t:.1f}/{th_i:.1f} |"
         )
 
@@ -109,7 +111,7 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             lines.append(f"| Active-matrix averaging control | {rec['lhs']} - {rec['rhs']} | {_df(rec)} | {_df(rec, 'view3_mean_f1')} | {_df(rec, 'zero_support_unimodal_recall')} |")
         for arm, rec in fc.get("readout_css_minus_raw", {}).items():
             lines.append(f"| CSS-CT vs raw at fixed weights | {arm}:zero_mnar - {arm}:raw | {_df(rec)} | {_df(rec, 'view3_mean_f1')} | {_df(rec, 'zero_support_unimodal_recall')} |")
-        by_vw = fc.get("readout_css_minus_raw_by_view") or {}
+        by_vw = {a: r["macro_f1_by_view"] for a, r in (fc.get("readout_css_minus_raw") or {}).items() if isinstance(r, dict) and isinstance(r.get("macro_f1_by_view"), dict)}
         int_vw = fc.get("interaction_css_minus_raw_by_view") or {}
         if by_vw or int_vw:
             lines.extend(["\n### Per-View CSS-CT minus Raw & Raw Merge Interaction\n", "| Contrast | Text Delta (pts) | Image Delta (pts) | Paired Delta (pts) |", "|---|---:|---:|---:|"])
@@ -118,23 +120,27 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             if int_vw:
                 lines.append(f"| `(tsvm[CSS-raw]) - (mean[CSS-raw])` | {_df(int_vw, 'text')} | {_df(int_vw, 'image')} | {_df(int_vw, 'paired')} |")
 
-    ref_arm = results["arms"].get("tsvm") or next(iter(results["arms"].values()), None)
+    ref_name = "tsvm" if "tsvm" in results["arms"] else next(iter(results["arms"]), "--")
+    ref_arm = results["arms"].get(ref_name)
     ref_p = (ref_arm or {}).get("regimes", {}).get("zero_mnar", {}).get("paired") if isinstance(ref_arm, dict) else None
     if isinstance(ref_p, dict) and ref_p.get("per_class_support"):
-        lines.extend(["\n## Per-Class Support & Confusion Counts (`tsvm:zero_mnar` Paired)\n", "| Class | Support | TP | FP | FN | F1 (%) |", "|---|---:|---:|---:|---:|---:|"])
+        lines.extend([f"\n## Per-Class Support & Confusion Counts (`{ref_name}:zero_mnar` Paired)\n", "| Class | Support | TP | FP | FN | F1 (%) |", "|---|---:|---:|---:|---:|---:|"])
         for ck, sup in ref_p["per_class_support"].items():
             f1v = ref_p.get("per_class_f1", {}).get(ck)
             lines.append(f"| `{ck}` | {sup} | {ref_p.get('per_class_tp', {}).get(ck, '--')} | {ref_p.get('per_class_fp', {}).get(ck, '--')} | {ref_p.get('per_class_fn', {}).get(ck, '--')} | {(f'{f1v*100:.2f}' if f1v is not None else '--')} |")
 
     dis = results.get("label_disagreement_analysis")
     if isinstance(dis, dict) and dis.get("arms"):
-        lines.append(f"\n## Modality Label-Disagreement Stratification (agree={dis.get('n_agree')}, disagree={dis.get('n_disagree')})\n")
+        cnt = dis.get("counts") or {}
+        n_tot, n_dis = cnt.get("n_total"), cnt.get("n_cross_annotator_disagree")
+        n_agr = (int(n_tot) - int(n_dis)) if (n_tot is not None and n_dis is not None) else "--"
+        lines.append(f"\n## Modality Label-Disagreement Stratification (total={n_tot}, agree={n_agr}, cross_disagree={n_dis})\n")
         lines.append("| Arm:Regime | Agree Paired F1 | Disagree Paired F1 | Image vs Joint (n) | Image vs label_image | Text vs Joint (n) | Text vs label_text |")
         lines.append("|---|---:|---:|---:|---:|---:|---:|")
         for ak, dv in list(dis["arms"].items())[:8]:
-            _d1 = lambda *ks: (lambda x: f"{x*100:.2f}" if x is not None else "--")(dv.get(ks[0], {}).get(ks[1]) if len(ks) == 2 else dv.get(ks[0]))
-            ij, tj = dv.get("image_disagree_subset") or {}, dv.get("text_disagree_subset") or {}
-            lines.append(f"| `{ak}` | {_d1('agree_paired', 'macro_f1')} | {_d1('disagree_paired', 'macro_f1')} | {_d1('image_disagree_subset', 'vs_joint_macro_f1')} ({ij.get('n', '--')}) | {_d1('image_disagree_subset', 'vs_modality_macro_f1')} | {_d1('text_disagree_subset', 'vs_joint_macro_f1')} ({tj.get('n', '--')}) | {_d1('text_disagree_subset', 'vs_modality_macro_f1')} |")
+            _d1 = lambda d_sub, k_sub: f"{float(d_sub[k_sub])*100:.2f}" if isinstance(d_sub, dict) and d_sub.get(k_sub) is not None else "--"
+            ij, tj = dv.get("image_disagree") or {}, dv.get("text_disagree") or {}
+            lines.append(f"| `{ak}` | {_d1(dv.get('annotator_agree'), 'macro_f1')} | {_d1(dv.get('annotator_disagree'), 'macro_f1')} | {_d1(ij, 'macro_f1')} ({ij.get('n', '--')}) | {_d1(ij, 'macro_f1_vs_label_image')} | {_d1(tj, 'macro_f1')} ({tj.get('n', '--')}) | {_d1(tj, 'macro_f1_vs_label_text')} |")
 
     subset = results.get("unseen_image_content")
     if subset:
@@ -167,7 +173,8 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             s1f = f"{sr['stage1_g1_f1']*100:.2f}" if sr.get("stage1_g1_f1") is not None else "--"
             fnf = f"{sr['final_g1_f1']*100:.2f}" if sr.get("final_g1_f1") is not None else "--"
             dg1 = f"{sr['g1_delta_from_stage1_f1']*100:+.2f}" if sr.get("g1_delta_from_stage1_f1") is not None else "--"
-            fgf = f"{sr.get('max_g1_peak_drop_f1', sr.get('max_g1_forgetting_f1'))*100:.2f}" if sr.get("max_g1_forgetting_f1") is not None else "--"
+            fgf_v = sr.get("max_g1_peak_drop_f1", sr.get("max_g1_forgetting_f1"))
+            fgf = f"{fgf_v*100:.2f}" if fgf_v is not None else "--"
             ac_f = f"{sr['all_cohorts_max_peak_drop_f1']*100:.2f}" if sr.get("all_cohorts_max_peak_drop_f1") is not None else "--"
             msf = f"{sr['mean_seen_paired_f1']*100:.2f}" if sr.get("mean_seen_paired_f1") is not None else "--"
             lines.append(f"| `{tn}` | {s1f} | {fnf} | {dg1} | {fgf} | {ac_f} | {msf} |")
@@ -280,7 +287,7 @@ def write_same_bank_suite_outputs(
         tex_label = arm.replace("_", "\\_")
         m_our_tex = f"\\textbf{{{per_method_p1_p4[arm]['zero_mnar']:.2f}}}" if per_method_p1_p4[arm]["zero_mnar"] is not None else "--"
         tex_rows.append(f"\\texttt{{{tex_label}}} & {' & '.join(tex_cells)} & {m_raw} & {m_ncm} & {m_cal} & {m_our_tex} \\\\")
-        if last_merge_in_order is not None and arm == last_merge_in_order:
+        if last_merge_in_order is not None and arm == last_merge_in_order and arm != arms_order[-1]:
             tex_rows.append("\\midrule")
 
     if p12_p34_means:
