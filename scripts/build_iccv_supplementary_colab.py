@@ -119,7 +119,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
 
             def _pip_deps():
-                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "datasets==3.2.0", "pyarrow", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "hf_transfer", "pytest", "wheel", "gdown"], check=True)
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "sentencepiece==0.2.2", "datasets==3.2.0", "pyarrow", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "hf_transfer", "pytest", "wheel", "gdown"], check=True)
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-build-isolation", "--no-deps", "-e", str(CODE_DIR)], check=True)
 
             def _apt_deps():
@@ -134,6 +134,8 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
 
             site.addsitedir(str(CODE_DIR / "src"))
             importlib.invalidate_caches()
+            from sentencepiece import sentencepiece_model_pb2 as _sp_pb2_chk  # fail fast if protobuf/sentencepiece mismatch
+            del _sp_pb2_chk
             pt_res = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=str(CODE_DIR), text=True, capture_output=True)
             print(pt_res.stdout, end="", flush=True)
             if pt_res.returncode != 0:

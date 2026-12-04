@@ -105,7 +105,7 @@ def build() -> None:
                 _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
 
             def _pip_deps():
-                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "datasets==3.2.0", "pyarrow", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "pytest", "wheel", "gdown"], check=True)
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "sentencepiece==0.2.2", "datasets==3.2.0", "pyarrow", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "pytest", "wheel", "gdown"], check=True)
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-build-isolation", "--no-deps", "-e", str(CODE_DIR)], check=True)
 
             def _apt_deps():
@@ -121,6 +121,8 @@ def build() -> None:
 
             site.addsitedir(str(CODE_DIR / "src"))
             importlib.invalidate_caches()
+            from sentencepiece import sentencepiece_model_pb2 as _sp_pb2_chk  # fail fast if protobuf/sentencepiece mismatch
+            del _sp_pb2_chk
             import mnarm
             print("[IMPORT OK]", mnarm.__file__, "| aria2c=", shutil.which("aria2c"), "| pigz=", shutil.which("pigz"), flush=True)
             print("[PREFLIGHT] Running pytest gate before any GPU experiment...", flush=True)
