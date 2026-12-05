@@ -86,6 +86,29 @@ def _gpu_svd_allowed() -> bool:
         return False
 
 
+def _fast_svd(
+    mat: torch.Tensor, rank_hint: int = 32, oversample: int = 16,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Self-verifying thin-QR SVD for low-rank 2D/3D matrices with automatic full-SVD fallback."""
+    d_min = min(int(mat.shape[-2]), int(mat.shape[-1]))
+    k = min(int(rank_hint) + int(oversample), d_min)
+    if mat.ndim not in (2, 3) or d_min <= 64 or k >= d_min // 2:
+        return torch.linalg.svd(mat, full_matrices=False)
+    nrm = mat.norm(dim=(-2, -1))
+    if bool((nrm <= 1e-12).any().item()):
+        return torch.linalg.svd(mat, full_matrices=False)
+    gen = torch.Generator(device="cpu").manual_seed(0)
+    om = torch.randn((int(mat.shape[-1]), k), generator=gen, dtype=mat.dtype).to(mat.device)
+    q, _ = torch.linalg.qr(torch.matmul(mat, om), mode="reduced")
+    c = torch.matmul(q.transpose(-1, -2), mat)
+    rel_err = (mat - torch.matmul(q, c)).norm(dim=(-2, -1)) / nrm
+    if bool((rel_err > 1e-4).any().item()):
+        return torch.linalg.svd(mat, full_matrices=False)
+    qw, rw = torch.linalg.qr(c.transpose(-1, -2), mode="reduced")
+    uc, s, vhc = torch.linalg.svd(rw.transpose(-1, -2), full_matrices=False)
+    return torch.matmul(q, uc), s, torch.matmul(vhc, qw.transpose(-1, -2))
+
+
 def _opcm_merge_tower(deltas: list[dict[str, torch.Tensor]], keys: list[str], alpha: float) -> dict[str, torch.Tensor]:
     dev = torch.device("cuda" if _gpu_svd_allowed() else "cpu")
     merged = {k: deltas[0][k].float().to(dev).clone() for k in keys}
@@ -102,15 +125,26 @@ def _opcm_merge_tower(deltas: list[dict[str, torch.Tensor]], keys: list[str], al
                 if float(task_m.norm().item()) <= 1e-12 or float(prev_m.norm().item()) <= 1e-12:
                     cleaned = task_m
                 elif prev_m.ndim == 2:
-                    u, s, vh = torch.linalg.svd(prev_m, full_matrices=False)
+                    sq = prev_m.shape[0] == prev_m.shape[1]
+                    u, s, vh = _fast_svd(prev_m, rank_hint=32) if sq else torch.linalg.svd(prev_m, full_matrices=False)
                     pos_rank = int((s > 1e-6).sum().item())
+                    if sq and u.shape[1] < prev_m.shape[0] and pos_rank >= u.shape[1]:
+                        u, s, vh = torch.linalg.svd(prev_m, full_matrices=False)
+                        pos_rank = int((s > 1e-6).sum().item())
                     s_sum = s.sum().clamp_min(1e-12)
                     split_rank = int((s.cumsum(dim=0) / s_sum > float(alpha)).float().argmax().item())
                     proj = u.T @ task_m @ vh.T
-                    if pos_rank > 0:
-                        proj.diagonal()[:pos_rank].fill_(0.0)
-                    proj[:split_rank, :split_rank] = 0.0
-                    cleaned = u @ proj @ vh
+                    if sq and u.shape[1] < prev_m.shape[0]:
+                        dp = torch.zeros_like(proj)
+                        if pos_rank > 0:
+                            dp.diagonal()[:pos_rank].copy_(proj.diagonal()[:pos_rank])
+                        dp[:split_rank, :split_rank] = proj[:split_rank, :split_rank]
+                        cleaned = task_m - (u @ dp @ vh)
+                    else:
+                        if pos_rank > 0:
+                            proj.diagonal()[:pos_rank].fill_(0.0)
+                        proj[:split_rank, :split_rank] = 0.0
+                        cleaned = u @ proj @ vh
                 else:
                     cleaned = task_m
                 merged[k] = prev_lambda * prev_m + cleaned
@@ -187,8 +221,8 @@ def _dop_merge_pair_batch(
         d1_cpu = torch.stack([m.detach().float().cpu() for m in mats1], dim=0)
         b_sz, d_out, d_in = d0_cpu.shape
         d0_d, d1_d = d0_cpu.to(dev), d1_cpu.to(dev)
-        u0_b, s0_b, vh0_b = torch.linalg.svd(d0_d if gpu_svd else d0_cpu, full_matrices=False)
-        u1_b, s1_b, vh1_b = torch.linalg.svd(d1_d if gpu_svd else d1_cpu, full_matrices=False)
+        u0_b, s0_b, vh0_b = _fast_svd(d0_d if gpu_svd else d0_cpu, rank_hint=16)
+        u1_b, s1_b, vh1_b = _fast_svd(d1_d if gpu_svd else d1_cpu, rank_hint=8)
         fac0 = [_dop_slice_factor(u0_b[i], s0_b[i], vh0_b[i], svd_eps) for i in range(b_sz)]
         fac1 = [_dop_slice_factor(u1_b[i], s1_b[i], vh1_b[i], svd_eps) for i in range(b_sz)]
         u0, s0, vh0 = _dop_pad_factors(fac0, d_out, d_in, dev, d0_d.dtype)

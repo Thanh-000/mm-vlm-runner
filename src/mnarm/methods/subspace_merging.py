@@ -9,6 +9,7 @@ import torch
 from mnarm.methods.iterative_merging import (
     _dop_merge,
     _dop_merge_pair,
+    _fast_svd,
     _gpu_svd_allowed,
     _opcm_merge,
     _prep_active,
@@ -40,7 +41,7 @@ def _tsvm_merge_matrix(mats: list[torch.Tensor], rank_per_task: int = 8) -> torc
     rk = max(1, min(r_lora, min_dim // n)) if n * r_lora > min_dim else max(1, min(r_lora, min_dim))
     with torch.no_grad():
         stk = torch.stack([m.to(dev) for m in active], dim=0)
-        u_all, s_all, vh_all = torch.linalg.svd(stk, full_matrices=False)
+        u_all, s_all, vh_all = _fast_svd(stk, rank_hint=rk)
         keep = min(rk, int(s_all.shape[-1]))
         u_parts = [u_all[i, :, :keep] for i in range(n)]
         s_parts = [s_all[i, :keep] for i in range(n)]
@@ -58,7 +59,7 @@ def _iso_c_matrix(mats: list[torch.Tensor], rank_per_task: int = 8) -> torch.Ten
     dev = _svd_dev()
     combined = torch.stack([m.to(dev) for m in active], dim=0).sum(dim=0)
     with torch.no_grad():
-        u, s, vh = torch.linalg.svd(combined, full_matrices=False)
+        u, s, vh = _fast_svd(combined, rank_hint=len(active) * max(1, int(rank_per_task)))
         pos = int((s > 1e-6).sum().item())
         r_act = max(1, min(len(active) * max(1, int(rank_per_task)), pos, int(s.numel())))
         s_bar = float(s[:r_act].mean().item())
@@ -76,7 +77,7 @@ def _iso_cts_matrix(mats: list[torch.Tensor], rank_per_task: int = 8, k_frac: fl
     delta_ta = torch.stack(act_d, dim=0).sum(dim=0)
     min_dim = min(delta_ta.shape)
     with torch.no_grad():
-        u, s, vh = torch.linalg.svd(delta_ta, full_matrices=False)
+        u, s, vh = _fast_svd(delta_ta, rank_hint=n * max(1, int(rank_per_task)))
         pos = int((s > 1e-6).sum().item())
         r_tot = max(1, min(n * max(1, int(rank_per_task)), min_dim, pos, int(s.numel())))
         common_s = int(r_tot * float(k_frac))
@@ -89,7 +90,7 @@ def _iso_cts_matrix(mats: list[torch.Tensor], rank_per_task: int = 8, k_frac: fl
         u_cm, s_cm, vh_cm = u[:, :common_s], s[:common_s], vh[:common_s, :]
         act_stk = torch.stack(act_d, dim=0)
         delta_hats = act_stk - torch.matmul(u_cm, torch.matmul(u_cm.T, act_stk))
-        u_h, s_h, vh_h = torch.linalg.svd(delta_hats, full_matrices=False)
+        u_h, s_h, vh_h = _fast_svd(delta_hats, rank_hint=max(1, int(rank_per_task)))
         u_ts_list = [u_h[i, :, :n_dims_per_task] for i in range(n)]
         s_ts_list = [s_h[i, :n_dims_per_task] for i in range(n)]
         vh_ts_list = [vh_h[i, :n_dims_per_task, :] for i in range(n)]
@@ -124,7 +125,7 @@ def _knots_merge(
             for k in gkeys:
                 c_dim = int(deltas[0][k].shape[1])
                 m_cat = torch.cat([deltas[i][k].double().to(dev) for i in sig], dim=1)
-                u64, s64, vh64 = torch.linalg.svd(m_cat, full_matrices=False)
+                u64, s64, vh64 = _fast_svd(m_cat, rank_hint=max(16, 8 * len(sig)))
                 keep = s64 > float(svd_tol)
                 r_k = int(keep.sum().item())
                 if r_k == 0:
@@ -161,7 +162,7 @@ def _dc_lora_matrix(mats: list[torch.Tensor], rank_per_task: int = 8) -> torch.T
     lr = max(1, min(int(rank_per_task), min_dim // n)) if n * int(rank_per_task) > min_dim else int(rank_per_task)
     with torch.no_grad():
         stk_in = torch.stack([m.to(dev) for m in active], dim=0)
-        u_all, s_all, vh_all = torch.linalg.svd(stk_in, full_matrices=False)
+        u_all, s_all, vh_all = _fast_svd(stk_in, rank_hint=lr)
         u_list = [u_all[i, :, :lr] for i in range(n)]
         v_list = [vh_all[i, :lr, :] for i in range(n)]
         s_mean = s_all[:, :lr].mean(dim=1, keepdim=True)

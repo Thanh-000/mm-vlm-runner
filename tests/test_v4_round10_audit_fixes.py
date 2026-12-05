@@ -409,3 +409,49 @@ def test_r10_speed_optimizations_exact_equivalence() -> None:
     cd = measure_cone_drift(um, u0)
     s2 = torch.linalg.svdvals(l2_normalize(um).double() - l2_normalize(u0).double()).square()
     assert abs(cd["top1_ev"] - float((s2[0] / s2.sum()).item())) < 1e-12
+
+
+def test_r10_fast_svd_all_seven_mergers_and_lmnar_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mnarm.methods import iterative_merging as im, subspace_merging as sm
+    from mnarm.methods.merging import merge_task_deltas
+
+    gen = torch.Generator().manual_seed(123)
+    d = 256
+    deltas = [
+        {
+            k: 2.0 * ((torch.randn(d, 8, generator=gen) * 0.03) @ (torch.randn(8, d, generator=gen) * 0.03))
+            for k in ("text_model.l0.q_proj", "vision_model.l0.v_proj")
+        }
+        for _ in range(4)
+    ]
+    svd_methods = ("tsvm", "iso_c", "iso_cts", "knots", "opcm", "dop", "dc_lora")
+    fast_out = {m: merge_task_deltas(deltas, m, rank_per_task=8) for m in svd_methods}
+
+    dense_svd = lambda mat, rank_hint=32, oversample=16: torch.linalg.svd(mat, full_matrices=False)
+    monkeypatch.setattr(im, "_fast_svd", dense_svd)
+    monkeypatch.setattr(sm, "_fast_svd", dense_svd)
+    ref_out = {m: merge_task_deltas(deltas, m, rank_per_task=8) for m in svd_methods}
+    monkeypatch.undo()
+
+    for m in svd_methods:
+        for k in fast_out[m]:
+            a, b = fast_out[m][k], ref_out[m][k]
+            rel = (a - b).norm().item() / max(b.norm().item(), 1e-12)
+            assert rel < 1e-4, f"{m}[{k}] rel_diff={rel:.3e}"
+
+    # Full-rank 256x256 automatically falls back to dense SVD; zero matrix handled cleanly
+    full_m = torch.randn(d, d, generator=gen) * 0.05
+    _, s_full, _ = im._fast_svd(full_m, rank_hint=8)
+    assert s_full.numel() == d
+    _, s_zero, _ = im._fast_svd(torch.zeros(d, d), rank_hint=8)
+    assert s_zero.numel() == d and float(s_zero.max().item()) == 0.0
+
+    # _lmnar_matches_tower_ce: True for uniform paired/unimodal support, False under MNAR or unequal propensity
+    paired_st1 = [{"label": c, "mask": ["text", "image"]} for c in (0, 0, 1, 1)]
+    unimod_st1 = [{"label": c, "mask": ["text"]} for c in (0, 0, 1, 1)]
+    mnar_st2 = paired_st1 + [{"label": 2, "mask": ["text"]}, {"label": 3, "mask": ["image"]}]
+    part_st2 = paired_st1 + [{"label": 2, "mask": ["text", "image"]}, {"label": 2, "mask": ["text"]}]
+    assert sb_mod._lmnar_matches_tower_ce(paired_st1, paired_st1, [0, 1]) is True
+    assert sb_mod._lmnar_matches_tower_ce(unimod_st1, unimod_st1, [0, 1]) is True
+    assert sb_mod._lmnar_matches_tower_ce(mnar_st2, mnar_st2, [0, 1, 2, 3]) is False
+    assert sb_mod._lmnar_matches_tower_ce(part_st2, part_st2, [0, 1, 2]) is False

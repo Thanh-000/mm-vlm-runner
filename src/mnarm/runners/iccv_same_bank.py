@@ -13,6 +13,7 @@ import torch
 from mnarm.core import _git_metadata, build_run_lock, compute_code_tree_sha256, current_hardware_signature, load_yaml, seed_everything, write_json_atomic
 from mnarm.data import PreprocessedTensorStore, load_benchmark_contracts
 from mnarm.methods import PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
+from mnarm.methods.l_mnar import analyze_co_observation_graph
 from mnarm.methods.pal_downdate import pal_replace_completion
 from mnarm.models import MultimodalVLM
 from mnarm.runners.iccv_eval import evaluate_protocol_splits
@@ -24,6 +25,26 @@ from mnarm.runners.stage_ops import collect_masked_cal_bundle, collect_train_fea
 
 _cached_base0_features = cached_base0_features
 _accumulate_stage_bank = accumulate_stage_bank
+
+
+def _lmnar_matches_tower_ce(
+    graph_records: list[dict[str, Any]], fit_records: list[dict[str, Any]], seen_classes: list[int],
+) -> bool:
+    """Return True iff L_MNAR loss equals per-tower CE identically on every active tower in fit_records."""
+    seen_s = sorted({int(c) for c in seen_classes})
+    if len(seen_s) < 2:
+        return True
+    act_tws = {tw for r in fit_records for tw in r.get("mask", ()) if tw in ("text", "image")}
+    if not act_tws:
+        return True
+    g = analyze_co_observation_graph(graph_records, seen_s)
+    for tw in act_tws:
+        if g["tower_supports"][tw] != seen_s:
+            return False
+        ps = [float(g["tower_propensities"][tw].get(c, 0.0)) for c in seen_s]
+        if min(ps) <= 0.0 or (max(ps) - min(ps)) > 1e-12:
+            return False
+    return True
 
 
 def run_single_protocol_same_bank(
@@ -80,6 +101,7 @@ def run_single_protocol_same_bank(
     bank, b0_bank, seq_bank, seq_mm_bank, seq_tce_bank, seq_lmnar_bank, seq_rep_bank, mg_bank, joint_bank = (StreamingClassBank() for _ in range(9))
     pal = PALRLSClassifier(vlm.embed_dim, len(ds["orig_prompts"]), lam=1.0, seed=seed, auto_lam=True)
     seq_ft_state = seq_mm_state = seq_tce_state = seq_lmnar_state = seq_rep_state = mg_state = None
+    tce_lmnar_synced = True
     mg_heads: dict[str, Any] = {}
     seen_so_far: list[int] = []
     fit_mask_by_uid: dict[str, dict[str, Any]] = {}
@@ -146,12 +168,21 @@ def run_single_protocol_same_bank(
                 seq_rep_state = _tr("seq_replay256", seq_rep_state, rep_recs, seen_so_far, "std_ce", t, 2000)
                 _accumulate_stage_bank(seq_rep_bank, vlm, seq_rep_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
 
+        tf_tce: dict[str, torch.Tensor | None] | None = None
         if want("seq_tower_ce"):
             seq_tce_state = _tr("seq_tower_ce", seq_tce_state, st["fit"], seen_so_far, "tower_ce", t, 1500)
-            _accumulate_stage_bank(seq_tce_bank, vlm, seq_tce_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
+            tf_tce = collect_train_features_by_modality(vlm=vlm, kind="lora", payload=seq_tce_state, records=mod_recs, tensor_store=store, batch_size=eff_eval_bs, use_amp=use_amp)
+            _upd_b(seq_tce_bank, tf_tce)
         if want("seq_lmnar"):
-            seq_lmnar_state = _tr("seq_lmnar", seq_lmnar_state, st["fit"], seen_so_far, "l_mnar", t, 1500, grp=list(fit_mask_by_uid.values()))
-            _accumulate_stage_bank(seq_lmnar_bank, vlm, seq_lmnar_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
+            if want("seq_tower_ce") and tce_lmnar_synced and seq_tce_state is not None and _lmnar_matches_tower_ce(list(fit_mask_by_uid.values()), st["fit"], seen_so_far):
+                seq_lmnar_state = {k: v.clone() for k, v in seq_tce_state.items()}
+                assert tf_tce is not None
+                _upd_b(seq_lmnar_bank, tf_tce)
+                training_updates.append({**training_updates[-1], "arm": "seq_lmnar", "objective": "l_mnar", "reused_from": "seq_tower_ce"})
+            else:
+                tce_lmnar_synced = False
+                seq_lmnar_state = _tr("seq_lmnar", seq_lmnar_state, st["fit"], seen_so_far, "l_mnar", t, 1500, grp=list(fit_mask_by_uid.values()))
+                _accumulate_stage_bank(seq_lmnar_bank, vlm, seq_lmnar_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
         if want("mg_clip") and bool(config.get("include_mg_clip", True)):
             mg_lr = float(config.get("mg_clip_lr", max(float(config["lr"]), 5e-4)))
             mg_tf: dict[str, Any] = {}
