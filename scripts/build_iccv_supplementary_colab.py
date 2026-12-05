@@ -47,7 +47,7 @@ def _build_notebook(
             Runs a balanced, collision-free shard of the complete **`5 Datasets × (4 Dual-Encoder Backbones + optional Native PromptedVilt RebQ) × 4 Protocols × Seeds` + `MNAR Sweep`** matrix inside `[VRAM-QUEUE]`:
             - **5 Datasets:** `CrisisMMD` (18k), `DMD` (5.8k), `DisasterM3` (2.3k), `IncidentsVQA` (368), and out-of-domain **`ScienceQA-MM8`** (~10.3k, auto-fetched via `aria2c`).
             - **Backbones & Author Parity:** `CLIP ViT-B/32`, `CLIP ViT-B/16`, `CLIP ViT-L/14` (428M), `SigLIP ViT-B/16` (+ v5 verbatim `ranpac`, `fecam`, `mg_clip_verbatim`, `opcm_val_a`, `dc_lora_strict`, `joint_oracle_lmnar` and native **`PromptedVilt` `RebQ`** when `RECIPE_MODE="v5"`, `RUN_REBQ_VILT=True`).
-            - **Anti-Disconnect & Zero-Data-Loss:** Atomic Google Drive checkpointing (`SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}`, separate `MNARM_ICCV_v5_Ckpt` folder, every 180s + per group), quiet 60s WebSocket heartbeat (`QUIET_CONSOLE_HEARTBEAT = True`), `CLIP-L/14` heavy-job mutex (`MAX_PARALLEL_JOBS = 3` — auto-uses `3` slots on G4 96GB and `2` on A100 80GB), and headless-safe fallback for local IDE kernels (`colab-ide-mcp`).
+            - **Anti-Disconnect & Zero-Data-Loss:** Upfront Cell-2 Google Drive mount & write-test (`SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}`, fail-fast if unmounted, separate `MNARM_ICCV_v5_Ckpt` folder synced every 180s + per group), quiet 60s WebSocket heartbeat (`QUIET_CONSOLE_HEARTBEAT = True`), and `CLIP-L/14` heavy-job mutex (`MAX_PARALLEL_JOBS = 3` — auto-uses `3` slots on G4 96GB and `2` on A100 80GB).
             - **Shard Configuration:** `PART_TAG = {part_tag!r}` | `RECIPE_MODE = {default_recipe!r}` | `RUN_REBQ_VILT = {default_rebq!r}` | `SEEDS = {default_seeds!r}` | `SHARD_SPLIT = {default_shard!r}` | `RUN_MNAR_SWEEP = {default_sweep!r}`.
             """,
             kind="markdown",
@@ -111,6 +111,33 @@ def _build_notebook(
             for d in (WS, DATA_ROOT, IMG_DIR):
                 d.mkdir(parents=True, exist_ok=True)
             print(f"[ENV] GPU={torch.cuda.get_device_name(0)} VRAM={vram_gb:.1f}GB SHM_FREE={shm_free_gb:.1f}GB DATA_ROOT={DATA_ROOT}", flush=True)
+
+            if bool(globals().get("SAVE_CHECKPOINT_TO_GDRIVE", True)):
+                try:
+                    from google.colab import drive as _early_drive
+                except ImportError:
+                    _early_drive = None
+                if _early_drive is not None:
+                    if not Path("/content/drive/MyDrive").is_dir():
+                        print("[DRIVE] Mounting Google Drive now -- please approve the OAuth popup...", flush=True)
+                        try:
+                            _early_drive.mount("/content/drive", force_remount=False)
+                        except Exception:
+                            try:
+                                _early_drive.mount("/content/drive", force_remount=True)
+                            except Exception as _exc_m2:
+                                raise RuntimeError(
+                                    f"Google Drive mount failed ({_exc_m2}). "
+                                    "Click 'Sao chep vao Drive' (Copy to Drive) at the top bar or click the Mount Drive icon in the left Files panel while connected, approve OAuth, then re-run (or set SAVE_CHECKPOINT_TO_GDRIVE=False)."
+                                ) from _exc_m2
+                    if not Path("/content/drive/MyDrive").is_dir():
+                        raise RuntimeError("Google Drive /content/drive/MyDrive not found after mount. Click 'Sao chep vao Drive' and click Mount Drive in the left Files panel first.")
+                    _gd_sub = str(globals().get("GDRIVE_CKPT_DIR", "MNARM_ICCV_v5_Ckpt")).strip() or "MNARM_ICCV_v5_Ckpt"
+                    _gd_dir = Path("/content/drive/MyDrive") / _gd_sub
+                    _gd_dir.mkdir(parents=True, exist_ok=True)
+                    _probe_f = _gd_dir / f"DRIVE_MOUNT_VERIFIED_{str(PART_TAG).strip().upper().replace(' ', '_')}.txt"
+                    _probe_f.write_text("verified\\n", encoding="utf8")
+                    print(f"[DRIVE VERIFIED] Write-tested OK -> {_probe_f} (100% safe for overnight background execution!)", flush=True)
 
             git_url = str(REPO_GIT_URL).strip()
             git_branch = str(REPO_BRANCH).strip() or "main"
@@ -457,16 +484,19 @@ def _build_notebook(
                 try:
                     if not Path("/content/drive/MyDrive").is_dir():
                         colab_drive.mount("/content/drive", force_remount=False)
-                    gd_sub = str(globals().get("GDRIVE_CKPT_DIR", "MNARM_ICCV_v5_Ckpt")).strip() or "MNARM_ICCV_v5_Ckpt"
-                    gd_dir = Path("/content/drive/MyDrive") / gd_sub
-                    gd_dir.mkdir(parents=True, exist_ok=True)
-                    DRIVE_CKPT = gd_dir / CKPT_ZIP.name
-                    DRIVE_RES = gd_dir / f"ICCV_FULL_MATRIX_{ver_tag}_{part_tag_norm}_RESULTS.zip"
-                    print(f"[DRIVE SYNC ENABLED] Atomic checkpoints -> {DRIVE_CKPT}", flush=True)
                 except Exception as exc_dm:
-                    print(f"[INFO] Google Drive OAuth unavailable in headless/IDE runtime ({exc_dm}); saving atomic checkpoints to {CKPT_ZIP} for IDE download.", flush=True)
-                    DRIVE_CKPT = None
-                    DRIVE_RES = None
+                    raise RuntimeError(
+                        f"SAVE_CHECKPOINT_TO_GDRIVE=True but Google Drive mount failed ({exc_dm}). "
+                        "Refusing to run into ephemeral /content/! Click 'Sao chep vao Drive' and mount Google Drive in Cell 2 (or left Files panel) first, or explicitly set SAVE_CHECKPOINT_TO_GDRIVE=False."
+                    ) from exc_dm
+                if not Path("/content/drive/MyDrive").is_dir():
+                    raise RuntimeError("SAVE_CHECKPOINT_TO_GDRIVE=True but /content/drive/MyDrive is missing. Mount Google Drive first or set SAVE_CHECKPOINT_TO_GDRIVE=False.")
+                gd_sub = str(globals().get("GDRIVE_CKPT_DIR", "MNARM_ICCV_v5_Ckpt")).strip() or "MNARM_ICCV_v5_Ckpt"
+                gd_dir = Path("/content/drive/MyDrive") / gd_sub
+                gd_dir.mkdir(parents=True, exist_ok=True)
+                DRIVE_CKPT = gd_dir / CKPT_ZIP.name
+                DRIVE_RES = gd_dir / f"ICCV_FULL_MATRIX_{ver_tag}_{part_tag_norm}_RESULTS.zip"
+                print(f"[DRIVE SYNC ENABLED] Atomic checkpoints -> {DRIVE_CKPT}", flush=True)
 
             if RESUME_COMPLETED:
                 cand_zips = [DRIVE_CKPT, CKPT_ZIP] if is_v5_mode else [DRIVE_CKPT, CKPT_ZIP, LEGACY_CKPT]

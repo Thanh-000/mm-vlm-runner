@@ -289,3 +289,30 @@ def test_v5_part_a_and_part_b_notebooks_dry_run_and_530_cell_partition(tmp_path:
     assert seen_mods == {"mnarm.runners.iccv_same_bank", "mnarm.runners.iccv_rebq_baseline"}
     assert all(nm.endswith("_v5.yaml") for nm in seen_cfgs) and len(seen_cfgs) == 20
 
+    # Verify upfront Cell-2 Drive write-probe and Cell-4 fail-fast guard against silent /content/-only fallback
+    for nb_name in ("ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb", "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb"):
+        nb = json.loads((repo_root / "colab" / nb_name).read_text(encoding="utf8"))
+        c2 = "".join(nb["cells"][2]["source"])
+        assert "DRIVE_MOUNT_VERIFIED_" in c2 and "_early_drive.mount" in c2
+
+    nb_a = json.loads((repo_root / "colab" / "ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb").read_text(encoding="utf8"))
+    c1_a, c4_a = "".join(nb_a["cells"][1]["source"]), "".join(nb_a["cells"][4]["source"])
+    td_fail = tmp_path / "drive_fail_guard"
+    ns_fail: dict[str, Any] = {"WS": td_fail / "ws", "CODE_DIR": repo_root, "DATASET_PATHS": {}}
+    exec(compile(c1_a, "v5_a:c1", "exec"), ns_fail)
+    ns_fail["SAVE_CHECKPOINT_TO_GDRIVE"] = True
+
+    class _FailDrive:
+        @staticmethod
+        def mount(*_a: object, **_kw: object) -> None:
+            raise ValueError("mount failed")
+
+    c4_fail = (
+        c4_a.replace("colab_drive, colab_files = None, None", "colab_drive, colab_files = _FailDrive, None")
+        .replace('Path("/content/drive/MyDrive")', f'Path(r"{(td_fail / "no_drive" / "MyDrive").as_posix()}")')
+    )
+    ns_fail["_FailDrive"] = _FailDrive
+    with pytest.raises(RuntimeError, match="Refusing to run into ephemeral /content/"):
+        exec(compile(c4_fail, "v5_a:c4_fail", "exec"), ns_fail)
+
+
