@@ -359,3 +359,53 @@ def test_r10_hf_gated_auth_and_drive_fallback(tmp_path: Path, monkeypatch: pytes
         assert 'arc.parent == Path("/content")' in nb_src or 'archive_path.parent == Path("/content")' in nb_src
         assert "data_filter" in nb_src
         assert "tf.extractall(SEQ_DIR)" not in nb_src
+
+
+def test_r10_speed_optimizations_exact_equivalence() -> None:
+    from mnarm.eval.metrics import measure_cone_drift
+    from mnarm.methods.l_mnar import compute_per_tower_ce_loss, compute_standard_ce_loss, tower_support_propensity_loss
+    from mnarm.methods.reanchor import fit_canonical_reanchor
+    from mnarm.methods.spherical_stats import _identity_anchored_procrustes, _procrustes_apply_centered
+
+    g = torch.Generator().manual_seed(19)
+    d, k = 128, 6
+    src = torch.nn.functional.normalize(torch.randn(k, d, generator=g), dim=-1)
+    dst = torch.nn.functional.normalize(torch.randn(k, d, generator=g), dim=-1)
+    # 1. Thin-QR Procrustes matches full dense SVD to 1e-9
+    r_fast, sm, dm = _identity_anchored_procrustes(src, dst, anchor_weight=1.0)
+    sc, dc = src.double() - sm, dst.double() - dm
+    alpha = 1.0 * max(float(k) / float(d), 1e-3)
+    u_ref, _, vh_ref = torch.linalg.svd(alpha * torch.eye(d, dtype=torch.float64) + dc.T @ sc, full_matrices=False)
+    r_ref = u_ref @ vh_ref
+    assert torch.allclose(r_fast, r_ref, atol=1e-9, rtol=1e-9)
+    v = torch.randn(d, dtype=torch.float64, generator=g)
+    rv_fast, dm2 = _procrustes_apply_centered(src, dst, v, anchor_weight=1.0)
+    assert torch.allclose(rv_fast, r_ref @ (v - sm), atol=1e-9, rtol=1e-9) and torch.allclose(dm2, dm)
+
+    # 2. Thin-QR fit_canonical_reanchor matches full dense SVD
+    op = fit_canonical_reanchor(dst, src, anchor_weight=0.05)
+    eff = 0.05 * max(float(k) / float(d), 1e-2)
+    u_r, _, vh_r = torch.linalg.svd(eff * torch.eye(d, dtype=torch.float64) + dst.double().T @ src.double(), full_matrices=False)
+    assert torch.allclose(op["q_mat"], (u_r @ vh_r).float(), atol=1e-6, rtol=1e-5)
+
+    # 3. Zero-sync losses match exact analytical values including unsupported & empty-support batches
+    z = torch.randn(6, 4, requires_grad=True)
+    y_mix = torch.tensor([0, 2, 1, 3, 2, 0])
+    l_supp = tower_support_propensity_loss(z, y_mix, [0, 1, 2, 3], [0, 2], {0: 0.5, 2: 1.0})
+    z_exp = z[torch.tensor([0, 1, 4, 5])][:, torch.tensor([0, 2])] + torch.log(torch.tensor([0.5, 1.0]))
+    l_ref = torch.nn.functional.cross_entropy(z_exp, torch.tensor([0, 1, 1, 0]))
+    assert torch.allclose(l_supp, l_ref, atol=1e-6)
+    l_empty = tower_support_propensity_loss(z, torch.tensor([1, 3, 99, -1, 1, 3]), [0, 1, 2, 3], [0, 2], {0: 0.5, 2: 1.0})
+    assert float(l_empty.item()) == 0.0 and l_empty.requires_grad
+    p0 = torch.nn.functional.normalize(torch.randn(4, 16, generator=g), dim=-1)
+    ft, fi = torch.randn(4, 16, generator=g), torch.randn(4, 16, generator=g)
+    assert float(compute_per_tower_ce_loss({"text": ft, "image": fi}, p0, 10.0, torch.tensor([0, 1, 2, 3]), [0, 1, 2, 3]).item()) > 0.0
+    assert float(compute_standard_ce_loss({"text": ft, "image": fi}, p0, 10.0, torch.tensor([0, 1, 2, 3]), [0, 1, 2, 3]).item()) > 0.0
+
+    # 4. Gram eigvalsh cone drift matches svdvals top1_ev
+    from mnarm.models.vlm import l2_normalize
+    u0 = torch.nn.functional.normalize(torch.randn(40, 32, generator=g), dim=-1)
+    um = torch.nn.functional.normalize(u0 + 0.15 * torch.randn(40, 32, generator=g), dim=-1)
+    cd = measure_cone_drift(um, u0)
+    s2 = torch.linalg.svdvals(l2_normalize(um).double() - l2_normalize(u0).double()).square()
+    assert abs(cd["top1_ev"] - float((s2[0] / s2.sum()).item())) < 1e-12

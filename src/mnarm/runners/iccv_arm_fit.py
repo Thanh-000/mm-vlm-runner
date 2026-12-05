@@ -76,7 +76,8 @@ def fit_bank_head_pair(
     eval_batch_size: int, use_amp: bool, shrinkage: float | None, cal_recs: list[dict[str, Any]] | None = None,
     cal0_fx: dict[str, torch.Tensor] | None = None, cal_fx: dict[str, torch.Tensor] | None = None,
     cal_cache: dict[tuple[str, ...], torch.Tensor] | None = None, precomputed_sigs: tuple[str, str] | None = None,
-    already_loaded: bool = False,
+    already_loaded: bool = False, need_ncm: bool = True, need_oas: bool = True,
+    shared_zn_cache: dict[Any, Any] | None = None,
 ) -> dict[str, Any]:
     """Fit shared target-frame NCM and canonical CSS-CT heads using one unified bank/bridge path."""
     if cal0_fx is None and cal_recs:
@@ -100,33 +101,35 @@ def fit_bank_head_pair(
     seen_idx = [int(c) for c in seen_classes]
     p0_seen, pm_seen = protos_full[seen_idx], protos_m[seen_idx]
     re_t, re_i = fit_canonical_reanchor(u0_t, um_t, p0_seen, pm_seen), fit_canonical_reanchor(u0_i, um_i)
-    canon_b = streaming_bank.canonical_stats(seen_classes)
-    target_b = streaming_bank.transport_to_target_stats(
-        bridge_u0_t=u0_t, bridge_um_t=um_t, bridge_u0_i=u0_i, bridge_um_i=um_i,
-        seen_classes=seen_classes, protos_0=p0_seen, protos_m=pm_seen,
-    )
-    if "target_protos" in target_b:
-        # Transport full prototype table using the same seen-anchor Procrustes maps per tower.
-        tb_full = streaming_bank.transport_to_target_stats(
+    zk = (id(streaming_bank), tuple(seen_idx), shrinkage, float(vlm.logit_scale))
+    cached_zn = shared_zn_cache.get(zk) if shared_zn_cache is not None else None
+    canon_b = cached_zn[0] if cached_zn is not None else streaming_bank.canonical_stats(seen_classes)
+    if need_ncm or need_oas:
+        all_seen = len(seen_idx) == int(protos_full.shape[0])
+        target_b = streaming_bank.transport_to_target_stats(
             bridge_u0_t=u0_t, bridge_um_t=um_t, bridge_u0_i=u0_i, bridge_um_i=um_i,
-            seen_classes=seen_classes, protos_0=protos_full, protos_m=protos_m,
-        ) if len(seen_idx) == int(protos_full.shape[0]) else None
-        if tb_full is not None:
-            target_b = tb_full
-        else:
+            seen_classes=seen_classes,
+            protos_0=protos_full if all_seen else p0_seen,
+            protos_m=protos_m if all_seen else pm_seen,
+        )
+        if "target_protos" in target_b and not all_seen:
             p0_64 = torch.nn.functional.normalize(protos_full.to(dtype=torch.float64, device="cpu"), dim=-1)
             pt = (p0_64 @ re_t["q_mat"].to(dtype=torch.float64, device="cpu")).float() if re_t.get("active") else p0_64.float()
             pi = (p0_64 @ re_i["q_mat"].to(dtype=torch.float64, device="cpu")).float() if re_i.get("active") else p0_64.float()
             target_b["target_protos"] = {"text": pt, "image": pi}
+    else:
+        target_b = canon_b
     kw = dict(
         protos_full=protos_full, protos_m=protos_m, seen_classes=seen_classes, fallback_scale=vlm.logit_scale,
         shrinkage=shrinkage, re_t=re_t, re_i=re_i, canon_bstats=canon_b, target_bstats=target_b,
     )
+    zn_h = cached_zn[1] if cached_zn is not None else _fit_head_prepared(bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw)
+    if shared_zn_cache is not None and cached_zn is None:
+        shared_zn_cache[zk] = (canon_b, zn_h)
     return {
-        "ncm_head": _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="isotropic_vmf", use_reanchor=False, use_target_stats=True, **kw),
-        "oas_head": _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="raw_oas", use_reanchor=False, use_target_stats=True, **kw),
-        "zn_head": _fit_head_prepared(bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw),
-        "re_t": re_t, "re_i": re_i, "protos_m": protos_m, "canon_b": canon_b, "target_b": target_b, "kw_fit": kw,
+        "ncm_head": _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="isotropic_vmf", use_reanchor=False, use_target_stats=True, **kw) if need_ncm else None,
+        "oas_head": _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="raw_oas", use_reanchor=False, use_target_stats=True, **kw) if need_oas else None,
+        "zn_head": zn_h, "re_t": re_t, "re_i": re_i, "protos_m": protos_m, "canon_b": canon_b, "target_b": target_b, "kw_fit": kw,
     }
 
 
@@ -179,7 +182,7 @@ def fit_arm_bundle(
     eval_batch_size: int, use_amp: bool, shrinkage: float | None, profiler: Profiler, mg_heads: dict[str, Any] | None = None,
     cal_cache: dict[tuple[str, ...], torch.Tensor] | None = None, include_ablations: bool = False,
     theta0_bank: StreamingClassBank | None = None, precomputed_sigs: tuple[str, str] | None = None,
-    already_loaded: bool = False, unseen_prompts: list[str] | None = None,
+    already_loaded: bool = False, unseen_prompts: list[str] | None = None, shared_zn_cache: dict[Any, Any] | None = None,
 ) -> dict[str, Any]:
     """Fit all split-independent calibration biases, re-anchoring operators, and heads ONCE per arm."""
     protos_m = encode_prompts_under_payload(vlm=vlm, kind=kind, payload=payload, prompts=orig_prompts, already_loaded=already_loaded)
@@ -213,7 +216,7 @@ def fit_arm_bundle(
             orig_prompts=orig_prompts, protos_full=protos_full, seen_classes=seen_classes,
             eval_batch_size=eval_batch_size, use_amp=use_amp, shrinkage=shrinkage,
             cal_recs=cal_recs, cal0_fx=cal0_fx, cal_fx=cal_fx, cal_cache=cal_cache,
-            precomputed_sigs=precomputed_sigs, already_loaded=already_loaded,
+            precomputed_sigs=precomputed_sigs, already_loaded=already_loaded, shared_zn_cache=shared_zn_cache,
         )
         re_t, re_i, kw_fit = pair["re_t"], pair["re_i"], dict(pair["kw_fit"], tf_raw=None)
         ncm_head, oas_head, zn_head = pair["ncm_head"], pair["oas_head"], pair["zn_head"]

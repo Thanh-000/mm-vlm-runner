@@ -154,16 +154,21 @@ def run_single_protocol_same_bank(
             _accumulate_stage_bank(seq_lmnar_bank, vlm, seq_lmnar_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
         if want("mg_clip") and bool(config.get("include_mg_clip", True)):
             mg_lr = float(config.get("mg_clip_lr", max(float(config["lr"]), 5e-4)))
+            mg_tf: dict[str, Any] = {}
             mg_state, mg_heads = train_mg_clip_stage(
                 vlm=vlm, prev_state=mg_state, mg_heads=mg_heads, records=st["fit"], protos_full=protos_full,
                 old_classes=old_c if new_c else [], new_classes=new_c if new_c else seen_so_far, stage_idx=t, epochs=int(config["epochs"]),
                 effective_batch_size=eff_bs_cfg, micro_batch_size=eff_micro_bs,
                 lr=mg_lr, weight_decay=float(config["weight_decay"]), seed=seed + 3000, use_amp=use_amp, tensor_store=store,
                 eval_batch_size=eff_eval_bs, orig_prompts=ds["orig_prompts"],
+                out_train_feats=(mg_tf if mod_recs is st["fit"] else None),
             )
             tr_m = mg_heads["text"].mgp_trace.get(t, {})
             training_updates.append({"arm": "mg_clip", "stage": t, "seed_offset": 3000, "n_records": len(st["fit"]), "objective": "mg_clip", "optimizer_steps": tr_m.get("optimizer_steps", 0), "amp_overflow_retries": tr_m.get("amp_overflow_retries", 0)})
-            _accumulate_stage_bank(mg_bank, vlm, mg_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
+            if mg_tf and mod_recs is st["fit"]:
+                _upd_b(mg_bank, mg_tf)
+            else:
+                _accumulate_stage_bank(mg_bank, vlm, mg_state, mod_recs, tf_b0_mod, tf_b0_pair, store, eff_eval_bs, use_amp)
         stage_snaps.append(record_stage_dev_snapshot(
             stage_idx=t, ds=ds, seen_so_far=seen_so_far, old_classes=old_c, cal_recs_t=st["calibration_latest_views"],
             exp_deltas=exp_deltas, bank=bank, seq_ft_state=seq_ft_state, seq_bank=seq_bank, seq_tce_state=seq_tce_state,

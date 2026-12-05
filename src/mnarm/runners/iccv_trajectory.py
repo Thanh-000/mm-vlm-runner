@@ -136,6 +136,7 @@ def record_stage_dev_snapshot(
                 vlm=vlm, kind=akind, payload=apayload, streaming_bank=bnk, store=store,
                 orig_prompts=ds["orig_prompts"], protos_full=protos_full, seen_classes=seen,
                 eval_batch_size=eff_eval_bs, use_amp=use_amp, shrinkage=shrinkage, cal_recs=cal_recs_t, cal0_fx=cal0_fx_t,
+                need_ncm=(aname == "tsvm"), need_oas=False,
             )
             zn_l = pair["zn_head"].predict_views(apply_reanchor(dt, pair["re_t"]), apply_reanchor(di, pair["re_i"]))
             tracks[f"{aname}:zero_mnar"] = _eval_snap(zn_l["paired"], dy, seen, g1_cls, old_c, init_inc_cls, cur_zs_cls)

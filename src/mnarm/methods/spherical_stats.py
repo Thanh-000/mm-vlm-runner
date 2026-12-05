@@ -9,7 +9,23 @@ from typing import Any
 import torch
 from torch.nn import functional as F
 
+from mnarm.methods.iterative_merging import _gpu_svd_allowed
 from mnarm.models.vlm import l2_normalize
+
+
+def _svd_polar(mat: torch.Tensor) -> torch.Tensor:
+    dev = torch.device("cuda") if _gpu_svd_allowed() else torch.device("cpu")
+    u_m, _, vh_m = torch.linalg.svd(mat.to(dev), full_matrices=False)
+    return (u_m @ vh_m).to(dtype=torch.float64, device="cpu")
+
+
+def _polar_low_rank(src_c: torch.Tensor, dst_c: torch.Tensor, eff_anchor: float) -> tuple[torch.Tensor, torch.Tensor] | None:
+    if 2 * int(src_c.shape[0]) >= int(src_c.shape[1]):
+        return None
+    q, _ = torch.linalg.qr(torch.cat([src_c.T, dst_c.T], dim=1), mode="reduced")
+    eye_r = torch.eye(int(q.shape[1]), dtype=torch.float64)
+    u_s, _, vh_s = torch.linalg.svd(float(eff_anchor) * eye_r + (dst_c @ q).T @ (src_c @ q), full_matrices=False)
+    return q, (u_s @ vh_s) - eye_r
 
 
 def _shrink_sample_cov(sample_cov: torch.Tensor, n_samples: int, dim: int, shrinkage: float | None = None, jitter: float = 1e-5) -> tuple[torch.Tensor, torch.Tensor, float]:
@@ -54,22 +70,33 @@ def _identity_anchored_procrustes(src: torch.Tensor, dst: torch.Tensor, anchor_w
     if src64.shape[0] < 2 or float(src_c.norm().item()) < 1e-8 or float(dst_c.norm().item()) < 1e-8:
         return torch.eye(d, dtype=torch.float64), src_mean, dst_mean
     eff_anchor = float(anchor_weight) * max(float(src64.shape[0]) / float(d), 1e-3)
-    u_mat, _, vh_mat = torch.linalg.svd(eff_anchor * torch.eye(d, dtype=torch.float64) + (dst_c.T @ src_c), full_matrices=False)
-    return u_mat @ vh_mat, src_mean, dst_mean
+    fac = _polar_low_rank(src_c, dst_c, eff_anchor)
+    if fac is not None:
+        return torch.eye(d, dtype=torch.float64) + (fac[0] @ fac[1]) @ fac[0].T, src_mean, dst_mean
+    return _svd_polar(eff_anchor * torch.eye(d, dtype=torch.float64) + (dst_c.T @ src_c)), src_mean, dst_mean
+
+
+def _procrustes_apply_centered(src: torch.Tensor, dst: torch.Tensor, vec: torch.Tensor, anchor_weight: float = 1.0) -> tuple[torch.Tensor, torch.Tensor]:
+    d = int(src.shape[-1])
+    src64, dst64 = src.to(dtype=torch.float64, device="cpu"), dst.to(dtype=torch.float64, device="cpu")
+    src_mean, dst_mean = src64.mean(dim=0), dst64.mean(dim=0)
+    src_c, dst_c = src64 - src_mean.unsqueeze(0), dst64 - dst_mean.unsqueeze(0)
+    v = vec.to(dtype=torch.float64, device="cpu") - src_mean
+    if src64.shape[0] < 2 or float(src_c.norm().item()) < 1e-8 or float(dst_c.norm().item()) < 1e-8:
+        return v, dst_mean
+    eff_anchor = float(anchor_weight) * max(float(src64.shape[0]) / float(d), 1e-3)
+    fac = _polar_low_rank(src_c, dst_c, eff_anchor)
+    if fac is not None:
+        return v + fac[0] @ (fac[1] @ (fac[0].T @ v)), dst_mean
+    return _svd_polar(eff_anchor * torch.eye(d, dtype=torch.float64) + (dst_c.T @ src_c)) @ v, dst_mean
 
 
 def _procrustes_from_cross_moments(
-    n_pairs: int,
-    sum_src: torch.Tensor,
-    sum_dst: torch.Tensor,
-    cross_dst_src: torch.Tensor,
-    anchor_weight: float = 1.0,
+    n_pairs: int, sum_src: torch.Tensor, sum_dst: torch.Tensor, cross_dst_src: torch.Tensor, anchor_weight: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Exact O(d^2) sufficient-statistics orthogonal Procrustes with zero stored samples."""
-    d = int(sum_src.numel())
-    n_f = float(max(int(n_pairs), 1))
-    src_mean = sum_src.to(dtype=torch.float64, device="cpu") / n_f
-    dst_mean = sum_dst.to(dtype=torch.float64, device="cpu") / n_f
+    d, n_f = int(sum_src.numel()), float(max(int(n_pairs), 1))
+    src_mean, dst_mean = sum_src.to(dtype=torch.float64, device="cpu") / n_f, sum_dst.to(dtype=torch.float64, device="cpu") / n_f
     eye = torch.eye(d, dtype=torch.float64)
     if n_pairs < 2:
         return eye, src_mean, dst_mean
@@ -77,8 +104,7 @@ def _procrustes_from_cross_moments(
     if float(cov.norm().item()) < 1e-10:
         return eye, src_mean, dst_mean
     eff_anchor = float(anchor_weight) * max(n_f / float(d), 1e-3)
-    u_mat, _, vh_mat = torch.linalg.svd(eff_anchor * eye + cov, full_matrices=False)
-    return u_mat @ vh_mat, src_mean, dst_mean
+    return _svd_polar(eff_anchor * eye + cov), src_mean, dst_mean
 
 
 def _safe_precision_from_cov(
@@ -152,15 +178,8 @@ def _fit_oof_tau(oof_scores: torch.Tensor, oof_y_local: torch.Tensor, num_obs: i
 
 
 def _fit_direct_oof_tau(
-    u: torch.Tensor,
-    y: torch.Tensor,
-    obs: list[int],
-    shrinkage: float | None,
-    is_partial: bool,
-    partial_cov_mode: str,
-    sigma2_trans: float,
-    calib_folds: int,
-    alpha_ep: float = 0.5,
+    u: torch.Tensor, y: torch.Tensor, obs: list[int], shrinkage: float | None, is_partial: bool,
+    partial_cov_mode: str, sigma2_trans: float, calib_folds: int, alpha_ep: float = 0.5,
 ) -> float:
     """Estimate OOF temperature tau_m using exact inference precision (with epistemic shrinkage)."""
     counts = [int((y == c).sum().item()) for c in obs]
@@ -184,16 +203,9 @@ def _fit_direct_oof_tau(
 
 
 def _fit_stat_oof_tau(
-    centroids: dict[int, torch.Tensor],
-    counts: dict[int, int],
-    raw_sample_cov: torch.Tensor | None,
-    prec: torch.Tensor,
-    is_partial: bool,
-    partial_cov_mode: str,
-    calib_folds: int = 4,
-    seed: int = 1729,
-    extra_centroids: list[torch.Tensor] | None = None,
-    trans_std: float = 0.0,
+    centroids: dict[int, torch.Tensor], counts: dict[int, int], raw_sample_cov: torch.Tensor | None,
+    prec: torch.Tensor, is_partial: bool, partial_cov_mode: str, calib_folds: int = 4, seed: int = 1729,
+    extra_centroids: list[torch.Tensor] | None = None, trans_std: float = 0.0,
 ) -> float:
     """Calibrate nat-scale tau_m over all |Y| centroids from full-rank covariance sufficient statistics."""
     obs = sorted(centroids)
@@ -208,8 +220,7 @@ def _fit_stat_oof_tau(
         eig_v, eig_u = torch.linalg.eigh(raw_sample_cov.to(dtype=torch.float64, device="cpu"))
         sqrt_cov = eig_u * eig_v.clamp_min(0.0).sqrt().unsqueeze(0)
     else:
-        iso_std = math.sqrt(max(1.0 - mean_norm * mean_norm, 1e-4) / float(d))
-        sqrt_cov = iso_std * torch.eye(d, dtype=torch.float64)
+        sqrt_cov = math.sqrt(max(1.0 - mean_norm * mean_norm, 1e-4) / float(d)) * torch.eye(d, dtype=torch.float64)
 
     eff_w = {c: math.sqrt(max(float(counts.get(c, 1)), 1.0)) for c in obs}
     tot_eff = max(sum(eff_w.values()), 1.0)
@@ -275,21 +286,20 @@ def _estimate_conjugate_weights(
     p_obs = torch.stack([p_all[c].to(dtype=torch.float64, device="cpu") for c in obs], dim=0)
     obs_dirs = torch.stack([_dir(centroids_m[c]) for c in obs], dim=0)
     base_cos = float(((obs_dirs @ obs_dirs.T).sum().item() - len(obs)) / float(len(obs) * (len(obs) - 1))) if len(obs) >= 2 else 0.0
-    gam_p = _cone_aperture_scale(p_obs, obs_mat)
-
-    cos_p_list: list[float] = []
+    gam_p, cos_p_list = _cone_aperture_scale(p_obs, obs_mat), []
     for cj in obs:
         mu_cj = centroids_m[cj].to(dtype=torch.float64, device="cpu")
         if len(obs) >= 3:
             sub = [c for c in obs if c != cj]
             ps, ms = torch.stack([p_all[c] for c in sub], dim=0), torch.stack([centroids_m[c] for c in sub], dim=0)
-            rp_l, pb_l, mb_l = _identity_anchored_procrustes(ps, ms, anchor_weight=max(anchor_weight, 1.0))
-            pred_d = _cone_aperture_scale(ps, ms) * (rp_l @ (p_all[cj].to(dtype=torch.float64, device="cpu") - pb_l))
+            rv, mb_l = _procrustes_apply_centered(ps, ms, p_all[cj], anchor_weight=max(anchor_weight, 1.0))
+            pred_d = _cone_aperture_scale(ps, ms) * rv
             cos_p_list.append(float((_dir(pred_d) @ _dir(mu_cj - mb_l)).item()))
         elif len(obs) == 2:
             oc = obs[1] if cj == obs[0] else obs[0]
-            u_o, _, vh_o = torch.linalg.svd(max(anchor_weight, 1.0) * torch.eye(d, dtype=torch.float64) + torch.outer(centroids_m[oc], p_all[oc]), full_matrices=False)
-            pred_d = _dir((u_o @ vh_o) @ p_all[cj])
+            fac1 = _polar_low_rank(p_all[oc].unsqueeze(0), centroids_m[oc].unsqueeze(0), max(anchor_weight, 1.0))
+            v_p = p_all[cj].to(dtype=torch.float64, device="cpu")
+            pred_d = _dir(v_p + fac1[0] @ (fac1[1] @ (fac1[0].T @ v_p))) if fac1 is not None else _dir(_svd_polar(max(anchor_weight, 1.0) * torch.eye(d, dtype=torch.float64) + torch.outer(centroids_m[oc], p_all[oc])) @ v_p)
             cos_p_list.append(float(((pred_d @ _dir(mu_cj)).item() - base_cos) / max(1.0 - base_cos, 1e-4)))
         else:
             cos_p_list.append(0.0)
@@ -309,8 +319,8 @@ def _estimate_conjugate_weights(
             if len(co_obs) >= 3:
                 sub = [c for c in co_obs if c != cj]
                 os_s, ms_s = torch.stack([other_centroids[c] for c in sub], dim=0), torch.stack([centroids_m[c] for c in sub], dim=0)
-                rl, sl, dl = _identity_anchored_procrustes(os_s, ms_s, anchor_weight=max(anchor_weight, 1.0))
-                pred_cm_d = _cone_aperture_scale(os_s, ms_s) * (rl @ (other_centroids[cj].to(dtype=torch.float64, device="cpu") - sl))
+                rv_cm, dl = _procrustes_apply_centered(os_s, ms_s, other_centroids[cj], anchor_weight=max(anchor_weight, 1.0))
+                pred_cm_d = _cone_aperture_scale(os_s, ms_s) * rv_cm
                 cos_cm_list.append(float((_dir(pred_cm_d) @ _dir(mu_cj - dl)).item()))
             elif len(co_obs) == 2:
                 c_map = _scale_to_norm(dst_m + gam_cm * (rot_cm @ (other_centroids[cj] - src_m)), mean_norm)
@@ -333,6 +343,5 @@ def _estimate_conjugate_weights(
     sigma2_trans = max(sum(sq_errs) / float(len(sq_errs)), 1e-6)
     return {
         "w_p": float(w_p), "w_cm": float(w_cm), "r_p_eff": float(r_p_eff), "r_cm_eff": float(r_cm_eff),
-        "base_cos": float(base_cos), "sigma2_trans": float(sigma2_trans),
-        "cone_scale_p": float(gam_p), "cone_scale_cm": float(gam_cm),
+        "base_cos": float(base_cos), "sigma2_trans": float(sigma2_trans), "cone_scale_p": float(gam_p), "cone_scale_cm": float(gam_cm),
     }

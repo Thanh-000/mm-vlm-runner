@@ -8,6 +8,7 @@ from typing import Any
 
 import torch
 
+from mnarm.methods.iterative_merging import _gpu_svd_allowed
 from mnarm.models.vlm import MultimodalVLM, l2_normalize
 
 
@@ -57,9 +58,16 @@ def fit_canonical_reanchor(
         }
 
     eff = float(anchor_weight) * max(float(n) / float(d), 1e-2)
-    cross = eff * torch.eye(d, dtype=torch.float64) + anch_0.T @ anch_m
-    u_s, _, vh_s = torch.linalg.svd(cross, full_matrices=False)
-    q64 = u_s @ vh_s
+    if 2 * n < d:
+        q_b, _ = torch.linalg.qr(torch.cat([anch_m.T, anch_0.T], dim=1), mode="reduced")
+        eye_r = torch.eye(int(q_b.shape[1]), dtype=torch.float64)
+        u_s, _, vh_s = torch.linalg.svd(eff * eye_r + (anch_0 @ q_b).T @ (anch_m @ q_b), full_matrices=False)
+        q64 = torch.eye(d, dtype=torch.float64) + (q_b @ (u_s @ vh_s - eye_r)) @ q_b.T
+    else:
+        cross = eff * torch.eye(d, dtype=torch.float64) + anch_0.T @ anch_m
+        dev = torch.device("cuda") if _gpu_svd_allowed() else torch.device("cpu")
+        u_s, _, vh_s = torch.linalg.svd(cross.to(dev), full_matrices=False)
+        q64 = (u_s @ vh_s).to(dtype=torch.float64, device="cpu")
     aligned = anch_m @ q64.T
     cos_after = float((anch_0 * aligned).sum(dim=-1).mean().item())
     theta_rms_deg = math.degrees(math.acos(min(1.0, max(-1.0, cos_before))))

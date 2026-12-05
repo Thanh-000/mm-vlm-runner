@@ -572,8 +572,6 @@ def build() -> None:
             if not PARALLEL_BACKBONES:
                 max_slots = 1
             elif vram_gib >= 88.0 and sys_ram_gib >= 60.0:
-                max_slots = 8
-            elif vram_gib >= 68.0 and sys_ram_gib >= 44.0:
                 max_slots = 6
             elif vram_gib >= 36.0 and sys_ram_gib >= 28.0:
                 max_slots = 4

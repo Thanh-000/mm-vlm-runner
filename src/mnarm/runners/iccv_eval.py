@@ -153,6 +153,7 @@ def evaluate_protocol_splits(
         **({"event_overlap": ds["event_overlap"]} if ds.get("event_overlap") else {}),
     }
     cal_cache: dict[tuple[str, ...], torch.Tensor] = {}
+    shared_zn_cache: dict[Any, Any] = {}
 
     sp_state: dict[str, dict[str, Any]] = {}
     for sp_name, rows, cfg, cache in splits:
@@ -182,6 +183,7 @@ def evaluate_protocol_splits(
             shrinkage=base_cfg.get("shrinkage"), profiler=fit_prof, mg_heads=mgh, cal_cache=cal_cache,
             include_ablations=(aname == "tsvm"), theta0_bank=theta0_bank if aname == "tsvm" else None,
             precomputed_sigs=sigs_pair, already_loaded=has_cur_p, unseen_prompts=ds.get("unseen_prompts"),
+            shared_zn_cache=shared_zn_cache,
         )
         fit_rec = fit_prof.records.get(f"fit_zero_mnar:{aname}")
         for sp_name, st in sp_state.items():

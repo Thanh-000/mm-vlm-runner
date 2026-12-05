@@ -74,6 +74,7 @@ def train_lora_stage(
 
         amp_on = bool(use_amp and vlm.device == "cuda")
         amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+        protos_dev = protos_full.to(vlm.device)
         opt = _make_adamw(vlm.lora_parameters(), lr=float(lr), weight_decay=float(weight_decay), use_fused=(vlm.device == "cuda"))
         total_steps = max(1, int(epochs) * max(1, math.ceil(len(records) / eff_bs)))
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps, eta_min=float(lr) * 0.05)
@@ -103,15 +104,15 @@ def train_lora_stage(
                                 feats["image"] = vlm.encode_image(dev_inp)
                         if objective == "l_mnar":
                             loss = compute_multimodal_lmnar_loss(
-                                feats, protos_full, vlm.logit_scale, y_global, seen_classes, graph_info
+                                feats, protos_dev, vlm.logit_scale, y_global, seen_classes, graph_info
                             )
                         elif objective == "tower_ce":
                             loss = compute_per_tower_ce_loss(
-                                feats, protos_full, vlm.logit_scale, y_global, seen_classes
+                                feats, protos_dev, vlm.logit_scale, y_global, seen_classes
                             )
                         else:
                             loss = compute_standard_ce_loss(
-                                feats, protos_full, vlm.logit_scale, y_global, seen_classes
+                                feats, protos_dev, vlm.logit_scale, y_global, seen_classes
                             )
                         scaled_loss = loss * (float(len(chunk)) / group_n)
                         scaler.scale(scaled_loss).backward()

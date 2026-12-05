@@ -137,21 +137,23 @@ def tower_support_propensity_loss(
     if len(supp) < 2 or logits.numel() == 0:
         return logits.sum() * 0.0
 
+    dev = logits.device
     seen_pos = {c: i for i, c in enumerate(seen)}
-    supp_pos = {c: i for i, c in enumerate(supp)}
-    labels_list = [int(v) for v in labels_global.detach().tolist()]
-    valid_rows = [idx for idx, yv in enumerate(labels_list) if yv in supp_pos]
-    if not valid_rows:
-        return logits.sum() * 0.0
+    max_c = max(seen)
+    supp_lut = torch.full((max_c + 2,), -1, dtype=torch.long, device=dev)
+    for i, c in enumerate(supp):
+        supp_lut[c] = i
+    y_g = labels_global.to(dev, non_blocking=True).long()
+    y_safe = torch.where((y_g >= 0) & (y_g <= max_c), y_g, max_c + 1)
+    y_local = supp_lut.index_select(0, y_safe)
+    valid = y_local >= 0
 
-    row_t = torch.tensor(valid_rows, dtype=torch.long, device=logits.device)
-    col_t = torch.tensor([seen_pos[c] for c in supp], dtype=torch.long, device=logits.device)
-    y_local = torch.tensor([supp_pos[labels_list[idx]] for idx in valid_rows], dtype=torch.long, device=logits.device)
-
+    col_t = torch.tensor([seen_pos[c] for c in supp], dtype=torch.long, device=dev)
     pi_vals = [max(float(propensities.get(c, 1.0)), 1e-8) for c in supp]
-    log_pi = torch.log(torch.tensor(pi_vals, dtype=logits.dtype, device=logits.device))
-    z_sub = logits.index_select(0, row_t).index_select(1, col_t) + log_pi.unsqueeze(0)
-    return F.cross_entropy(z_sub, y_local)
+    log_pi = torch.log(torch.tensor(pi_vals, dtype=logits.dtype, device=dev))
+    z_sub = logits.index_select(1, col_t) + log_pi.unsqueeze(0)
+    per_row = F.cross_entropy(z_sub, y_local.clamp_min(0), reduction="none") * valid.to(z_sub.dtype)
+    return per_row.sum() / valid.sum().to(z_sub.dtype).clamp_min(1.0)
 
 
 def compute_multimodal_lmnar_loss(
@@ -201,19 +203,23 @@ def compute_per_tower_ce_loss(
     if len(seen) < 2:
         ref = next((t for t in feats_by_mod.values() if t is not None), protos_full)
         return ref.sum() * 0.0
-    cls_map = {c: i for i, c in enumerate(seen)}
-    p_seen = F.normalize(protos_full[seen].float(), dim=-1)
-    y_local = torch.tensor([cls_map[int(v)] for v in labels_global.detach().tolist()], dtype=torch.long)
+    ref_t = next((t for t in feats_by_mod.values() if t is not None and t.shape[0] > 0), None)
+    if ref_t is None:
+        raise ValueError("No active modalities passed to compute_per_tower_ce_loss")
+    dev = ref_t.device
+    p_seen = F.normalize(protos_full.to(dev)[seen].float(), dim=-1)
+    cls_lut = torch.full((max(seen) + 1,), -1, dtype=torch.long, device=dev)
+    for i, c in enumerate(seen):
+        cls_lut[c] = i
+    y_local = cls_lut.index_select(0, labels_global.to(dev, non_blocking=True).long())
     losses: list[torch.Tensor] = []
     for tw in ("text", "image"):
         feat = feats_by_mod.get(tw)
         if feat is None or feat.shape[0] == 0:
             continue
         u = F.normalize(feat.float(), dim=-1)
-        z_tw = float(scale) * (u @ p_seen.to(u.device).T)
-        losses.append(F.cross_entropy(z_tw, y_local.to(u.device)))
-    if not losses:
-        raise ValueError("No active modalities passed to compute_per_tower_ce_loss")
+        z_tw = float(scale) * (u @ p_seen.T)
+        losses.append(F.cross_entropy(z_tw, y_local))
     return torch.stack(losses).mean()
 
 
@@ -226,10 +232,13 @@ def compute_standard_ce_loss(
 ) -> torch.Tensor:
     """Legacy full-class ERM cross-entropy baseline on averaged modality features."""
     seen = [int(c) for c in seen_classes]
-    cls_map = {c: i for i, c in enumerate(seen)}
     normed = [F.normalize(feats_by_mod[m].float(), dim=-1) for m in ("text", "image") if m in feats_by_mod]
     mean_u = torch.stack(normed).mean(dim=0)
-    p_seen = F.normalize(protos_full[seen].float(), dim=-1).to(mean_u.device)
+    dev = mean_u.device
+    p_seen = F.normalize(protos_full.to(dev)[seen].float(), dim=-1)
     logits = float(scale) * (mean_u @ p_seen.T)
-    y_local = torch.tensor([cls_map[int(v)] for v in labels_global.detach().tolist()], dtype=torch.long, device=logits.device)
+    cls_lut = torch.full((max(seen) + 1,), -1, dtype=torch.long, device=dev)
+    for i, c in enumerate(seen):
+        cls_lut[c] = i
+    y_local = cls_lut.index_select(0, labels_global.to(dev, non_blocking=True).long())
     return F.cross_entropy(logits, y_local)

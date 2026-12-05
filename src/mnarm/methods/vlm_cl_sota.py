@@ -15,36 +15,22 @@ from torch.nn import functional as F
 
 from mnarm.core.determinism import apply_scaled_update
 from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
+from mnarm.methods.iterative_merging import _gpu_svd_allowed
 from mnarm.models.vlm import MultimodalVLM, _fork_seeded_rng, l2_normalize
 
 
 class PALRLSClassifier:
     """Dual-encoder PAL-RLS adaptation (arXiv:2501.09352 Sec. 3.4.2 Eq. 8-12): random ReLU expansion + RLS."""
 
-    def __init__(
-        self,
-        embed_dim: int,
-        num_classes: int,
-        lam: float = 1.0,
-        expand_dim: int | None = None,
-        seed: int = 11,
-        auto_lam: bool = False,
-    ) -> None:
-        self.embed_dim = int(embed_dim)
-        self.num_classes = int(num_classes)
-        self.lam = float(lam)
-        self.auto_lam = bool(auto_lam)
+    def __init__(self, embed_dim: int, num_classes: int, lam: float = 1.0, expand_dim: int | None = None, seed: int = 11, auto_lam: bool = False) -> None:
+        self.embed_dim, self.num_classes, self.lam, self.auto_lam = int(embed_dim), int(num_classes), float(lam), bool(auto_lam)
         self.expand_dim = int(expand_dim) if expand_dim is not None else min(max(6 * self.embed_dim, 64), 4096)
         gen = torch.Generator().manual_seed(int(seed))
         self.w_up = torch.randn(2 * self.embed_dim, self.expand_dim, dtype=torch.float64, generator=gen) / math.sqrt(float(2 * self.embed_dim))
         self.gram = torch.zeros((self.expand_dim, self.expand_dim), dtype=torch.float64)
         self.rhs = torch.zeros((self.expand_dim, num_classes), dtype=torch.float64)
         self.mod_sum = {"text": torch.zeros(self.embed_dim, dtype=torch.float64), "image": torch.zeros(self.embed_dim, dtype=torch.float64)}
-        self.mod_count = {"text": 0, "image": 0}
-        self.y_fro2 = 0.0
-        self.n_samples = 0
-        self.weights: torch.Tensor | None = None
-        self._dirty = False
+        self.mod_count, self.y_fro2, self.n_samples, self.weights, self._dirty = {"text": 0, "image": 0}, 0.0, 0, None, False
 
     def _fill_pair(self, u_t: torch.Tensor | None, u_i: torch.Tensor | None, mask: tuple[str, ...]) -> torch.Tensor:
         """Build train/test-consistent paired vector using zero-imputation for absent towers (avoids 0 -> late_mean shift)."""
@@ -57,29 +43,23 @@ class PALRLSClassifier:
         return F.relu(x_pair.to(torch.float64) @ self.w_up)
 
     def update(self, u_t: torch.Tensor | None, u_i: torch.Tensor | None, labels: torch.Tensor, mask: tuple[str, ...]) -> None:
-        if "text" in mask and u_t is not None and u_t.shape[0] > 0:
-            ut_n = F.normalize(u_t.float().cpu(), dim=-1).to(torch.float64)
-            self.mod_sum["text"] += ut_n.sum(dim=0)
-            self.mod_count["text"] += int(ut_n.shape[0])
-        if "image" in mask and u_i is not None and u_i.shape[0] > 0:
-            ui_n = F.normalize(u_i.float().cpu(), dim=-1).to(torch.float64)
-            self.mod_sum["image"] += ui_n.sum(dim=0)
-            self.mod_count["image"] += int(ui_n.shape[0])
+        for tw, u_m in (("text", u_t), ("image", u_i)):
+            if tw in mask and u_m is not None and u_m.shape[0] > 0:
+                u_n = F.normalize(u_m.float().cpu(), dim=-1).to(torch.float64)
+                self.mod_sum[tw] += u_n.sum(dim=0); self.mod_count[tw] += int(u_n.shape[0])
         if (u_t is None or u_t.shape[0] == 0) and (u_i is None or u_i.shape[0] == 0):
             return
         h = self._expand(self._fill_pair(u_t, u_i, tuple(mask)))
         y_oh = F.one_hot(labels.detach().cpu().long(), num_classes=self.num_classes).to(torch.float64)
-        self.gram += h.T @ h
-        self.rhs += h.T @ y_oh
-        self.y_fro2 += float((y_oh * y_oh).sum().item())
-        self.n_samples += int(h.shape[0])
-        self._dirty = True
+        self.gram += h.T @ h; self.rhs += h.T @ y_oh
+        self.y_fro2 += float((y_oh * y_oh).sum().item()); self.n_samples += int(h.shape[0]); self._dirty = True
 
     def _ensure_solved(self) -> None:
         if self._dirty:
             if self.auto_lam and self.n_samples >= 4:
-                eigvals, eigvecs = torch.linalg.eigh(self.gram)
-                eigvals = eigvals.clamp_min(0.0)
+                dev = torch.device("cuda") if _gpu_svd_allowed() else torch.device("cpu")
+                eigvals, eigvecs = torch.linalg.eigh(self.gram.to(dev))
+                eigvals, eigvecs = eigvals.clamp_min(0.0).cpu(), eigvecs.cpu()
                 proj = eigvecs.T @ self.rhs
                 b2 = (proj * proj).sum(dim=-1)
                 best_lam, best_gcv = self.lam, float("inf")
@@ -109,11 +89,7 @@ class PALRLSClassifier:
         if self.weights is None:
             z = torch.zeros((int(u_t.shape[0]), len(seen_classes)), dtype=torch.float32)
             return {"text": z, "image": z, "paired": z}
-        return {
-            "text": self.predict_batch(u_t, None, ("text",), seen_classes),
-            "image": self.predict_batch(None, u_i, ("image",), seen_classes),
-            "paired": self.predict_batch(u_t, u_i, ("text", "image"), seen_classes),
-        }
+        return {"text": self.predict_batch(u_t, None, ("text",), seen_classes), "image": self.predict_batch(None, u_i, ("image",), seen_classes), "paired": self.predict_batch(u_t, u_i, ("text", "image"), seen_classes)}
 
 
 class IntraModalCosineClassifier(nn.Module):
@@ -147,6 +123,7 @@ def _mean_proto_logits(feats_by_mod: dict[str, torch.Tensor], p_ord: torch.Tenso
 def _measure_mean_neg_by_mask(
     vlm: MultimodalVLM, specs: list[tuple[tuple[str, ...], list[dict[str, Any]]]], tensor_store: PreprocessedTensorStore,
     p_ord: torch.Tensor, cls_lut: torch.Tensor | dict[int, int], n_cls: int, amp_dtype: torch.dtype, amp_on: bool,
+    feats_out: dict[str, Any] | None = None,
 ) -> dict[tuple[str, ...], float]:
     vlm.clip.eval()
     if isinstance(cls_lut, dict):
@@ -155,8 +132,9 @@ def _measure_mean_neg_by_mask(
             lut[int(c_k)] = int(c_v)
     else:
         lut = cls_lut
-    neg_sums: dict[tuple[str, ...], float] = defaultdict(float)
+    neg_sums: dict[tuple[str, ...], torch.Tensor] = {}
     neg_cnts: dict[tuple[str, ...], int] = defaultdict(int)
+    tx_p, ty_p, ix_p, iy_p, pt_p, pi_p = [], [], [], [], [], []
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
         for views, chunk in specs:
             batch = tensor_store.collate_chunk(views, chunk)
@@ -165,9 +143,27 @@ def _measure_mean_neg_by_mask(
             z = _mean_proto_logits(feats, p_ord, vlm.logit_scale)
             y_loc = lut.index_select(0, batch["label"].to(vlm.device, non_blocking=True))
             neg_mask = 1.0 - F.one_hot(y_loc, num_classes=n_cls).float()
-            neg_sums[views] += float(((z * neg_mask).sum(dim=1) / neg_mask.sum(dim=1).clamp_min(1.0)).sum().detach().cpu().item())
+            s_val = ((z * neg_mask).sum(dim=1) / neg_mask.sum(dim=1).clamp_min(1.0)).sum().detach()
+            neg_sums[views] = s_val if views not in neg_sums else (neg_sums[views] + s_val)
             neg_cnts[views] += int(len(chunk))
-    return {vw: float(neg_sums[vw] / max(neg_cnts[vw], 1)) for vw in neg_sums}
+            if feats_out is not None:
+                lbl_c = batch["label"].clone()
+                ut = l2_normalize(feats["text"]).cpu() if "text" in views else None
+                ui = l2_normalize(feats["image"]).cpu() if "image" in views else None
+                if ut is not None:
+                    tx_p.append(ut); ty_p.append(lbl_c)
+                if ui is not None:
+                    ix_p.append(ui); iy_p.append(lbl_c)
+                if ut is not None and ui is not None:
+                    pt_p.append(ut); pi_p.append(ui)
+    if feats_out is not None:
+        feats_out.clear()
+        feats_out.update({
+            "text_x": torch.cat(tx_p, 0) if tx_p else None, "text_y": torch.cat(ty_p, 0) if ty_p else None,
+            "image_x": torch.cat(ix_p, 0) if ix_p else None, "image_y": torch.cat(iy_p, 0) if iy_p else None,
+            "paired_t": torch.cat(pt_p, 0) if pt_p else None, "paired_i": torch.cat(pi_p, 0) if pi_p else None,
+        })
+    return {vw: float(neg_sums[vw].cpu().item() / max(neg_cnts[vw], 1)) for vw in neg_sums}
 
 
 def _make_adam(params: list[torch.Tensor], lr: float, weight_decay: float, use_fused: bool) -> torch.optim.Adam:
@@ -187,6 +183,7 @@ def train_mg_clip_stage(
     seed: int, use_amp: bool, tensor_store: PreprocessedTensorStore,
     gap_alpha: float = 0.10, mgc_epochs: int = 3, mgc_lr: float = 5e-4, mgc_bs: int = 64,
     eval_batch_size: int | None = None, orig_prompts: list[str] | None = None,
+    out_train_feats: dict[str, Any] | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, IntraModalCosineClassifier]]:
     """Train MG-CLIP (linlany/MindtheGap): dynamic prompt LoRA co-adaptation + MGC cosine heads."""
     vlm.restore_base_weights()
@@ -228,6 +225,7 @@ def train_mg_clip_stage(
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, int(epochs)), eta_min=float(lr) * 0.01)
     rng = random.Random(int(seed) + stage_idx * 23)
     best_lora: dict[str, torch.Tensor] | None = None
+    best_feats: dict[str, Any] = {}
     stopped_ep, best_drift, amp_retries, opt_steps = int(epochs), 0.0, 0, 0
     for ep_i in range(int(epochs)):
         vlm.clip.train()
@@ -252,36 +250,35 @@ def train_mg_clip_stage(
         sched.step()
         with torch.no_grad():
             p_ep = l2_normalize(vlm.encode_prompts_current([orig_prompts[c] for c in cls_ord])) if orig_prompts is not None else p_ord
-        neg_ep = _measure_mean_neg_by_mask(vlm, eval_specs, tensor_store, p_ep, cls_lut, len(cls_ord), amp_dtype, amp_on)
+        ep_feats: dict[str, Any] = {}
+        neg_ep = _measure_mean_neg_by_mask(vlm, eval_specs, tensor_store, p_ep, cls_lut, len(cls_ord), amp_dtype, amp_on, feats_out=ep_feats)
         neg_floor = max(0.05 * float(vlm.logit_scale), 1e-6)
         rel_drift = max((abs(neg_ep[vw] - neg0[vw]) / max(abs(neg0[vw]), neg_floor) for vw in neg_ep), default=0.0)
         if ep_i >= 1 and rel_drift > float(gap_alpha) and best_lora is not None:
             vlm.load_lora_state(best_lora); stopped_ep = ep_i; break
-        best_lora, stopped_ep, best_drift = vlm.lora_state(), ep_i + 1, rel_drift
+        best_lora, best_feats, stopped_ep, best_drift = vlm.lora_state(), ep_feats, ep_i + 1, rel_drift
     mg_heads["text"].mgp_trace[int(stage_idx)] = {"optimizer_steps": opt_steps, "amp_overflow_retries": amp_retries, "neg0": {"+".join(vw): round(val, 4) for vw, val in neg0.items()}, "rel_drift": round(float(best_drift), 5), "stopped_epoch": int(stopped_ep)}
 
     vlm.clip.eval()
     trained_state = vlm.lora_state()
+    if not best_feats:
+        _measure_mean_neg_by_mask(vlm, eval_specs, tensor_store, p_start, cls_lut, len(cls_ord), amp_dtype, amp_on, feats_out=best_feats)
+    if out_train_feats is not None:
+        out_train_feats.clear(); out_train_feats.update(best_feats)
     feat_bank: dict[str, dict[int, list[torch.Tensor]]] = {"text": defaultdict(list), "image": defaultdict(list)}
-    with torch.inference_mode(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
-        for views, chunk in eval_specs:
-            batch = tensor_store.collate_chunk(views, chunk)
-            dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
-            ys = batch["label"].tolist()
-            for tw in views:
-                u = l2_normalize(vlm.encode_text(dev_inp) if tw == "text" else vlm.encode_image(dev_inp)).cpu()
-                for row_i, yv in enumerate(ys):
-                    feat_bank[tw][int(yv)].append(u[row_i])
+    for tw in ("text", "image"):
+        u_all, y_all_t = best_feats.get(f"{tw}_x"), best_feats.get(f"{tw}_y")
+        if u_all is not None and y_all_t is not None:
+            for row_i, yv in enumerate(y_all_t.tolist()):
+                feat_bank[tw][int(yv)].append(u_all[row_i])
 
     for tw in ("text", "image"):
-        clf = mg_heads[tw]
-        obs_tw = sorted(c for c in new_ord if feat_bank[tw][c])
+        clf, obs_tw = mg_heads[tw], sorted(c for c in new_ord if feat_bank[tw][c])
         if not obs_tw:
             continue
         with torch.no_grad():
             for c in obs_tw:
-                clf.weight.data[c].copy_(torch.stack(feat_bank[tw][c]).mean(dim=0).to(clf.weight.device))
-                clf.initialized[c] = True
+                clf.weight.data[c].copy_(torch.stack(feat_bank[tw][c]).mean(dim=0).to(clf.weight.device)); clf.initialized[c] = True
         x_all = torch.stack([v for c in obs_tw for v in feat_bank[tw][c]], dim=0).to(vlm.device)
         y_all = torch.tensor([cls_map[c] for c in obs_tw for _ in feat_bank[tw][c]], dtype=torch.long, device=vlm.device)
         bs_c = max(1, min(int(mgc_bs), int(x_all.shape[0])))
@@ -294,12 +291,10 @@ def train_mg_clip_stage(
             for start in range(0, int(x_all.shape[0]), bs_c):
                 idx = perm[start : start + bs_c]
                 opt_c.zero_grad(set_to_none=True)
-                loss_cl = _intra_cls_loss(clf(x_all[idx], cls_ord), y_all[idx], old_count=len(old_ord))
-                loss_cl.backward()
+                _intra_cls_loss(clf(x_all[idx], cls_ord), y_all[idx], old_count=len(old_ord)).backward()
                 if old_ord and clf.weight.grad is not None:
                     clf.weight.grad[old_ord] = 0.0
-                opt_c.step()
-                sched_c.step()
+                opt_c.step(); sched_c.step()
     return trained_state, copy.deepcopy(mg_heads)
 
 

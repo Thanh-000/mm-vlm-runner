@@ -208,9 +208,9 @@ def measure_cone_drift(u_adapted: torch.Tensor | None, u_base: torch.Tensor | No
     kap_0 = r0_c / math.sqrt(1.0 - r0_c * r0_c)
     kap_m = rm_c / math.sqrt(1.0 - rm_c * rm_c)
 
-    svals = torch.linalg.svdvals(um - u0)
-    s2 = svals.square()
-    top1_ev = float((s2[0] / s2.sum().clamp_min(1e-24)).item()) if s2.numel() > 0 else 0.0
+    diff = um - u0
+    s2 = torch.linalg.eigvalsh((diff.T @ diff) if diff.shape[0] >= diff.shape[1] else (diff @ diff.T)).clamp_min(0.0)
+    top1_ev = float((s2[-1] / s2.sum().clamp_min(1e-24)).item()) if s2.numel() > 0 else 0.0
     return {
         "theta_deg": float(theta_deg),
         "r_0": float(r0),

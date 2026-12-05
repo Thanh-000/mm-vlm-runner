@@ -225,19 +225,22 @@ class PreprocessedTensorStore:
             "sample_id": uids,
         }
         if "text" in views and uids:
-            self.ensure_text(uids)
-            idx_t = torch.tensor([self._txt_slot[u] for u in uids], dtype=torch.long, device=self.cache_device)
+            txt_slot = self._txt_slot
+            if not all(u in txt_slot for u in uids):
+                self.ensure_text(uids)
+            idx_t = torch.tensor([txt_slot[u] for u in uids], dtype=torch.long).to(self.cache_device, non_blocking=True)
             for k, bank_t in self._txt_bank.items():
                 item[k] = bank_t.index_select(0, idx_t)
         if "image" in views and uids:
-            uncached = list(dict.fromkeys(u for u in uids if u not in self._img_slot))
-            if not uncached and self._img_bank is not None:
-                idx_i = torch.tensor([self._img_slot[u] for u in uids], dtype=torch.long, device=self.cache_device)
+            img_slot = self._img_slot
+            if self._img_bank is not None and all(u in img_slot for u in uids):
+                idx_i = torch.tensor([img_slot[u] for u in uids], dtype=torch.long).to(self.cache_device, non_blocking=True)
                 item["pixel_values"] = self._img_bank.index_select(0, idx_i)
             else:
+                uncached = list(dict.fromkeys(u for u in uids if u not in img_slot))
                 dec_map = {u: t for u, t in zip(uncached, self._decode_pil_chunk(uncached))} if uncached else {}
                 item["pixel_values"] = torch.stack(
-                    [self._img_bank[self._img_slot[u]] if u in self._img_slot and self._img_bank is not None else dec_map[u] for u in uids],
+                    [self._img_bank[img_slot[u]] if u in img_slot and self._img_bank is not None else dec_map[u] for u in uids],
                     dim=0,
                 )
         return item

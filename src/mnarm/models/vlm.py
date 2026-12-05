@@ -98,7 +98,8 @@ class LoRALinear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out = self.base(x)
-        delta = F.linear(F.linear(x.to(self.lora_a.dtype), self.lora_a), self.lora_b)
+        x_in = x if (x.is_cuda and torch.is_autocast_enabled()) else x.to(self.lora_a.dtype)
+        delta = F.linear(F.linear(x_in, self.lora_a), self.lora_b)
         return out + (self.scale * delta).to(out.dtype)
 
 
