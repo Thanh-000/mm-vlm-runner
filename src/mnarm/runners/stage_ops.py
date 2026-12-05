@@ -32,23 +32,11 @@ def _make_adamw(params: list[torch.nn.Parameter], lr: float, weight_decay: float
 
 
 def train_lora_stage(
-    *,
-    vlm: MultimodalVLM,
-    init_lora: dict[str, torch.Tensor] | None,
-    records: list[dict[str, Any]],
-    protos_full: torch.Tensor,
-    seen_classes: list[int],
-    objective: str,
-    stage_idx: int,
-    epochs: int,
-    effective_batch_size: int,
-    micro_batch_size: int,
-    lr: float,
-    weight_decay: float,
-    seed: int,
-    use_amp: bool,
-    tensor_store: PreprocessedTensorStore,
-    graph_records: list[dict[str, Any]] | None = None,
+    *, vlm: MultimodalVLM, init_lora: dict[str, torch.Tensor] | None, records: list[dict[str, Any]],
+    protos_full: torch.Tensor, seen_classes: list[int], objective: str, stage_idx: int, epochs: int,
+    effective_batch_size: int, micro_batch_size: int, lr: float, weight_decay: float, seed: int,
+    use_amp: bool, tensor_store: PreprocessedTensorStore, graph_records: list[dict[str, Any]] | None = None,
+    anchor_distill_lambda: float = 0.0, base0_cache: dict[str, dict[str, torch.Tensor]] | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
     """Train LoRA Q/V adapters with gradient accumulation preserving exact effective-batch steps."""
     if objective not in ("std_ce", "tower_ce", "l_mnar"):
@@ -103,17 +91,17 @@ def train_lora_stage(
                             if "image" in views:
                                 feats["image"] = vlm.encode_image(dev_inp)
                         if objective == "l_mnar":
-                            loss = compute_multimodal_lmnar_loss(
-                                feats, protos_dev, vlm.logit_scale, y_global, seen_classes, graph_info
-                            )
+                            loss = compute_multimodal_lmnar_loss(feats, protos_dev, vlm.logit_scale, y_global, seen_classes, graph_info)
                         elif objective == "tower_ce":
-                            loss = compute_per_tower_ce_loss(
-                                feats, protos_dev, vlm.logit_scale, y_global, seen_classes
-                            )
+                            loss = compute_per_tower_ce_loss(feats, protos_dev, vlm.logit_scale, y_global, seen_classes)
                         else:
-                            loss = compute_standard_ce_loss(
-                                feats, protos_dev, vlm.logit_scale, y_global, seen_classes
-                            )
+                            loss = compute_standard_ce_loss(feats, protos_dev, vlm.logit_scale, y_global, seen_classes)
+                        if float(anchor_distill_lambda) > 0.0 and base0_cache is not None:
+                            from mnarm.runners.iccv_v5_helpers import compute_anchor_distill_loss
+
+                            d_loss = compute_anchor_distill_loss(feats, batch["sample_id"], base0_cache, vlm.device, anchor_distill_lambda)
+                            if d_loss is not None:
+                                loss = loss + d_loss
                         scaled_loss = loss * (float(len(chunk)) / group_n)
                         scaler.scale(scaled_loss).backward()
 

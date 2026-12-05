@@ -54,10 +54,14 @@ class StreamingClassBank:
         y_i: torch.Tensor | None,
         paired_base_t: torch.Tensor | None = None,
         paired_base_i: torch.Tensor | None = None,
+        paired_expert_t: torch.Tensor | None = None,
+        paired_expert_i: torch.Tensor | None = None,
         protos_0: torch.Tensor | None = None,
         protos_m: torch.Tensor | None = None,
+        reanchor_scale_by_n: bool = True,
     ) -> None:
         """Align stage expert features isometrically (O(d)) onto theta_0 and accumulate O(|Y|d + d^2) moments."""
+        q_by_tw: dict[str, torch.Tensor] = {}
         for tw, ue, ub, y in (
             ("text", u_expert_t, u_base_t, y_t),
             ("image", u_expert_i, u_base_i, y_i),
@@ -68,7 +72,10 @@ class StreamingClassBank:
             ub64 = l2_normalize(ub).to(dtype=torch.float64, device="cpu")
             p0 = protos_0 if tw == "text" else None
             pm = protos_m if tw == "text" else None
-            q_mat = fit_canonical_reanchor(ub64, ue64, protos_0=p0, protos_m=pm, anchor_weight=0.05)["q_mat"].to(dtype=torch.float64, device="cpu")
+            q_mat = fit_canonical_reanchor(
+                ub64, ue64, protos_0=p0, protos_m=pm, anchor_weight=0.05, scale_by_n=reanchor_scale_by_n
+            )["q_mat"].to(dtype=torch.float64, device="cpu")
+            q_by_tw[tw] = q_mat
             aligned = ue64 @ q_mat.T
             y_cpu = y.detach().cpu().long()
 
@@ -103,7 +110,23 @@ class StreamingClassBank:
                     self.scatter_dof[tw] += dof_add
                 self.total_samples[tw] += n_new
 
-        if paired_base_t is not None and paired_base_i is not None and paired_base_t.shape[0] > 0:
+        if paired_expert_t is not None and paired_expert_i is not None and paired_expert_t.shape[0] > 0:
+            pt_raw = l2_normalize(paired_expert_t).to(dtype=torch.float64, device="cpu")
+            pi_raw = l2_normalize(paired_expert_i).to(dtype=torch.float64, device="cpu")
+            qt = q_by_tw.get("text")
+            if qt is None and paired_base_t is not None and paired_base_t.shape[0] == pt_raw.shape[0]:
+                qt = fit_canonical_reanchor(paired_base_t, pt_raw, protos_0=protos_0, protos_m=protos_m, anchor_weight=0.05, scale_by_n=reanchor_scale_by_n)["q_mat"].to(dtype=torch.float64, device="cpu")
+            qi = q_by_tw.get("image")
+            if qi is None and paired_base_i is not None and paired_base_i.shape[0] == pi_raw.shape[0]:
+                qi = fit_canonical_reanchor(paired_base_i, pi_raw, anchor_weight=0.05, scale_by_n=reanchor_scale_by_n)["q_mat"].to(dtype=torch.float64, device="cpu")
+            pt64 = (pt_raw @ qt.T) if qt is not None else pt_raw
+            pi64 = (pi_raw @ qi.T) if qi is not None else pi_raw
+            st_sum, si_sum, c_ti = pt64.sum(dim=0), pi64.sum(dim=0), pt64.T @ pi64
+            self.paired_count += int(pt64.shape[0])
+            self.paired_sum_t = st_sum if self.paired_sum_t is None else (self.paired_sum_t + st_sum)
+            self.paired_sum_i = si_sum if self.paired_sum_i is None else (self.paired_sum_i + si_sum)
+            self.paired_cross_ti = c_ti if self.paired_cross_ti is None else (self.paired_cross_ti + c_ti)
+        elif paired_base_t is not None and paired_base_i is not None and paired_base_t.shape[0] > 0:
             pt64 = l2_normalize(paired_base_t).to(dtype=torch.float64, device="cpu")
             pi64 = l2_normalize(paired_base_i).to(dtype=torch.float64, device="cpu")
             st_sum = pt64.sum(dim=0)
@@ -148,6 +171,7 @@ class StreamingClassBank:
         probe_y_i: torch.Tensor | None = None,
         protos_0: torch.Tensor | None = None,
         protos_m: torch.Tensor | None = None,
+        reanchor_scale_by_n: bool = True,
     ) -> dict[str, Any]:
         """Rotate canonical theta_0 moments by isometric O(d) map Q_{0->m} matching reanchor anchors (U_cal U P)."""
         del probe_y_t, probe_y_i
@@ -161,7 +185,7 @@ class StreamingClassBank:
             if u0 is not None and um is not None and u0.shape[0] >= 2 and u0.shape[0] == um.shape[0]:
                 u0_64 = l2_normalize(u0).to(dtype=torch.float64, device="cpu")
                 um_64 = l2_normalize(um).to(dtype=torch.float64, device="cpu")
-                maps[tw] = fit_canonical_reanchor(um_64, u0_64, anchor_weight=0.05)["q_mat"].to(dtype=torch.float64, device="cpu")
+                maps[tw] = fit_canonical_reanchor(um_64, u0_64, anchor_weight=0.05, scale_by_n=reanchor_scale_by_n)["q_mat"].to(dtype=torch.float64, device="cpu")
 
         tower_stats: dict[str, dict[str, Any]] = {}
         target_protos: dict[str, torch.Tensor] = {}

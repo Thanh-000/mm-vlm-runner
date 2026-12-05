@@ -12,10 +12,41 @@ from mnarm.methods import ALL_MERGE_METHODS
 from mnarm.runners.iccv_report import SEQ_ORACLE_ARMS
 
 
+AUTHOR_SOTA_V5_ARMS = ("ranpac", "fecam", "mg_clip_verbatim", "dc_lora_strict", "joint_oracle_lmnar")
+VAL_SCALED_MERGE_ARMS = ("opcm_val_a", "tsvm_val_a", "iso_cts_val_a", "dc_lora_val_a", "ta_sum_val_a")
+
+
+def fast_lock_matches(
+    lock_path: Path,
+    expected_git_commit: str | None = None,
+    expected_code_tree_sha256: str | None = None,
+) -> bool:
+    """Fast O(1) RUN_LOCK.json check rejecting stale commits/code trees before image hashing."""
+    if not lock_path.is_file():
+        return False
+    try:
+        lk = json.loads(lock_path.read_text(encoding="utf8"))
+    except Exception:
+        return False
+    if lk.get("status") != "completed":
+        return False
+    if expected_git_commit is not None and lk.get("git_commit") != expected_git_commit:
+        return False
+    if expected_code_tree_sha256 is not None:
+        lk_sha = lk.get("code_tree_sha256")
+        if lk_sha is not None and lk_sha != expected_code_tree_sha256:
+            return False
+    return True
+
+
 def _requested_arms(config: dict[str, Any]) -> set[str]:
     available = set(ALL_MERGE_METHODS) | set(SEQ_ORACLE_ARMS)
     if not config.get("include_mg_clip", True):
         available.remove("mg_clip")
+    if bool(config.get("include_author_sota_v5", False)):
+        available.update(AUTHOR_SOTA_V5_ARMS)
+    if bool(config.get("val_scale_mergers", False)):
+        available.update(VAL_SCALED_MERGE_ARMS)
     selected = set(config.get("arms_subset") or available)
     if selected - available:
         raise ValueError(f"Unknown or disabled arms: {sorted(selected - available)}")

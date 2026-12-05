@@ -36,13 +36,14 @@ class SelfNormalizedBayesTransportHead:
         calib_folds: int = 5,
         anchor_weight: float = 1.0,
         partial_cov_mode: str = "marginal_epistemic",
+        scale_by_n: bool = True,
     ) -> None:
         if bridge_mode not in VALID_BRIDGE_MODES:
             raise ValueError(f"Unsupported bridge_mode={bridge_mode!r}")
         if partial_cov_mode not in VALID_PARTIAL_COV_MODES:
             raise ValueError(f"Unsupported partial_cov_mode={partial_cov_mode!r}")
         self.bridge_mode, self.partial_cov_mode = bridge_mode, partial_cov_mode
-        self.shrinkage, self.calib_folds, self.anchor_weight = shrinkage, int(calib_folds), float(anchor_weight)
+        self.shrinkage, self.calib_folds, self.anchor_weight, self.scale_by_n = shrinkage, int(calib_folds), float(anchor_weight), bool(scale_by_n)
         self.seen_classes: list[int] = []
         self.weights: dict[str, torch.Tensor] = {}
         self.biases: dict[str, torch.Tensor] = {}
@@ -101,13 +102,13 @@ class SelfNormalizedBayesTransportHead:
             assert paired_moments is not None
             n_p = int(paired_moments["n_pairs"])
             s_t, s_i, c_ti = paired_moments["sum_t"], paired_moments["sum_i"], paired_moments["cross_ti"]
-            cross_maps["image_to_text"] = _procrustes_from_cross_moments(n_p, s_i, s_t, c_ti, self.anchor_weight)
-            cross_maps["text_to_image"] = _procrustes_from_cross_moments(n_p, s_t, s_i, c_ti.T, self.anchor_weight)
+            cross_maps["image_to_text"] = _procrustes_from_cross_moments(n_p, s_i, s_t, c_ti, self.anchor_weight, scale_by_n=self.scale_by_n)
+            cross_maps["text_to_image"] = _procrustes_from_cross_moments(n_p, s_t, s_i, c_ti.T, self.anchor_weight, scale_by_n=self.scale_by_n)
         elif has_samples:
             pt_n = l2_normalize(paired_feats_t).to(dtype=torch.float64, device="cpu")  # type: ignore[arg-type]
             pi_n = l2_normalize(paired_feats_i).to(dtype=torch.float64, device="cpu")  # type: ignore[arg-type]
-            cross_maps["image_to_text"] = _identity_anchored_procrustes(pi_n, pt_n, self.anchor_weight)
-            cross_maps["text_to_image"] = _identity_anchored_procrustes(pt_n, pi_n, self.anchor_weight)
+            cross_maps["image_to_text"] = _identity_anchored_procrustes(pi_n, pt_n, self.anchor_weight, scale_by_n=self.scale_by_n)
+            cross_maps["text_to_image"] = _identity_anchored_procrustes(pt_n, pi_n, self.anchor_weight, scale_by_n=self.scale_by_n)
 
         self.diagnostics = {
             "bridge_mode": self.bridge_mode,
@@ -133,6 +134,7 @@ class SelfNormalizedBayesTransportHead:
                 torch.stack([p_all[c] for c in obs], dim=0),
                 torch.stack([st["centroids"][c] for c in obs], dim=0),
                 anchor_weight=max(self.anchor_weight, 1.0),
+                scale_by_n=self.scale_by_n,
             )
             t_key = f"{other_tw}_to_{tw}"
             use_cm_sensor = self.bridge_mode not in ("none_zero_shot", "prompt_bridge")

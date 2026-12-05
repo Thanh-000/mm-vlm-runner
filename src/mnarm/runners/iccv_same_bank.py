@@ -13,7 +13,6 @@ import torch
 from mnarm.core import _git_metadata, build_run_lock, compute_code_tree_sha256, current_hardware_signature, load_yaml, seed_everything, write_json_atomic
 from mnarm.data import PreprocessedTensorStore, load_benchmark_contracts
 from mnarm.methods import PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
-from mnarm.methods.l_mnar import analyze_co_observation_graph
 from mnarm.methods.pal_downdate import pal_replace_completion
 from mnarm.models import MultimodalVLM
 from mnarm.runners.iccv_eval import evaluate_protocol_splits
@@ -21,30 +20,11 @@ from mnarm.runners.iccv_report import render_protocol_report, write_ecosystem_ma
 from mnarm.runners.iccv_resume import _is_v21_valid, _requested_arms
 from mnarm.runners.iccv_trajectory import record_stage_dev_snapshot, summarize_stage_trajectory
 from mnarm.runners.iccv_uid_and_ckpt import accumulate_stage_bank, cached_base0_features
+from mnarm.runners.iccv_v5_helpers import _lmnar_matches_tower_ce, finish_v5_joint_lmnar, init_v5_extras, step_v5_extras, update_stage_bank_v5
 from mnarm.runners.stage_ops import collect_masked_cal_bundle, collect_train_features_by_modality, train_lora_stage
 
 _cached_base0_features = cached_base0_features
 _accumulate_stage_bank = accumulate_stage_bank
-
-
-def _lmnar_matches_tower_ce(
-    graph_records: list[dict[str, Any]], fit_records: list[dict[str, Any]], seen_classes: list[int],
-) -> bool:
-    """Return True iff L_MNAR loss equals per-tower CE identically on every active tower in fit_records."""
-    seen_s = sorted({int(c) for c in seen_classes})
-    if len(seen_s) < 2:
-        return True
-    act_tws = {tw for r in fit_records for tw in r.get("mask", ()) if tw in ("text", "image")}
-    if not act_tws:
-        return True
-    g = analyze_co_observation_graph(graph_records, seen_s)
-    for tw in act_tws:
-        if g["tower_supports"][tw] != seen_s:
-            return False
-        ps = [float(g["tower_propensities"][tw].get(c, 0.0)) for c in seen_s]
-        if min(ps) <= 0.0 or (max(ps) - min(ps)) > 1e-12:
-            return False
-    return True
 
 
 def run_single_protocol_same_bank(
@@ -100,21 +80,24 @@ def run_single_protocol_same_bank(
     seq_mm_deltas: list[dict[str, torch.Tensor]] = []
     bank, b0_bank, seq_bank, seq_mm_bank, seq_tce_bank, seq_lmnar_bank, seq_rep_bank, mg_bank, joint_bank = (StreamingClassBank() for _ in range(9))
     pal = PALRLSClassifier(vlm.embed_dim, len(ds["orig_prompts"]), lam=1.0, seed=seed, auto_lam=True)
+    is_v5 = str(config.get("recipe_version", "v4")).lower() == "v5"
+    exp_obj = str(config.get("expert_objective", "l_mnar" if is_v5 else "std_ce"))
+    distill_lam = float(config.get("anchor_distill_lambda", 0.25 if is_v5 else 0.0))
+    v5_extras = init_v5_extras(config, vlm, len(ds["orig_prompts"]), seed)
     seq_ft_state = seq_mm_state = seq_tce_state = seq_lmnar_state = seq_rep_state = mg_state = None
     tce_lmnar_synced = True
     mg_heads: dict[str, Any] = {}
     seen_so_far: list[int] = []
     fit_mask_by_uid: dict[str, dict[str, Any]] = {}
-    stage_snaps: list[dict[str, Any]] = []
+    stage_snaps, training_updates = [], []
     t0 = time.perf_counter()
-    training_updates: list[dict[str, Any]] = []
 
-    def _tr(arm_lbl: str, init_s: dict[str, torch.Tensor] | None, recs: list[dict[str, Any]], cls_l: list[int], obj: str, t_idx: int, s_off: int, grp: list[dict[str, Any]] | None = None) -> dict[str, torch.Tensor]:
+    def _tr(arm_lbl: str, init_s: dict[str, torch.Tensor] | None, recs: list[dict[str, Any]], cls_l: list[int], obj: str, t_idx: int, s_off: int, grp: list[dict[str, Any]] | None = None, d_lam: float = 0.0) -> dict[str, torch.Tensor]:
         state, meta = train_lora_stage(
-            vlm=vlm, init_lora=init_s, records=recs, protos_full=protos_full, seen_classes=cls_l,
-            objective=obj, stage_idx=t_idx, epochs=int(config["epochs"]),
-            effective_batch_size=eff_bs_cfg, micro_batch_size=eff_micro_bs,
-            lr=float(config["lr"]), weight_decay=float(config["weight_decay"]), seed=seed + s_off, use_amp=use_amp, tensor_store=store, graph_records=grp,
+            vlm=vlm, init_lora=init_s, records=recs, protos_full=protos_full, seen_classes=cls_l, objective=obj, stage_idx=t_idx,
+            epochs=int(config["epochs"]), effective_batch_size=eff_bs_cfg, micro_batch_size=eff_micro_bs, lr=float(config["lr"]),
+            weight_decay=float(config["weight_decay"]), seed=seed + s_off, use_amp=use_amp, tensor_store=store, graph_records=grp,
+            anchor_distill_lambda=d_lam, base0_cache=(b0_cache if d_lam > 0.0 else None),
         )
         training_updates.append({"arm": arm_lbl, "stage": t_idx, "seed_offset": s_off, "n_records": len(recs), **meta})
         return state
@@ -132,8 +115,11 @@ def run_single_protocol_same_bank(
         tf_b0 = _cached_base0_features(vlm, st["fit"], store, eff_eval_bs, use_amp, b0_cache)
         tf_b0_mod = tf_b0 if mod_recs is st["fit"] else _cached_base0_features(vlm, mod_recs, store, eff_eval_bs, use_amp, b0_cache)
         tf_b0_pair = tf_b0 if pair_recs is st["fit"] else _cached_base0_features(vlm, pair_recs, store, eff_eval_bs, use_amp, b0_cache)
-        def _upd_b(b_obj: StreamingClassBank, tf_st: dict[str, torch.Tensor | None]) -> None:
-            b_obj.update_stage(u_expert_t=tf_st["text_x"], u_base_t=tf_b0_mod["text_x"], y_t=tf_st["text_y"], u_expert_i=tf_st["image_x"], u_base_i=tf_b0_mod["image_x"], y_i=tf_st["image_y"], paired_base_t=tf_b0_pair["paired_t"], paired_base_i=tf_b0_pair["paired_i"])
+        def _upd_b(b_obj: StreamingClassBank, tf_st: dict[str, torch.Tensor | None], pl: dict[str, torch.Tensor] | None = None, tf_pr: dict[str, torch.Tensor | None] | None = None) -> None:
+            update_stage_bank_v5(
+                bank_obj=b_obj, tf_st=tf_st, tf_b0_mod=tf_b0_mod, tf_b0_pair=tf_b0_pair, is_v5=(is_v5 and b_obj is not b0_bank),
+                vlm=vlm, payload=pl, protos_full=protos_full, orig_prompts=ds["orig_prompts"], seen_so_far=seen_so_far, tf_pair_exp=tf_pr,
+            )
 
         _upd_b(b0_bank, tf_b0_mod)
         if st.get("is_completion") and t >= 2:
@@ -142,13 +128,19 @@ def run_single_protocol_same_bank(
         else:
             for m_views, (m_t, m_i, m_y) in tf_b0_mod["by_mask"].items():
                 pal.update(m_t, m_i, m_y, m_views)
+        step_v5_extras(
+            v5_extras, config=config, want=want, vlm=vlm, tf_b0_mod=tf_b0_mod, records=st["fit"], protos_full=protos_full,
+            orig_prompts=ds["orig_prompts"], old_c=old_c, new_c=new_c, seen_so_far=seen_so_far, stage_idx=t,
+            eff_bs_cfg=eff_bs_cfg, eff_micro_bs=eff_micro_bs, eff_eval_bs=eff_eval_bs, seed=seed, use_amp=use_amp, store=store,
+        )
 
-        exp_s = _tr("stage_expert", None, st["fit"], fit_cls, "std_ce", t, 0)
+        exp_s = _tr("stage_expert", None, st["fit"], fit_cls, exp_obj, t, 0, grp=(st["fit"] if exp_obj == "l_mnar" else None), d_lam=distill_lam)
         exp_deltas.append(vlm.extract_lora_delta(exp_s))
         tf_exp = collect_train_features_by_modality(vlm=vlm, kind="lora", payload=exp_s, records=mod_recs, tensor_store=store, batch_size=eff_eval_bs, use_amp=use_amp)
-        _upd_b(bank, tf_exp)
+        tf_exp_pair = tf_exp if pair_recs is mod_recs else (collect_train_features_by_modality(vlm=vlm, kind="lora", payload=exp_s, records=pair_recs, tensor_store=store, batch_size=eff_eval_bs, use_amp=use_amp) if is_v5 else None)
+        _upd_b(bank, tf_exp, pl=exp_s, tf_pr=tf_exp_pair)
 
-        if t == 1 and not st["buffer_before"] and not st.get("is_completion", False):
+        if t == 1 and not st["buffer_before"] and not st.get("is_completion", False) and not is_v5:
             if want("seq_ft"):
                 seq_ft_state = {k: v.clone() for k, v in exp_s.items()}; _upd_b(seq_bank, tf_exp)
             if want("seq_magmax"):
@@ -210,13 +202,14 @@ def run_single_protocol_same_bank(
         print(f"[{config['backbone']} {config['protocol']}] trained stage {t}/{len(ds['stages'])} ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     joint_recs = st4["fit"] + st4["joint_before"]
+    tf_b0_jn = _cached_base0_features(vlm, joint_recs, store, eff_eval_bs, use_amp, b0_cache) if (want("joint_oracle") or want("joint_oracle_lmnar")) else {}
     if want("joint_oracle"):
         joint_state = _tr("joint_oracle", None, joint_recs, seen, "std_ce", len(ds["stages"]), 4000)
         tf_jn = collect_train_features_by_modality(vlm=vlm, kind="lora", payload=joint_state, records=joint_recs, tensor_store=store, batch_size=eff_eval_bs, use_amp=use_amp)
-        tf_b0_jn = _cached_base0_features(vlm, joint_recs, store, eff_eval_bs, use_amp, b0_cache)
-        joint_bank.update_stage(u_expert_t=tf_jn["text_x"], u_base_t=tf_b0_jn["text_x"], y_t=tf_jn["text_y"], u_expert_i=tf_jn["image_x"], u_base_i=tf_b0_jn["image_x"], y_i=tf_jn["image_y"], paired_base_t=tf_b0_jn["paired_t"], paired_base_i=tf_b0_jn["paired_i"])
+        update_stage_bank_v5(bank_obj=joint_bank, tf_st=tf_jn, tf_b0_mod=tf_b0_jn, tf_b0_pair=tf_b0_jn, is_v5=is_v5, vlm=vlm, payload=joint_state, protos_full=protos_full, orig_prompts=ds["orig_prompts"], seen_so_far=seen)
     else:
         joint_state = {}
+    finish_v5_joint_lmnar(v5_extras, want=want, tr_fn=_tr, vlm=vlm, joint_recs=joint_recs, seen=seen, n_stages=len(ds["stages"]), tf_b0_jn=tf_b0_jn, store=store, eff_eval_bs=eff_eval_bs, use_amp=use_amp, is_v5=is_v5, protos_full=protos_full, orig_prompts=ds["orig_prompts"])
 
     _, _, cal0_fx = collect_masked_cal_bundle(
         vlm=vlm, kind="lora", payload={}, cal_recs=st4["calibration_latest_views"], store=store,
@@ -238,7 +231,7 @@ def run_single_protocol_same_bank(
         splits_spec.append(("test", [r for r in ds["test"] if int(r["label"]) in set(seen)], lock_cfg, {}))
     split_outs = evaluate_protocol_splits(
         splits=splits_spec, provenance=prov, stage_trajectory=summarize_stage_trajectory(stage_snaps),
-        arms_subset=arms_subset, **common_eval,
+        arms_subset=arms_subset, v5_extras=v5_extras, **common_eval,
     )
     for result in split_outs.values():
         result["training_updates"] = training_updates

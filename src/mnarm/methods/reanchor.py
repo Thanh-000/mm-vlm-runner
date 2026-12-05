@@ -18,6 +18,7 @@ def fit_canonical_reanchor(
     protos_0: torch.Tensor | None = None,
     protos_m: torch.Tensor | None = None,
     anchor_weight: float = 0.05,
+    scale_by_n: bool = True,
 ) -> dict[str, Any]:
     """Fit uncentered orthogonal Procrustes Q_{m->0} in O(d) from canonical anchor pairs."""
     pairs_0: list[torch.Tensor] = []
@@ -57,7 +58,7 @@ def fit_canonical_reanchor(
             "cos_after": cos_before,
         }
 
-    eff = float(anchor_weight) * max(float(n) / float(d), 1e-2)
+    eff = (float(anchor_weight) * max(float(n) / float(d), 1e-2)) if scale_by_n else float(anchor_weight)
     if 2 * n < d:
         q_b, _ = torch.linalg.qr(torch.cat([anch_m.T, anch_0.T], dim=1), mode="reduced")
         eye_r = torch.eye(int(q_b.shape[1]), dtype=torch.float64)

@@ -61,7 +61,7 @@ def _oas_shrinkage_covariance(features: torch.Tensor, labels: torch.Tensor, obs_
     return _shrink_sample_cov(sample_cov, n_samples=n, dim=d, shrinkage=shrinkage, jitter=jitter)
 
 
-def _identity_anchored_procrustes(src: torch.Tensor, dst: torch.Tensor, anchor_weight: float = 1.0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def _identity_anchored_procrustes(src: torch.Tensor, dst: torch.Tensor, anchor_weight: float = 1.0, scale_by_n: bool = True) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fit scale-aware mean-shifted orthogonal Procrustes R mapping centered src -> dst."""
     d = src.shape[-1]
     src64, dst64 = src.to(dtype=torch.float64, device="cpu"), dst.to(dtype=torch.float64, device="cpu")
@@ -69,14 +69,14 @@ def _identity_anchored_procrustes(src: torch.Tensor, dst: torch.Tensor, anchor_w
     src_c, dst_c = src64 - src_mean.unsqueeze(0), dst64 - dst_mean.unsqueeze(0)
     if src64.shape[0] < 2 or float(src_c.norm().item()) < 1e-8 or float(dst_c.norm().item()) < 1e-8:
         return torch.eye(d, dtype=torch.float64), src_mean, dst_mean
-    eff_anchor = float(anchor_weight) * max(float(src64.shape[0]) / float(d), 1e-3)
+    eff_anchor = (float(anchor_weight) * max(float(src64.shape[0]) / float(d), 1e-3)) if scale_by_n else float(anchor_weight)
     fac = _polar_low_rank(src_c, dst_c, eff_anchor)
     if fac is not None:
         return torch.eye(d, dtype=torch.float64) + (fac[0] @ fac[1]) @ fac[0].T, src_mean, dst_mean
     return _svd_polar(eff_anchor * torch.eye(d, dtype=torch.float64) + (dst_c.T @ src_c)), src_mean, dst_mean
 
 
-def _procrustes_apply_centered(src: torch.Tensor, dst: torch.Tensor, vec: torch.Tensor, anchor_weight: float = 1.0) -> tuple[torch.Tensor, torch.Tensor]:
+def _procrustes_apply_centered(src: torch.Tensor, dst: torch.Tensor, vec: torch.Tensor, anchor_weight: float = 1.0, scale_by_n: bool = True) -> tuple[torch.Tensor, torch.Tensor]:
     d = int(src.shape[-1])
     src64, dst64 = src.to(dtype=torch.float64, device="cpu"), dst.to(dtype=torch.float64, device="cpu")
     src_mean, dst_mean = src64.mean(dim=0), dst64.mean(dim=0)
@@ -84,16 +84,14 @@ def _procrustes_apply_centered(src: torch.Tensor, dst: torch.Tensor, vec: torch.
     v = vec.to(dtype=torch.float64, device="cpu") - src_mean
     if src64.shape[0] < 2 or float(src_c.norm().item()) < 1e-8 or float(dst_c.norm().item()) < 1e-8:
         return v, dst_mean
-    eff_anchor = float(anchor_weight) * max(float(src64.shape[0]) / float(d), 1e-3)
+    eff_anchor = (float(anchor_weight) * max(float(src64.shape[0]) / float(d), 1e-3)) if scale_by_n else float(anchor_weight)
     fac = _polar_low_rank(src_c, dst_c, eff_anchor)
     if fac is not None:
         return v + fac[0] @ (fac[1] @ (fac[0].T @ v)), dst_mean
     return _svd_polar(eff_anchor * torch.eye(d, dtype=torch.float64) + (dst_c.T @ src_c)) @ v, dst_mean
 
 
-def _procrustes_from_cross_moments(
-    n_pairs: int, sum_src: torch.Tensor, sum_dst: torch.Tensor, cross_dst_src: torch.Tensor, anchor_weight: float = 1.0,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def _procrustes_from_cross_moments(n_pairs: int, sum_src: torch.Tensor, sum_dst: torch.Tensor, cross_dst_src: torch.Tensor, anchor_weight: float = 1.0, scale_by_n: bool = True) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Exact O(d^2) sufficient-statistics orthogonal Procrustes with zero stored samples."""
     d, n_f = int(sum_src.numel()), float(max(int(n_pairs), 1))
     src_mean, dst_mean = sum_src.to(dtype=torch.float64, device="cpu") / n_f, sum_dst.to(dtype=torch.float64, device="cpu") / n_f
@@ -103,7 +101,7 @@ def _procrustes_from_cross_moments(
     cov = cross_dst_src.to(dtype=torch.float64, device="cpu") - n_f * torch.outer(dst_mean, src_mean)
     if float(cov.norm().item()) < 1e-10:
         return eye, src_mean, dst_mean
-    eff_anchor = float(anchor_weight) * max(n_f / float(d), 1e-3)
+    eff_anchor = (float(anchor_weight) * max(n_f / float(d), 1e-3)) if scale_by_n else float(anchor_weight)
     return _svd_polar(eff_anchor * eye + cov), src_mean, dst_mean
 
 

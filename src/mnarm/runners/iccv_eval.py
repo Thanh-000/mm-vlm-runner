@@ -128,6 +128,7 @@ def evaluate_protocol_splits(
     provenance: dict[str, Any] | None = None,
     stage_trajectory: dict[str, Any] | None = None,
     arms_subset: set[str] | None = None,
+    v5_extras: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Merge & fit once per arm, then score identically across all requested splits (dev and/or test)."""
     del joint_recs
@@ -176,6 +177,7 @@ def evaluate_protocol_splits(
         else:
             vlm.apply_dense_delta(apayload)
         has_cur_p = callable(getattr(vlm, "encode_prompts_current", None))
+        sbn_flag = str(base_cfg.get("recipe_version", "v4")).lower() != "v5"
         fitted = fit_arm_bundle(
             arm_name=aname, kind=akind, payload=apayload, vlm=vlm, orig_prompts=ds["orig_prompts"],
             protos_full=protos_full, seen_classes=seen, cal_recs=cal_recs, train_recs=[],
@@ -183,7 +185,7 @@ def evaluate_protocol_splits(
             shrinkage=base_cfg.get("shrinkage"), profiler=fit_prof, mg_heads=mgh, cal_cache=cal_cache,
             include_ablations=(aname == "tsvm"), theta0_bank=theta0_bank if aname == "tsvm" else None,
             precomputed_sigs=sigs_pair, already_loaded=has_cur_p, unseen_prompts=ds.get("unseen_prompts"),
-            shared_zn_cache=shared_zn_cache,
+            shared_zn_cache=shared_zn_cache, scale_by_n=sbn_flag,
         )
         fit_rec = fit_prof.records.get(f"fit_zero_mnar:{aname}")
         for sp_name, st in sp_state.items():
@@ -236,6 +238,17 @@ def evaluate_protocol_splits(
     ]
     for aname, akind, apayload, bnk, mgh in traj_specs:
         _run_arm(aname, akind, apayload, bnk, mgh)
+
+    if bool(base_cfg.get("include_author_sota_v5", False)) or bool(base_cfg.get("val_scale_mergers", False)):
+        from mnarm.runners.iccv_v5_helpers import run_v5_optin_arms
+
+        run_v5_optin_arms(
+            v5_extras=v5_extras or {}, base_cfg=base_cfg, ds=ds, seen=seen, exp_deltas=exp_deltas, bank=bank,
+            cal_recs=cal_recs, vlm=vlm, protos_full=protos_full, unseen_protos_full=unseen_protos_full, store=store,
+            eff_eval_bs=eff_eval_bs, use_amp=use_amp, lora_rank_eff=lora_rank_eff, sp_state=sp_state,
+            run_arm_fn=_run_arm, want_arm=want_arm, zs_by_tw=zs_by_tw, init_inc_cls=init_inc_cls,
+            sensitivity_excluded_class=sensitivity_excluded_class,
+        )
 
     run_pal = want_arm("pal_rls")
     unlab_pal, cal_pal = fit_pal_cal_biases(pal, seen, cal_recs, vlm, store, eff_eval_bs, use_amp) if run_pal else ({}, {})

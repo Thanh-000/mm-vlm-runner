@@ -403,6 +403,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             active_procs = set()
             from mnarm.core import _git_metadata, compute_code_tree_sha256, current_hardware_signature, load_yaml
             from mnarm.data import load_benchmark_contracts
+            from mnarm.runners.iccv_resume import fast_lock_matches
             from mnarm.runners.iccv_same_bank import _is_v21_valid
             from mnarm.runners.iccv_supplementary import write_supplementary_suite
             from mnarm.runners.provenance_audit import restore_checkpoint_zips_safe
@@ -540,7 +541,13 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     return False
                 p_dir = SUPP_OUT / out_sub / f"{bb_id}_{pr.lower()}"
                 res_p = p_dir / "ICCV_PROTOCOL_RESULTS.json"
+                lk_p = p_dir / "RUN_LOCK.json"
                 if not res_p.is_file():
+                    return False
+                if not _LIVE_COMMIT_BOX:
+                    _LIVE_COMMIT_BOX.append(_git_metadata(CODE_DIR)["git_commit"])
+                live_c = _LIVE_COMMIT_BOX[0]
+                if not fast_lock_matches(lk_p, expected_git_commit=live_c, expected_code_tree_sha256=_LIVE_CODE_SHA):
                     return False
                 raw_cfg = load_yaml(CODE_DIR / cfg_rel)
                 ds_n = str(raw_cfg.get("dataset", "crisismmd"))
@@ -553,10 +560,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 if hk not in hashes_cache:
                     hashes_cache[hk] = load_benchmark_contracts(ds_n, sp_d, ip_d, pr, allow_test=bool(CONFIRM_FREEZE_TEST), seed=int(seed_val), split_seed=11, class_order_seed=c_ord, mnar_missing_rate=float(mnar_r), text_source_mode=eff_txt_mode)["hashes"]
                 exp_cfg = {**raw_cfg, "protocol": pr, "revision": raw_cfg.get("revision"), "seed": int(seed_val), "split_seed": 11, "class_order_seed": c_ord, "mnar_missing_rate": float(mnar_r), "text_source_mode": eff_txt_mode, **({"arms_subset": arms_sub} if arms_sub else {})}
-                if not _LIVE_COMMIT_BOX:
-                    _LIVE_COMMIT_BOX.append(_git_metadata(CODE_DIR)["git_commit"])
-                live_c = _LIVE_COMMIT_BOX[0]
-                exp_h, lk_p = hashes_cache[hk], p_dir / "RUN_LOCK.json"
+                exp_h = hashes_cache[hk]
                 exp_hw = current_hardware_signature(bool(raw_cfg.get("use_amp", True)), active_slots=max_slots)
                 ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="dev", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA, expected_hw=exp_hw) is not None
                 ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg={**exp_cfg, "allow_test": True, "method_freeze": "CSS-CT-v4"}, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA, expected_hw=exp_hw) is not None)
