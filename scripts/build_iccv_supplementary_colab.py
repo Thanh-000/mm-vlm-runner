@@ -47,7 +47,7 @@ def _build_notebook(
             Runs a balanced, collision-free shard of the complete **`5 Datasets × (4 Dual-Encoder Backbones + optional Native PromptedVilt RebQ) × 4 Protocols × Seeds` + `MNAR Sweep`** matrix inside `[VRAM-QUEUE]`:
             - **5 Datasets:** `CrisisMMD` (18k), `DMD` (5.8k), `DisasterM3` (2.3k), `IncidentsVQA` (368), and out-of-domain **`ScienceQA-MM8`** (~10.3k, auto-fetched via `aria2c`).
             - **Backbones & Author Parity:** `CLIP ViT-B/32`, `CLIP ViT-B/16`, `CLIP ViT-L/14` (428M), `SigLIP ViT-B/16` (+ v5 verbatim `ranpac`, `fecam`, `mg_clip_verbatim`, `opcm_val_a`, `dc_lora_strict`, `joint_oracle_lmnar` and native **`PromptedVilt` `RebQ`** when `RECIPE_MODE="v5"`, `RUN_REBQ_VILT=True`).
-            - **Anti-Disconnect & Zero-Data-Loss:** Atomic Google Drive checkpointing (`SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}`, separate `MNARM_ICCV_v5_Ckpt` folder, every 180s + per group), quiet 60s WebSocket heartbeat (`QUIET_CONSOLE_HEARTBEAT = True`), `CLIP-L/14` heavy-job mutex (`MAX_PARALLEL_JOBS = 2`), and headless-safe fallback for local IDE kernels (`colab-ide-mcp`).
+            - **Anti-Disconnect & Zero-Data-Loss:** Atomic Google Drive checkpointing (`SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}`, separate `MNARM_ICCV_v5_Ckpt` folder, every 180s + per group), quiet 60s WebSocket heartbeat (`QUIET_CONSOLE_HEARTBEAT = True`), `CLIP-L/14` heavy-job mutex (`MAX_PARALLEL_JOBS = 3` — auto-uses `3` slots on G4 96GB and `2` on A100 80GB), and headless-safe fallback for local IDE kernels (`colab-ide-mcp`).
             - **Shard Configuration:** `PART_TAG = {part_tag!r}` | `RECIPE_MODE = {default_recipe!r}` | `RUN_REBQ_VILT = {default_rebq!r}` | `SEEDS = {default_seeds!r}` | `SHARD_SPLIT = {default_shard!r}` | `RUN_MNAR_SWEEP = {default_sweep!r}`.
             """,
             kind="markdown",
@@ -79,7 +79,7 @@ def _build_notebook(
             RUN_MNAR_SWEEP = {default_sweep!r}  # @param {{type:"boolean"}}
             SWEEP_RATES = "0.0,0.25,0.50,0.75,0.90,1.0"  # @param {{type:"string"}}
             PARALLEL_WORKERS = True  # @param {{type:"boolean"}}
-            MAX_PARALLEL_JOBS = 2  # @param {{type:"integer"}}
+            MAX_PARALLEL_JOBS = 3  # @param {{type:"integer"}}
             QUIET_CONSOLE_HEARTBEAT = True  # @param {{type:"boolean"}}
             MAX_GROUPS_PER_RUN = 0  # @param {{type:"integer"}}
             RESUME_COMPLETED = True  # @param {{type:"boolean"}}
@@ -142,7 +142,15 @@ def _build_notebook(
                 _run_git_safe(["git", "-C", str(CODE_DIR), "remote", "set-url", "origin", git_url])
 
             def _pip_deps():
-                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "sentencepiece==0.2.2", "datasets==3.2.0", "pyarrow", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "hf_transfer", "pytest", "wheel", "gdown"], check=True)
+                need_pip = False
+                try:
+                    import datasets, gdown, hf_transfer, matplotlib, pyarrow, pytest, sentencepiece, transformers, yaml  # noqa: F401
+                    if getattr(transformers, "__version__", "") != "4.57.6" or getattr(datasets, "__version__", "") != "3.2.0":
+                        need_pip = True
+                except Exception:
+                    need_pip = True
+                if need_pip:
+                    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers==4.57.6", "sentencepiece==0.2.2", "datasets==3.2.0", "pyarrow", "PyYAML", "scipy", "pillow", "matplotlib>=3.8.0", "huggingface_hub", "hf_transfer", "pytest", "wheel", "gdown"], check=True)
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-build-isolation", "--no-deps", "-e", str(CODE_DIR)], check=True)
 
             def _apt_deps():

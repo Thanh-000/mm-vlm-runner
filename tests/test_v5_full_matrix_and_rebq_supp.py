@@ -265,7 +265,7 @@ def test_v5_part_a_and_part_b_notebooks_dry_run_and_530_cell_partition(tmp_path:
         assert ns["RECIPE_MODE"] == "v5"
         assert ns["RUN_REBQ_VILT"] is True
         assert ns["SAVE_CHECKPOINT_TO_GDRIVE"] is True
-        assert ns["MAX_PARALLEL_JOBS"] == 2
+        assert ns["MAX_PARALLEL_JOBS"] == 3
         assert ns["QUIET_CONSOLE_HEARTBEAT"] is True
         ns["SAVE_CHECKPOINT_TO_GDRIVE"] = False
         ns["AUTO_DOWNLOAD"] = False

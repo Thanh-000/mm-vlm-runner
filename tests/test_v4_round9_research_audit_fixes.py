@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -450,6 +451,10 @@ def test_r9_gpu_throughput_svd_device_bf16_bank_and_95gb_budget(monkeypatch: pyt
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (80 * (1024 ** 3), 95 * (1024 ** 3)))
     img_p = tmp_path / "x.png"
     _write_rgb(img_p, (10, 20, 30))
+    monkeypatch.setattr(os, "cpu_count", lambda: 16)
     st = PreprocessedTensorStore({"u0": {"uid": "u0", "label": 0, "text": "a", "image": img_p}}, _StubVLM())
-    assert st.gpu_cache is True and st.img_dtype == torch.bfloat16 and st.workers <= 4
+    assert st.gpu_cache is True and st.img_dtype == torch.bfloat16 and st.workers == 2
+    monkeypatch.setattr(os, "cpu_count", lambda: 48)
+    st_g4 = PreprocessedTensorStore({"u0": {"uid": "u0", "label": 0, "text": "a", "image": img_p}}, _StubVLM())
+    assert st_g4.gpu_cache is True and st_g4.img_dtype == torch.bfloat16 and st_g4.workers == 6
 
