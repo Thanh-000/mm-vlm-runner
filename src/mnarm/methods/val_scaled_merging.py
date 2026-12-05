@@ -59,6 +59,31 @@ def merge_dc_lora_strict(deltas: list[dict[str, torch.Tensor]], rank_per_task: i
     return {k: dc_lora_matrix_author_strict([d[k] for d in deltas], rank_per_task=rank_per_task) for k in keys}
 
 
+def precollate_cal_batches(
+    cal_recs: list[dict[str, Any]],
+    store: PreprocessedTensorStore,
+    batch_size: int,
+    device: str | torch.device,
+) -> list[tuple[tuple[str, ...], dict[str, torch.Tensor], torch.Tensor]]:
+    """Pre-collate calibration_latest_views once for reuse across alpha sweeps and mergers."""
+    if not cal_recs:
+        return []
+    specs = store.make_batch_specs(cal_recs, batch_size=batch_size, shuffle=False)
+    dev_str = str(device)
+    keep_on_dev = dev_str.startswith("cuda") and len(cal_recs) <= 4096
+    out: list[tuple[tuple[str, ...], dict[str, torch.Tensor], torch.Tensor]] = []
+    for views, chunk in specs:
+        raw_b = store.collate_chunk(views, chunk)
+        inp = {
+            k: (v.to(device, non_blocking=True) if keep_on_dev else v.contiguous())
+            for k, v in raw_b.items()
+            if k not in ("label", "sample_id")
+        }
+        lbl = torch.tensor([int(r["label"]) for r in chunk], dtype=torch.long)
+        out.append((tuple(views), inp, lbl))
+    return out
+
+
 @torch.inference_mode()
 def select_val_scaling_alpha(
     *,
@@ -71,13 +96,14 @@ def select_val_scaling_alpha(
     batch_size: int,
     use_amp: bool,
     alphas: list[float] | tuple[float, ...] | None = None,
+    precollated_cal: list[tuple[tuple[str, ...], dict[str, torch.Tensor], torch.Tensor]] | None = None,
 ) -> tuple[float, dict[str, torch.Tensor], dict[str, Any]]:
     """Sweep post-merge scaling alpha in [0.1..3.0] strictly on calibration_latest_views (DC-Merge eval.py)."""
     if not cal_recs:
         return 1.0, {k: v.clone() for k, v in delta_m.items()}, {"best_alpha": 1.0, "val_macro_f1": None, "n_cal": 0}
 
     grid = [float(a) for a in (alphas if alphas is not None else [round(0.1 * i, 2) for i in range(1, 31)])]
-    specs = store.make_batch_specs(cal_recs, batch_size=batch_size, shuffle=False)
+    batches = precollated_cal if precollated_cal is not None else precollate_cal_batches(cal_recs, store, batch_size, vlm.device)
     amp_on = bool(use_amp and vlm.device == "cuda")
     amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
 
@@ -91,9 +117,11 @@ def select_val_scaling_alpha(
             vlm.clip.eval()
             score_chunks: list[torch.Tensor] = []
             lbl_chunks: list[torch.Tensor] = []
-            for views, chunk in specs:
-                raw_b = store.collate_chunk(views, chunk)
-                dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in raw_b.items() if k not in ("label", "sample_id")}
+            for views, inp, lbl in batches:
+                dev_inp = {
+                    k: (v if str(v.device) == str(vlm.device) else v.to(vlm.device, non_blocking=True))
+                    for k, v in inp.items()
+                }
                 with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
                     ut = vlm.encode_text(dev_inp).float().cpu() if "text" in views else None
                     ui = vlm.encode_image(dev_inp).float().cpu() if "image" in views else None
@@ -102,7 +130,7 @@ def select_val_scaling_alpha(
                 zp = 0.5 * (zt + zi) if (zt is not None and zi is not None) else (zt if zt is not None else zi)
                 if zp is not None:
                     score_chunks.append(zp)
-                    lbl_chunks.append(torch.tensor([int(r["label"]) for r in chunk], dtype=torch.long))
+                    lbl_chunks.append(lbl)
             if not score_chunks:
                 continue
             z_all, y_all = torch.cat(score_chunks, dim=0), torch.cat(lbl_chunks, dim=0)

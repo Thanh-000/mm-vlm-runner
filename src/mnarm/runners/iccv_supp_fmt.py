@@ -37,6 +37,12 @@ SWEEP_TRACKS = (
     ("mg_clip", "raw", "MG-CLIP (ICCV'25)", "d", "#D55E00", 1.8),
     ("pal_rls", "raw", "PAL-RLS (Analytic, 2025)", "p", "#8C564B", 1.8),
 )
+OPT_V5_SWEEP_TRACKS = (
+    ("opcm_val_a", "zero_mnar", "OPCM (val-a) + CSS-CT", "P", "#004488", 2.2),
+    ("mg_clip_verbatim", "raw", "MG-CLIP Verbatim (ICCV'25)", "d", "#BB5566", 1.8),
+    ("ranpac", "raw", "RanPAC (NeurIPS'23)", "<", "#DDAA33", 1.8),
+    ("fecam", "raw", "FeCAM (NeurIPS'23)", ">", "#994F00", 1.8),
+)
 
 
 def fmt_ms(m: float, s: float | None, tex: bool = False) -> str:
@@ -285,10 +291,15 @@ def resolve_eval_arms(records: list[dict[str, Any]]) -> tuple[str, ...]:
     return ordered + extras if (ordered or extras) else SUPP_ARMS
 
 
-def save_mnar_sweep_figure(rates: list[int], series: dict[str, dict[str, list[float]]], out_dir: Path) -> None:
+def save_mnar_sweep_figure(
+    rates: list[int],
+    series: dict[str, dict[str, list[float]]],
+    out_dir: Path,
+    tracks: tuple[tuple[Any, ...], ...] | None = None,
+) -> None:
     _configure_style()
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.6), layout="constrained")
-    for _, _, lbl, mk, col, lw in SWEEP_TRACKS:
+    for _, _, lbl, mk, col, lw in (tracks if tracks is not None else SWEEP_TRACKS):
         ys_f1, ys_er = series[lbl]["f1"], series[lbl]["early_recall"]
         if any(v == v for v in ys_f1):
             ax1.plot(rates, ys_f1, marker=mk, color=col, linewidth=lw, markersize=6, label=lbl)

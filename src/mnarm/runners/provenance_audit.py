@@ -19,6 +19,7 @@ DERIVED_SUPP_FILES: frozenset[str] = frozenset({
     "ICCV_SUPP_PIECE1B_FIXED_ORDER_STABILITY.md", "ICCV_SUPP_PIECE1B_FIXED_ORDER_STABILITY.tex",
     "ICCV_SUPP_PIECE2_SCALING_OOD.md", "ICCV_SUPP_PIECE2_SCALING_OOD.tex",
     "ICCV_SUPP_PIECE3_MNAR_SWEEP.md", "ICCV_SUPP_PIECE3_MNAR_SWEEP.tex",
+    "ICCV_SUPP_PIECE4_REBQ_NATIVE.md", "ICCV_SUPP_PIECE4_REBQ_NATIVE.tex",
     "ICCV_ECOSYSTEM_MASTER_RESULTS.json", "ICCV_ECOSYSTEM_MASTER_SUMMARY.md", "ICCV_ECOSYSTEM_MASTER_TABLE.tex",
     "ICCV_ECOSYSTEM_MASTER_TABLE_DEV.tex", "ICCV_ECOSYSTEM_MASTER_TABLE_TEST.tex",
     "figures/fig_mnar_severity_sweep.png", "figures/fig_mnar_severity_sweep.pdf",
@@ -60,19 +61,30 @@ def _safe_rel(name: str) -> str:
     return p.as_posix().lstrip("./")
 
 
+_RESULT_FILENAMES = (
+    "ICCV_PROTOCOL_RESULTS.json",
+    "ICCV_PROTOCOL_TEST_RESULTS.json",
+    "ICCV_REBQ_RESULTS.json",
+    "ICCV_REBQ_TEST_RESULTS.json",
+)
+
+
 def _semantic_cell_key(rel: str, raw: bytes) -> tuple[str, ...] | None:
     p = Path(rel)
-    if p.name not in ("ICCV_PROTOCOL_RESULTS.json", "ICCV_PROTOCOL_TEST_RESULTS.json"):
+    if p.name not in _RESULT_FILENAMES:
         return None
     try:
         d = json.loads(raw.decode("utf8"))
     except Exception:
         return None
-    c = d.get("config", {})
+    c = d.get("config") or ((d.get("provenance") or {}).get("config") if isinstance(d.get("provenance"), dict) else None) or {}
     top = p.parts[0] if len(p.parts) > 1 else ""
     sp = str(d.get("split") or ("test" if p.name.endswith("TEST_RESULTS.json") else "dev"))
     rate = str(int(round(float(c.get("mnar_missing_rate", 1.0)) * 100)))
-    return (top, str(c.get("seed", "")), rate, str(c.get("dataset", "")), str(c.get("backbone", "")), str(c.get("protocol", "")), sp)
+    ds_k = str(c.get("dataset", d.get("dataset", "")))
+    bb_k = str(c.get("backbone", d.get("backbone", "")))
+    pr_k = str(c.get("protocol", d.get("protocol", "")))
+    return (top, str(c.get("seed", "")), rate, ds_k, bb_k, pr_k, sp)
 
 
 def verify_and_extract_supplementary_zips(zip_paths: list[Path], out_dir: Path) -> None:
@@ -136,18 +148,15 @@ def verify_and_extract_supplementary_zips(zip_paths: list[Path], out_dir: Path) 
 
 
 def _iter_source_files(src: Path) -> tuple[str, dict[str, bytes]]:
+    keep = ("RUN_LOCK.json", *_RESULT_FILENAMES)
     if src.is_file() and src.suffix.lower() == ".zip":
         with zipfile.ZipFile(src, "r") as zf:
-            return src.name, {
-                nm: zf.read(nm)
-                for nm in sorted(zf.namelist())
-                if nm.endswith(("RUN_LOCK.json", "ICCV_PROTOCOL_RESULTS.json", "ICCV_PROTOCOL_TEST_RESULTS.json"))
-            }
+            return src.name, {nm: zf.read(nm) for nm in sorted(zf.namelist()) if nm.endswith(keep)}
     if src.is_dir():
         return src.name, {
             p.relative_to(src).as_posix(): p.read_bytes()
             for p in sorted(src.rglob("*.json"))
-            if p.name in ("RUN_LOCK.json", "ICCV_PROTOCOL_RESULTS.json", "ICCV_PROTOCOL_TEST_RESULTS.json")
+            if p.name in keep
         }
     raise FileNotFoundError(f"Unsupported provenance source: {src}")
 
@@ -176,6 +185,11 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
             lk = files.get("RUN_LOCK.json")
             res_dev = files.get("ICCV_PROTOCOL_RESULTS.json")
             res_tst = files.get("ICCV_PROTOCOL_TEST_RESULTS.json")
+            rebq_dev = files.get("ICCV_REBQ_RESULTS.json")
+            rebq_tst = files.get("ICCV_REBQ_TEST_RESULTS.json")
+            is_rebq_dir = (res_dev is None and res_tst is None) and (rebq_dev is not None or rebq_tst is not None)
+            if is_rebq_dir:
+                res_dev, res_tst = rebq_dev, rebq_tst
             reasons: list[str] = []
             is_mirror = False
             if lk is None:
@@ -189,11 +203,13 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
                 reasons.append("missing_dataset_manifest_sha256")
 
             schemas = {sp: r.get("schema") for sp, r in (("dev", res_dev), ("test", res_tst)) if r is not None}
-            has_v4_controls = all(
+            has_v4_controls = (not is_rebq_dir) and all(
                 r is not None and "seq_tower_ce" in r.get("arms", {}) and "theta0_frozen" in r.get("arms", {})
                 for r in (res_dev, res_tst) if r is not None
             )
-            for sp, r, fn in (("dev", res_dev, "ICCV_PROTOCOL_RESULTS.json"), ("test", res_tst, "ICCV_PROTOCOL_TEST_RESULTS.json")):
+            f_dev = "ICCV_REBQ_RESULTS.json" if is_rebq_dir else "ICCV_PROTOCOL_RESULTS.json"
+            f_tst = "ICCV_REBQ_TEST_RESULTS.json" if is_rebq_dir else "ICCV_PROTOCOL_TEST_RESULTS.json"
+            for sp, r, fn in (("dev", res_dev, f_dev), ("test", res_tst, f_tst)):
                 if r is None:
                     continue
                 if r.get("schema") == "mnarm-iccv-protocol-v4":
@@ -205,8 +221,14 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
                         reasons.append(f"{sp}:split_mismatch")
                     if sp == "test" and lk is not None and not bool(lk.get("allow_test")):
                         reasons.append("test:lock_test_disallowed")
+                    if is_rebq_dir and lk is not None:
+                        if lk.get("status") != "completed" or sp not in (lk.get("completed_splits") or []):
+                            reasons.append(f"{sp}:lock_not_completed")
+                        if not lk.get("run_id") or (r.get("provenance") or {}).get("run_id") != lk.get("run_id"):
+                            reasons.append(f"{sp}:lock_provenance_run_mismatch")
+                    cfg_r = r.get("config") or ((r.get("provenance") or {}).get("config") if isinstance(r.get("provenance"), dict) else {}) or {}
                     m_seed = re.search(r"/seed_(\d+)/", f"/{dkey}/")
-                    if m_seed and str(r.get("config", {}).get("seed")) != m_seed.group(1):
+                    if m_seed and str(cfg_r.get("seed")) != m_seed.group(1):
                         reasons.append(f"seed_mismatch:{sp}")
                 rid = (r.get("provenance") or {}).get("run_id") if isinstance(r.get("provenance"), dict) else None
                 if isinstance(rid, str) and rid:
@@ -226,6 +248,11 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
                     status = "mirror_of_seed_11" if is_mirror else "v4_verified"
                 else:
                     status = "quarantined_incomplete_or_mismatched"
+            elif is_rebq_dir and set(schemas.values()) == {"mnarm-iccv-rebq-v1"}:
+                if not reasons:
+                    status = "mirror_of_seed_11" if is_mirror else "rebq_v1_verified"
+                else:
+                    status = "quarantined_incomplete_or_mismatched"
             elif lk is not None and not any("mismatch" in rs or "disallowed" in rs or "duplicate" in rs for rs in reasons) and dh.get("dataset_manifest_sha256"):
                 status = "legacy_with_manifest_hash"
             elif lk is not None and not any("mismatch" in rs or "disallowed" in rs or "duplicate" in rs for rs in reasons) and dh.get("plans_sha256"):
@@ -233,7 +260,7 @@ def audit_artifact_sources(sources: list[Path]) -> dict[str, Any]:
             else:
                 status = "quarantined_incomplete_or_mismatched"
 
-            if status not in ("v4_verified", "mirror_of_seed_11"):
+            if status not in ("v4_verified", "rebq_v1_verified", "mirror_of_seed_11"):
                 unverified_missing.append(f"{dkey}:status={status},reasons={reasons}")
             src_counts[status] += 1
             totals[status] += 1

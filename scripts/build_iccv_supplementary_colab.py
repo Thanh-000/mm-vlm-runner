@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT_NB_ALL = ROOT / "colab" / "ICCV_Supplementary_3Piece_ColabWeb.ipynb"
 OUT_NB_PART_A = ROOT / "colab" / "ICCV_FullMatrix_PartA_ColabWeb.ipynb"
 OUT_NB_PART_B = ROOT / "colab" / "ICCV_FullMatrix_PartB_ColabWeb.ipynb"
+OUT_NB_V5_ALL = ROOT / "colab" / "ICCV_FullMatrix_V5_All_ColabWeb.ipynb"
+OUT_NB_V5_PART_A = ROOT / "colab" / "ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb"
+OUT_NB_V5_PART_B = ROOT / "colab" / "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb"
 DEFAULT_GIT_URL = "https://github.com/Thanh-000/mm-vlm-runner.git"
 
 
@@ -22,25 +25,40 @@ def _cell(src: str, kind: str = "code", cid: str = "") -> dict:
     return {"id": cid, "cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": clean.splitlines(keepends=True)}
 
 
-def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_sweep: bool, default_shard: str, subtitle: str) -> None:
+def _build_notebook(
+    out_nb: Path,
+    *,
+    part_tag: str,
+    default_seeds: str,
+    default_sweep: bool,
+    default_shard: str,
+    subtitle: str,
+    default_branch: str = "main",
+    default_recipe: str = "v4",
+    default_rebq: bool = False,
+    default_save_gdrive: bool = True,
+) -> None:
+    ver_label = "v5 + Author Parity + Native RebQ" if default_recipe == "v5" else "v4"
     cells = [
         _cell(
             f"""
-            # ICCV Level-3 Full-Matrix Suite — `{part_tag}` ({subtitle})
+            # ICCV Level-3 Full-Matrix Suite ({ver_label}) — `{part_tag}` ({subtitle})
 
-            Runs a balanced, collision-free shard of the complete **`5 Datasets × 4 Backbones × 4 Protocols × Seeds` + `MNAR Sweep`** matrix inside `[VRAM-QUEUE]`:
+            Runs a balanced, collision-free shard of the complete **`5 Datasets × (4 Dual-Encoder Backbones + optional Native PromptedVilt RebQ) × 4 Protocols × Seeds` + `MNAR Sweep`** matrix inside `[VRAM-QUEUE]`:
             - **5 Datasets:** `CrisisMMD` (18k), `DMD` (5.8k), `DisasterM3` (2.3k), `IncidentsVQA` (368), and out-of-domain **`ScienceQA-MM8`** (~10.3k, auto-fetched via `aria2c`).
-            - **4 Backbones in Parallel:** `CLIP ViT-B/32`, `CLIP ViT-B/16`, `CLIP ViT-L/14` (428M), `SigLIP ViT-B/16`.
-            - **Shard Configuration:** `PART_TAG = {part_tag!r}` | `SEEDS = {default_seeds!r}` | `SHARD_SPLIT = {default_shard!r}` | `RUN_MNAR_SWEEP = {default_sweep!r}` (`420` total cells on `5` seeds + `MNAR Sweep`, unified `mnarm-iccv-protocol-v4` schema; set `SHARD_SPLIT = "1/4".."4/4"` for parallel L4/T4 tabs and merge cleanly via `merge_supplementary_zips`).
+            - **Backbones & Author Parity:** `CLIP ViT-B/32`, `CLIP ViT-B/16`, `CLIP ViT-L/14` (428M), `SigLIP ViT-B/16` (+ v5 verbatim `ranpac`, `fecam`, `mg_clip_verbatim`, `opcm_val_a`, `dc_lora_strict`, `joint_oracle_lmnar` and native **`PromptedVilt` `RebQ`** when `RECIPE_MODE="v5"`, `RUN_REBQ_VILT=True`).
+            - **Anti-Disconnect & Zero-Data-Loss:** Atomic Google Drive checkpointing (`SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}`, separate `MNARM_ICCV_v5_Ckpt` folder, every 180s + per group), quiet 60s WebSocket heartbeat (`QUIET_CONSOLE_HEARTBEAT = True`), `CLIP-L/14` heavy-job mutex (`MAX_PARALLEL_JOBS = 2`), and headless-safe fallback for local IDE kernels (`colab-ide-mcp`).
+            - **Shard Configuration:** `PART_TAG = {part_tag!r}` | `RECIPE_MODE = {default_recipe!r}` | `RUN_REBQ_VILT = {default_rebq!r}` | `SEEDS = {default_seeds!r}` | `SHARD_SPLIT = {default_shard!r}` | `RUN_MNAR_SWEEP = {default_sweep!r}`.
             """,
             kind="markdown",
             cid="supp-cell-0",
         ),
         _cell(
             f"""
-            #@title Level-3 Full-Matrix Configuration ({part_tag}) {{ display-mode: "form" }}
+            #@title Level-3 Full-Matrix Configuration ({part_tag} | {default_recipe.upper()}) {{ display-mode: "form" }}
             REPO_GIT_URL = {DEFAULT_GIT_URL!r}  # @param {{type:"string"}}
-            REPO_BRANCH = "main"  # @param {{type:"string"}}
+            REPO_BRANCH = {default_branch!r}  # @param {{type:"string"}}
+            RECIPE_MODE = {default_recipe!r}  # @param ["v5", "v4"]
             PART_TAG = {part_tag!r}  # @param {{type:"string"}}
             CONFIRM_FREEZE_TEST = False  # @param {{type:"boolean"}}
             TEXT_SOURCE_MODE = "annotated_report"  # @param ["annotated_report", "pre_annotation_only"]
@@ -57,11 +75,16 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             RUN_CLIP_B16 = True  # @param {{type:"boolean"}}
             RUN_CLIP_L14 = True  # @param {{type:"boolean"}}
             RUN_SIGLIP_B16 = True  # @param {{type:"boolean"}}
+            RUN_REBQ_VILT = {default_rebq!r}  # @param {{type:"boolean"}}
             RUN_MNAR_SWEEP = {default_sweep!r}  # @param {{type:"boolean"}}
             SWEEP_RATES = "0.0,0.25,0.50,0.75,0.90,1.0"  # @param {{type:"string"}}
             PARALLEL_WORKERS = True  # @param {{type:"boolean"}}
+            MAX_PARALLEL_JOBS = 2  # @param {{type:"integer"}}
+            QUIET_CONSOLE_HEARTBEAT = True  # @param {{type:"boolean"}}
+            MAX_GROUPS_PER_RUN = 0  # @param {{type:"integer"}}
             RESUME_COMPLETED = True  # @param {{type:"boolean"}}
-            SAVE_CHECKPOINT_TO_GDRIVE = False  # @param {{type:"boolean"}}
+            SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}  # @param {{type:"boolean"}}
+            GDRIVE_CKPT_DIR = "MNARM_ICCV_v5_Ckpt"  # @param {{type:"string"}}
             CRISISMMA_TAR_URL = "https://drive.google.com/uc?id=1wOJzIezlrH-o2LmWHtcxv8KdAKL6a7K6&export=download"  # @param {{type:"string"}}
             DMD_ARCHIVE_URL = "https://drive.google.com/uc?id=1_1Bn0dHKqZ7sk4r2mVcShoQlvgZXcPL0&export=download"  # @param {{type:"string"}}
             INCIDENTS_VQA_ARCHIVE_URL = "https://drive.google.com/uc?id=1WUMyBQ68cMkhW3ONCzvPl2W1KpV1QPO5&export=download"  # @param {{type:"string"}}
@@ -202,6 +225,8 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                         snapshot_download("openai/clip-vit-large-patch14", revision="32bd64288804d66eefd0ccbe215aa642df71cc41", ignore_patterns=sk)
                     if RUN_SIGLIP_B16:
                         snapshot_download("google/siglip-base-patch16-224", revision="7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed", ignore_patterns=sk)
+                    if bool(globals().get("RUN_REBQ_VILT", True)):
+                        snapshot_download("dandelin/vilt-b32-mlm", ignore_patterns=sk)
                 except Exception as exc_hf:
                     print(f"[WARN] HF snapshot pre-warm skipped: {exc_hf}", flush=True)
 
@@ -377,7 +402,7 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
         ),
         _cell(
             """
-            import concurrent.futures, json, os, shutil, subprocess, sys, threading, zipfile
+            import concurrent.futures, json, os, shutil, subprocess, sys, threading, time, zipfile
             from collections import deque
             from pathlib import Path
             import torch
@@ -387,8 +412,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             except ImportError:
                 colab_drive, colab_files = None, None
 
+            is_v5_mode = str(globals().get("RECIPE_MODE", "v5")).strip().lower() == "v5"
+            ver_tag = "V5" if is_v5_mode else "V4"
             part_tag_norm = (str(PART_TAG).strip().upper() or "ALL").replace(" ", "_")
-            SUPP_OUT = WS / f"outputs_iccv_{part_tag_norm.lower()}"
+            SUPP_OUT = WS / f"outputs_iccv_{ver_tag.lower()}_{part_tag_norm.lower()}"
             SUPP_OUT.mkdir(parents=True, exist_ok=True)
             run_env = {
                 **os.environ, "USE_TF": "0", "USE_JAX": "0", "TF_CPP_MIN_LOG_LEVEL": "3",
@@ -401,8 +428,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             proc_lock = threading.Lock()
             ckpt_lock = threading.RLock()
             active_procs = set()
+            active_tags_map = {}
             from mnarm.core import _git_metadata, compute_code_tree_sha256, current_hardware_signature, load_yaml
             from mnarm.data import load_benchmark_contracts
+            from mnarm.runners.iccv_rebq_baseline import is_rebq_protocol_valid
             from mnarm.runners.iccv_resume import fast_lock_matches
             from mnarm.runners.iccv_same_bank import _is_v21_valid
             from mnarm.runners.iccv_supplementary import write_supplementary_suite
@@ -412,17 +441,30 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             _LIVE_TURBO = run_env.get("MNARM_TURBO_KERNELS", "0") == "1"
 
             seeds = [int(x.strip()) for x in str(SEEDS).split(",") if x.strip()]
-            CKPT_ZIP = Path(f"/content/ICCV_FULL_MATRIX_{part_tag_norm}_CHECKPOINT.zip")
-            LEGACY_CKPT = Path(f"/content/ICCV_SUPP_{part_tag_norm}_CHECKPOINT.zip")
+            CKPT_ZIP = Path(f"/content/ICCV_FULL_MATRIX_{ver_tag}_{part_tag_norm}_CHECKPOINT.zip")
+            LEGACY_CKPT = Path(f"/content/ICCV_FULL_MATRIX_{part_tag_norm}_CHECKPOINT.zip")
             DRIVE_CKPT = None
+            DRIVE_RES = None
             if SAVE_CHECKPOINT_TO_GDRIVE and colab_drive is not None:
-                colab_drive.mount("/content/drive", force_remount=False)
-                DRIVE_CKPT = Path(f"/content/drive/MyDrive/ICCV_FULL_MATRIX_{part_tag_norm}_CHECKPOINT.zip")
+                try:
+                    if not Path("/content/drive/MyDrive").is_dir():
+                        colab_drive.mount("/content/drive", force_remount=False)
+                    gd_sub = str(globals().get("GDRIVE_CKPT_DIR", "MNARM_ICCV_v5_Ckpt")).strip() or "MNARM_ICCV_v5_Ckpt"
+                    gd_dir = Path("/content/drive/MyDrive") / gd_sub
+                    gd_dir.mkdir(parents=True, exist_ok=True)
+                    DRIVE_CKPT = gd_dir / CKPT_ZIP.name
+                    DRIVE_RES = gd_dir / f"ICCV_FULL_MATRIX_{ver_tag}_{part_tag_norm}_RESULTS.zip"
+                    print(f"[DRIVE SYNC ENABLED] Atomic checkpoints -> {DRIVE_CKPT}", flush=True)
+                except Exception as exc_dm:
+                    print(f"[INFO] Google Drive OAuth unavailable in headless/IDE runtime ({exc_dm}); saving atomic checkpoints to {CKPT_ZIP} for IDE download.", flush=True)
+                    DRIVE_CKPT = None
+                    DRIVE_RES = None
 
             if RESUME_COMPLETED:
-                restored_z = restore_checkpoint_zips_safe([DRIVE_CKPT, CKPT_ZIP, LEGACY_CKPT], SUPP_OUT)
+                cand_zips = [DRIVE_CKPT, CKPT_ZIP] if is_v5_mode else [DRIVE_CKPT, CKPT_ZIP, LEGACY_CKPT]
+                restored_z = restore_checkpoint_zips_safe(cand_zips, SUPP_OUT)
                 for rzp in restored_z:
-                    print(f"[RESTORED CHECKPOINT SAFELY] {part_tag_norm}: {rzp}", flush=True)
+                    print(f"[RESTORED CHECKPOINT SAFELY] {ver_tag}:{part_tag_norm}: {rzp}", flush=True)
 
             def _write_suite_locked() -> Path:
                 with ckpt_lock:
@@ -438,7 +480,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                         bad.add(lk.parent)
                 return bad
 
-            def _pack_zip(target: Path) -> None:
+            def _count_done_protos() -> int:
+                return len(list(SUPP_OUT.rglob("ICCV_PROTOCOL*RESULTS.json"))) + len(list(SUPP_OUT.rglob("ICCV_REBQ*RESULTS.json")))
+
+            def _pack_zip(target: Path, *, drive_dst: Path | None = None) -> None:
                 with ckpt_lock:
                     inflight = _inflight_dirs(SUPP_OUT)
                     tmp = target.with_suffix(".tmp.zip")
@@ -450,21 +495,31 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                                 except FileNotFoundError:
                                     continue
                     tmp.replace(target)
-                    if DRIVE_CKPT is not None and target == CKPT_ZIP:
-                        dtmp = DRIVE_CKPT.with_suffix(".tmp.zip")
-                        shutil.copy2(target, dtmp)
-                        dtmp.replace(DRIVE_CKPT)
+                    eff_gd = drive_dst if drive_dst is not None else (DRIVE_CKPT if target == CKPT_ZIP else None)
+                    if eff_gd is not None:
+                        try:
+                            eff_gd.parent.mkdir(parents=True, exist_ok=True)
+                            dtmp = eff_gd.with_suffix(".tmp.zip")
+                            shutil.copy2(target, dtmp)
+                            dtmp.replace(eff_gd)
+                        except Exception as exc_gd:
+                            with print_lock:
+                                print(f"[WARN] Google Drive sync hiccup ({exc_gd}); local zip safe at {target}", flush=True)
 
             class _OOMRetryError(RuntimeError):
                 pass
+
+            quiet_hb = bool(globals().get("QUIET_CONSOLE_HEARTBEAT", True))
 
             def _run_job(tag, cfg_rel, seq_p, img_p, out_dir_sub, protos, extra_flags, skip_suite=False, force_resume=False):
                 out_p = SUPP_OUT / out_dir_sub
                 out_p.mkdir(parents=True, exist_ok=True)
                 log_p = out_p / ("job_" + "_".join(protos).lower() + ".log")
                 eff_txt_mode = str(globals().get("TEXT_SOURCE_MODE", "annotated_report")).strip() or "annotated_report"
+                is_rebq = ("vilt_b32_rebq" in str(out_dir_sub))
+                runner_mod = "mnarm.runners.iccv_rebq_baseline" if is_rebq else "mnarm.runners.iccv_same_bank"
                 cmd = [
-                    sys.executable, "-u", "-m", "mnarm.runners.iccv_same_bank",
+                    sys.executable, "-u", "-m", runner_mod,
                     "--config", str(CODE_DIR / cfg_rel), "--seq-inputs", str(seq_p), "--images", str(img_p),
                     "--out", str(out_p), "--protocols", *protos, "--text-source-mode", eff_txt_mode, *extra_flags,
                 ]
@@ -477,18 +532,22 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 tail = deque(maxlen=80)
                 with log_p.open("w", encoding="utf8") as lf:
                     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=run_env)
+                    proc_key = getattr(proc, "pid", id(proc))
                     with proc_lock:
                         active_procs.add(proc)
+                        active_tags_map[proc_key] = tag
                     try:
                         assert proc.stdout is not None
                         for ln in proc.stdout:
                             lf.write(ln); tail.append(ln.rstrip("\\n"))
-                            with print_lock:
-                                print(f"[{tag}] {ln}", end="", flush=True)
+                            if (not quiet_hb) or any(tok in ln for tok in ("[ICCV SAME-BANK DONE]", "[ICCV REBQ DONE]", "[WARN]", "Traceback", "OutOfMemoryError")):
+                                with print_lock:
+                                    print(f"[{tag}] {ln}", end="", flush=True)
                         rc = proc.wait()
                     finally:
                         with proc_lock:
                             active_procs.discard(proc)
+                            active_tags_map.pop(proc_key, None)
                 if rc != 0:
                     tail_msg = "\\n".join(tail)
                     is_oom = any(k in tail_msg for k in ("OutOfMemoryError", "CUDA out of memory", "CUBLAS_STATUS_ALLOC_FAILED", "memory mapping failed with OOM"))
@@ -498,7 +557,9 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
 
             vram_gib = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
             sys_ram_gib = ((os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3)) if hasattr(os, "sysconf") else 32.0
-            max_slots = 1 if not PARALLEL_WORKERS else (6 if (vram_gib >= 88 and sys_ram_gib >= 60) else (4 if (vram_gib >= 36 and sys_ram_gib >= 28) else (2 if vram_gib >= 20 else 1)))
+            user_max_p = max(1, int(globals().get("MAX_PARALLEL_JOBS", 2)))
+            hw_slots = 1 if not PARALLEL_WORKERS else (3 if (vram_gib >= 88 and sys_ram_gib >= 60) else (2 if vram_gib >= 20 else 1))
+            max_slots = min(hw_slots, user_max_p) if PARALLEL_WORKERS else 1
             cpu_th = str(max(2, min(6, (os.cpu_count() or 8) // max(max_slots, 1))))
             run_env["OMP_NUM_THREADS"] = cpu_th; run_env["MKL_NUM_THREADS"] = cpu_th
             run_env["MNARM_ACTIVE_SLOTS"] = str(max_slots)
@@ -509,20 +570,24 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 "clip_b16": {"crisismmd": 15.0, "scienceqa_mm8": 13.5, "dmd": 11.5, "disaster_m3": 9.5, "incidents_vqa": 6.5},
                 "siglip_b16": {"crisismmd": 15.8, "scienceqa_mm8": 14.2, "dmd": 12.2, "disaster_m3": 10.0, "incidents_vqa": 7.0},
                 "clip_l14": {"crisismmd": 20.5, "scienceqa_mm8": 18.5, "dmd": 16.5, "disaster_m3": 13.5, "incidents_vqa": 10.0},
+                "vilt_b32_rebq": {"crisismmd": 14.0, "scienceqa_mm8": 11.5, "dmd": 8.5, "disaster_m3": 5.5, "incidents_vqa": 3.0},
             }
             vram_tbl = {
                 "clip_b32": {"crisismmd": 10.5, "scienceqa_mm8": 9.0, "dmd": 7.5, "disaster_m3": 6.0, "incidents_vqa": 4.5},
                 "clip_b16": {"crisismmd": 15.0, "scienceqa_mm8": 13.5, "dmd": 11.5, "disaster_m3": 9.5, "incidents_vqa": 6.5},
                 "siglip_b16": {"crisismmd": 15.8, "scienceqa_mm8": 14.2, "dmd": 12.2, "disaster_m3": 10.0, "incidents_vqa": 7.0},
                 "clip_l14": {"crisismmd": 28.0, "scienceqa_mm8": 26.0, "dmd": 24.0, "disaster_m3": 18.0, "incidents_vqa": 12.0},
+                "vilt_b32_rebq": {"crisismmd": 5.5, "scienceqa_mm8": 5.0, "dmd": 4.5, "disaster_m3": 4.0, "incidents_vqa": 3.5},
             } if vram_gib >= 36.0 else {
                 "clip_b32": {"crisismmd": 6.5, "scienceqa_mm8": 5.8, "dmd": 5.2, "disaster_m3": 4.8, "incidents_vqa": 4.5},
                 "clip_b16": {"crisismmd": 8.5, "scienceqa_mm8": 7.5, "dmd": 6.8, "disaster_m3": 6.0, "incidents_vqa": 5.5},
                 "siglip_b16": {"crisismmd": 9.0, "scienceqa_mm8": 8.0, "dmd": 7.2, "disaster_m3": 6.4, "incidents_vqa": 6.0},
                 "clip_l14": {"crisismmd": 12.5, "scienceqa_mm8": 11.5, "dmd": 10.5, "disaster_m3": 9.5, "incidents_vqa": 8.5},
+                "vilt_b32_rebq": {"crisismmd": 4.5, "scienceqa_mm8": 4.2, "dmd": 4.0, "disaster_m3": 3.8, "incidents_vqa": 3.5},
             }
+            cfg_ver_suf = "_v5" if is_v5_mode else ""
             bb_specs = [
-                (bb_id, cfg_suf)
+                (bb_id, f"{cfg_suf}{cfg_ver_suf}")
                 for flag, bb_id, cfg_suf in (
                     (RUN_CLIP_B32, "clip_b32", "clip_b32"),
                     (RUN_CLIP_B16, "clip_b16", "clip"),
@@ -539,8 +604,9 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             def _proto_done(out_sub: str, bb_id: str, pr: str, cfg_rel: str, seed_val: int, mnar_r: float, cls_seed: int | None = None, arms_sub: list[str] | None = None) -> bool:
                 if not RESUME_COMPLETED:
                     return False
+                is_rebq = (bb_id == "vilt_b32_rebq")
                 p_dir = SUPP_OUT / out_sub / f"{bb_id}_{pr.lower()}"
-                res_p = p_dir / "ICCV_PROTOCOL_RESULTS.json"
+                res_p = p_dir / ("ICCV_REBQ_RESULTS.json" if is_rebq else "ICCV_PROTOCOL_RESULTS.json")
                 lk_p = p_dir / "RUN_LOCK.json"
                 if not res_p.is_file():
                     return False
@@ -559,8 +625,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 hk = (ds_n, pr, int(seed_val), c_ord, round(float(mnar_r), 8), eff_txt_mode, bool(CONFIRM_FREEZE_TEST))
                 if hk not in hashes_cache:
                     hashes_cache[hk] = load_benchmark_contracts(ds_n, sp_d, ip_d, pr, allow_test=bool(CONFIRM_FREEZE_TEST), seed=int(seed_val), split_seed=11, class_order_seed=c_ord, mnar_missing_rate=float(mnar_r), text_source_mode=eff_txt_mode)["hashes"]
-                exp_cfg = {**raw_cfg, "protocol": pr, "revision": raw_cfg.get("revision"), "seed": int(seed_val), "split_seed": 11, "class_order_seed": c_ord, "mnar_missing_rate": float(mnar_r), "text_source_mode": eff_txt_mode, **({"arms_subset": arms_sub} if arms_sub else {})}
+                exp_cfg = {**raw_cfg, "protocol": pr, "revision": (None if is_rebq else raw_cfg.get("revision")), "seed": int(seed_val), "split_seed": 11, "class_order_seed": c_ord, "mnar_missing_rate": float(mnar_r), "text_source_mode": eff_txt_mode, **({"arms_subset": arms_sub} if arms_sub else {})}
                 exp_h = hashes_cache[hk]
+                if is_rebq:
+                    ok_d = is_rebq_protocol_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="dev", expected_git_commit=live_c, expected_code_tree_sha256=_LIVE_CODE_SHA) is not None
+                    ok_t = (not CONFIRM_FREEZE_TEST) or (is_rebq_protocol_valid(p_dir / "ICCV_REBQ_TEST_RESULTS.json", expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_code_tree_sha256=_LIVE_CODE_SHA) is not None)
+                    return ok_d and ok_t
                 exp_hw = current_hardware_signature(bool(raw_cfg.get("use_amp", True)), active_slots=max_slots)
                 ok_d = _is_v21_valid(res_p, expected_cfg=exp_cfg, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="dev", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA, expected_hw=exp_hw) is not None
                 ok_t = (not CONFIRM_FREEZE_TEST) or (_is_v21_valid(p_dir / "ICCV_PROTOCOL_TEST_RESULTS.json", expected_cfg={**exp_cfg, "allow_test": True, "method_freeze": "CSS-CT-v4"}, expected_hashes=exp_h, run_lock_path=lk_p, expected_split="test", expected_git_commit=live_c, expected_turbo=_LIVE_TURBO, expected_code_tree_sha256=_LIVE_CODE_SHA, expected_hw=exp_hw) is not None)
@@ -577,10 +647,11 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     tasks.append({"group": grp_key, "vram": vram_cost, "retries": 0, "args": (grp_key, cfg_rel, sp, ip, out_sub, protos, flags, False, len(rem) < len(protos))})
 
             core_only = bool(globals().get("FIXED_ORDER_CORE_ONLY", False))
+            run_rebq_flag = bool(globals().get("RUN_REBQ_VILT", True)) and (not core_only)
             eff_cls_mode = "fixed_11" if core_only else str(globals().get("CLASS_ORDER_MODE", "coupled")).strip().lower()
             arms_sub_list = ["tsvm", "mean", "theta0_frozen"] if core_only else None
             enabled_bb = {b for b, _ in bb_specs}
-            sweep_bbs = [(b, s_suf) for b, s_suf in (("clip_b16", "clip"), ("siglip_b16", "siglip")) if b in enabled_bb]
+            sweep_bbs = [(b, f"{s_suf}{cfg_ver_suf}") for b, s_suf in (("clip_b16", "clip"), ("siglip_b16", "siglip")) if b in enabled_bb]
             reuse_rho100 = (11 in seeds) and RUN_DMD and (not core_only) and eff_cls_mode == "coupled"
             raw_groups = []
             for idx_s, s in enumerate(seeds):
@@ -593,9 +664,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     for bb_id, cfg_suf in bb_specs:
                         fl = ["--seed", str(s), "--split-seed", "11", "--class-order-seed", str(cls_s), "--mnar-missing-rate", "1.0", *(["--arms-subset", *arms_sub_list] if arms_sub_list else [])]
                         raw_groups.append((f"s{s}_{ds}_{bb_id}", f"configs/iccv_{ds}_{cfg_suf}.yaml", sp, ip, f"{sub_root}/{ds}/seed_{s}/{bb_id}_same_bank", bb_id, ["P4", "P3", "P2", "P1"], fl, vram_tbl[bb_id][ds], s, 1.0, cls_s, arms_sub_list))
+                    if run_rebq_flag:
+                        fl_rq = ["--seed", str(s), "--split-seed", "11", "--class-order-seed", str(cls_s), "--mnar-missing-rate", "1.0"]
+                        raw_groups.append((f"s{s}_{ds}_vilt_b32_rebq", f"configs/iccv_{ds}_clip{cfg_ver_suf}.yaml", sp, ip, f"{sub_root}/{ds}/seed_{s}/vilt_b32_rebq_native", "vilt_b32_rebq", ["P4", "P3", "P2", "P1"], fl_rq, vram_tbl["vilt_b32_rebq"][ds], s, 1.0, cls_s, None))
                 if idx_s == 0 and RUN_MNAR_SWEEP and "dmd" in DATASET_PATHS:
-                    if not sweep_bbs:
-                        print("[WARN] RUN_MNAR_SWEEP=True but neither RUN_CLIP_B16 nor RUN_SIGLIP_B16 is enabled; skipping MNAR sweep.", flush=True)
+                    if not sweep_bbs and not run_rebq_flag:
+                        print("[WARN] RUN_MNAR_SWEEP=True but no sweep backbone enabled; skipping MNAR sweep.", flush=True)
                     sp_d, ip_d = DATASET_PATHS["dmd"]
                     for r in rates:
                         if abs(r - 1.0) < 1e-6 and reuse_rho100:
@@ -604,6 +678,9 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                         for sw_bb, sw_suf in sweep_bbs:
                             fl = ["--seed", "11", "--split-seed", "11", "--class-order-seed", "11", "--mnar-missing-rate", f"{r:.4f}"]
                             raw_groups.append((f"sweep_dmd_{r_tag}_{sw_bb}", f"configs/iccv_dmd_{sw_suf}.yaml", sp_d, ip_d, f"mnar_sweep/dmd/{r_tag}/{sw_bb}_same_bank", sw_bb, ["P4", "P3"], fl, vram_tbl[sw_bb]["dmd"], 11, float(r)))
+                        if run_rebq_flag:
+                            fl_rq = ["--seed", "11", "--split-seed", "11", "--class-order-seed", "11", "--mnar-missing-rate", f"{r:.4f}"]
+                            raw_groups.append((f"sweep_dmd_{r_tag}_vilt_b32_rebq", f"configs/iccv_dmd_clip{cfg_ver_suf}.yaml", sp_d, ip_d, f"mnar_sweep/dmd/{r_tag}/vilt_b32_rebq_native", "vilt_b32_rebq", ["P4", "P3"], fl_rq, vram_tbl["vilt_b32_rebq"]["dmd"], 11, float(r)))
 
             sh_str = str(globals().get("SHARD_SPLIT", "1/1")).strip()
             try:
@@ -619,10 +696,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                     return (-len(g[6]), -float(shard_w_tbl.get(bb_k, {}).get(ds_k, 10.0)), g[0])
                 sorted_groups = sorted(raw_groups, key=_shard_sort_key)
                 sel_groups = [g for gi, g in enumerate(sorted_groups) if (gi % sh_tot) == (sh_idx - 1)]
-                print(f"[SHARD {sh_idx}/{sh_tot}] Selected {len(sel_groups)}/{len(raw_groups)} hardware-invariant compute-balanced groups", flush=True)
+                print(f"[SHARD {sh_idx}/{sh_tot}] Selected {len(sel_groups)}/{len(raw_groups)} hardware-invariant compute-balanced groups ({ver_tag})", flush=True)
             else:
                 sel_groups = raw_groups
-            # Phase 1: pre-compute remaining protocols per selected group so split mode adapts to resumed workloads.
+
             pending_groups = []
             for g_spec in sel_groups:
                 grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost = g_spec[:9]
@@ -634,47 +711,84 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                 skipped_cnt[0] += len(protos) - len(rem)
                 if rem:
                     pending_groups.append((grp_key, cfg_rel, sp, ip, out_sub, protos, flags, vram_cost, rem))
-            # Phase 2: share 1 VLM + TensorStore + base0/dev cache across P4..P1 whenever pending groups saturate GPU slots.
-            split_group_protos = (max_slots >= 4 and len(pending_groups) < max_slots)
-            for grp_key, cfg_rel, sp, ip, out_sub, protos, flags, vram_cost, rem in pending_groups:
+
+            split_group_protos = (max_slots >= 2 and len(pending_groups) < max_slots)
+            # Interleave heavy (clip_l14 / siglip / crisismmd) and light (rebq / clip_b32 / small datasets) groups to eliminate GPU SM contention.
+            heavy_pg = [g for g in pending_groups if ("clip_l14" in g[0] or "siglip_b16" in g[0] or "crisismmd" in g[0])]
+            light_pg = [g for g in pending_groups if g not in heavy_pg]
+            ordered_pg = []
+            for i_pair in range(max(len(heavy_pg), len(light_pg))):
+                if i_pair < len(heavy_pg):
+                    ordered_pg.append(heavy_pg[i_pair])
+                if i_pair < len(light_pg):
+                    ordered_pg.append(light_pg[i_pair])
+            for grp_key, cfg_rel, sp, ip, out_sub, protos, flags, vram_cost, rem in ordered_pg:
                 _enqueue_group(grp_key, cfg_rel, sp, ip, out_sub, protos, flags, vram_cost, rem)
 
             done_since_ckpt = 0
+            completed_groups_this_run = 0
+            max_grp_limit = max(0, int(globals().get("MAX_GROUPS_PER_RUN", 0)))
             if skipped_cnt[0]:
                 print(f"[RESUME] Skipped {skipped_cnt[0]} already-verified protocol jobs.", flush=True)
             _ckpt_stop = threading.Event()
 
+            def _gpu_used_gb() -> float:
+                try:
+                    res_nv = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3)
+                    if res_nv.returncode == 0 and res_nv.stdout.strip():
+                        return float(res_nv.stdout.strip().splitlines()[0]) / 1024.0
+                except Exception:
+                    pass
+                return 0.0
+
             def _bg_periodic_ckpt() -> None:
-                last_cnt = len(list(SUPP_OUT.rglob("ICCV_PROTOCOL*RESULTS.json")))
-                while not _ckpt_stop.wait(600.0):
-                    cur_cnt = len(list(SUPP_OUT.rglob("ICCV_PROTOCOL*RESULTS.json")))
-                    if cur_cnt > last_cnt:
+                last_cnt = _count_done_protos()
+                last_ckpt_t = time.monotonic()
+                while not _ckpt_stop.wait(60.0):
+                    cur_cnt = _count_done_protos()
+                    now_t = time.monotonic()
+                    if cur_cnt > last_cnt and (now_t - last_ckpt_t) >= 180.0:
                         try:
                             _pack_zip(CKPT_ZIP)
                             last_cnt = cur_cnt
+                            last_ckpt_t = now_t
+                            sz_mb = CKPT_ZIP.stat().st_size / (1024 ** 2)
                             with print_lock:
-                                print(f"[BG-CHECKPOINT] Backed up {cur_cnt} protocol results -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
+                                print(f"[BG-CHECKPOINT] Backed up {cur_cnt} protocol results -> {CKPT_ZIP.name} ({sz_mb:.2f} MB{' + GDrive' if DRIVE_CKPT else ''})", flush=True)
                         except Exception:
                             pass
+                    if quiet_hb:
+                        with proc_lock:
+                            act_list = sorted(active_tags_map.values())
+                        sz_mb = (CKPT_ZIP.stat().st_size / (1024 ** 2)) if CKPT_ZIP.is_file() else 0.0
+                        with print_lock:
+                            print(f"[HEARTBEAT {time.strftime('%H:%M')}] done_protos={cur_cnt} | in_flight={act_list} | ckpt_mb={sz_mb:.2f} | gpu_mem_gb={_gpu_used_gb():.1f}", flush=True)
 
             _bg_ckpt_thr = threading.Thread(target=_bg_periodic_ckpt, daemon=True)
             _bg_ckpt_thr.start()
             try:
                 if max_slots >= 2 and len(tasks) > 1:
                     mode_lbl = "split-proto" if split_group_protos else "shared-cache-group"
-                    print(f"[VRAM-QUEUE] {len(tasks)} pending tasks ({mode_lbl}) | slots={max_slots} budget={budget_gib:.1f}/{vram_gib:.1f} GiB CPU_threads={cpu_th}", flush=True)
+                    print(f"[VRAM-QUEUE {ver_tag}] {len(tasks)} pending tasks ({mode_lbl}) | slots={max_slots} budget={budget_gib:.1f}/{vram_gib:.1f} GiB CPU_threads={cpu_th} l14_mutex=ON quiet_hb={quiet_hb}", flush=True)
                     pending, in_flight, used = deque(tasks), {}, 0.0
                     with concurrent.futures.ThreadPoolExecutor(max_workers=max_slots) as pool:
                         while pending or in_flight:
                             launched = False
-                            for i in range(len(pending)):
-                                cand = pending[i]
-                                if len(in_flight) < max_slots and (len(in_flight) == 0 or used + cand["vram"] <= budget_gib):
-                                    del pending[i]; used += cand["vram"]
-                                    in_flight[pool.submit(_run_job, *cand["args"])] = cand
-                                    launched = True; break
+                            if max_grp_limit == 0 or (completed_groups_this_run + len(in_flight)) < max_grp_limit:
+                                l14_active = any("clip_l14" in t["group"] for t in in_flight.values())
+                                for i in range(len(pending)):
+                                    cand = pending[i]
+                                    cand_is_l14 = ("clip_l14" in cand["group"])
+                                    if cand_is_l14 and l14_active:
+                                        continue
+                                    if len(in_flight) < max_slots and (len(in_flight) == 0 or used + cand["vram"] <= budget_gib):
+                                        del pending[i]; used += cand["vram"]
+                                        in_flight[pool.submit(_run_job, *cand["args"])] = cand
+                                        launched = True; break
                             if launched:
                                 continue
+                            if not in_flight:
+                                break
                             done, _ = concurrent.futures.wait(in_flight.keys(), return_when=concurrent.futures.FIRST_COMPLETED)
                             for df in done:
                                 dt = in_flight.pop(df); used = max(0.0, used - dt["vram"])
@@ -691,20 +805,30 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                                     raise exc_oom
                                 gk = dt["group"]; grp_rem[gk] -= 1; done_since_ckpt += 1
                                 if grp_rem[gk] == 0:
+                                    completed_groups_this_run += 1
                                     cfg_rel, sp, ip, out_sub, protos, flags, rem = grp_info[gk]
-                                    if split_group_protos and len(protos) > 1 and len(rem) > 1:
+                                    if split_group_protos and len(protos) > 1 and len(rem) > 1 and ("vilt_b32_rebq" not in out_sub):
                                         _run_job(f"{gk}:SUMMARY", cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=True)
                                     _write_suite_locked()
                                     _pack_zip(CKPT_ZIP); done_since_ckpt = 0
-                                    print(f"[CHECKPOINT SAVED] {gk} -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
-                                elif done_since_ckpt >= 4:
+                                    sz_mb = CKPT_ZIP.stat().st_size / (1024 ** 2)
+                                    print(f"[CHECKPOINT SAVED] {gk} ({completed_groups_this_run} groups) -> {CKPT_ZIP.name} ({sz_mb:.2f} MB{' + GDrive' if DRIVE_CKPT else ''})", flush=True)
+                                elif done_since_ckpt >= 2:
                                     _pack_zip(CKPT_ZIP); done_since_ckpt = 0
-                                    print(f"[PERIODIC CHECKPOINT] -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
+                                    print(f"[PERIODIC CHECKPOINT] -> {CKPT_ZIP.name} ({CKPT_ZIP.stat().st_size / (1024 ** 2):.2f} MB)", flush=True)
+                            if max_grp_limit > 0 and completed_groups_this_run >= max_grp_limit and not in_flight:
+                                print(f"[CHUNK LIMIT REACHED] Completed {completed_groups_this_run} groups; checkpoint synced safely. Re-run Cell 4 to continue.", flush=True)
+                                break
                 else:
                     for gk, (cfg_rel, sp, ip, out_sub, protos, flags, rem) in grp_info.items():
                         _run_job(gk, cfg_rel, sp, ip, out_sub, protos, flags, False, force_resume=(len(rem) < len(protos)))
+                        completed_groups_this_run += 1
                         _write_suite_locked()
                         _pack_zip(CKPT_ZIP)
+                        print(f"[CHECKPOINT SAVED] {gk} -> {CKPT_ZIP.name} ({CKPT_ZIP.stat().st_size / (1024 ** 2):.2f} MB{' + GDrive' if DRIVE_CKPT else ''})", flush=True)
+                        if max_grp_limit > 0 and completed_groups_this_run >= max_grp_limit:
+                            print(f"[CHUNK LIMIT REACHED] Completed {completed_groups_this_run} groups; checkpoint synced safely. Re-run Cell 4 to continue.", flush=True)
+                            break
             finally:
                 _ckpt_stop.set()
                 _bg_ckpt_thr.join(timeout=60)
@@ -718,10 +842,10 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
                             dp.kill()
                         except Exception:
                             pass
-                if any(SUPP_OUT.rglob("ICCV_PROTOCOL*RESULTS.json")):
+                if _count_done_protos() > 0:
                     try:
                         _pack_zip(CKPT_ZIP)
-                        print(f"[FINALLY-CHECKPOINT] Preserved completed protocols -> {CKPT_ZIP} ({CKPT_ZIP.stat().st_size} B)", flush=True)
+                        print(f"[FINALLY-CHECKPOINT] Preserved completed protocols -> {CKPT_ZIP.name} ({CKPT_ZIP.stat().st_size / (1024 ** 2):.2f} MB{' + GDrive' if DRIVE_CKPT else ''})", flush=True)
                     except Exception as exc_pk:
                         print(f"[WARN] Final checkpoint pack failed: {exc_pk}", flush=True)
                     try:
@@ -736,11 +860,14 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
             if fig_png.is_file():
                 display(IPyImage(filename=str(fig_png)))
 
-            RES_ZIP = Path(f"/content/ICCV_FULL_MATRIX_{part_tag_norm}_RESULTS.zip")
-            _pack_zip(RES_ZIP)
-            print("[PACKAGED]", RES_ZIP, RES_ZIP.stat().st_size, "bytes", flush=True)
+            RES_ZIP = Path(f"/content/ICCV_FULL_MATRIX_{ver_tag}_{part_tag_norm}_RESULTS.zip")
+            _pack_zip(RES_ZIP, drive_dst=DRIVE_RES)
+            print("[PACKAGED]", RES_ZIP, RES_ZIP.stat().st_size, "bytes", (f"(synced to {DRIVE_RES})" if DRIVE_RES else ""), flush=True)
             if AUTO_DOWNLOAD and colab_files is not None:
-                colab_files.download(str(RES_ZIP))
+                try:
+                    colab_files.download(str(RES_ZIP))
+                except Exception as exc_dl:
+                    print(f"[INFO] Browser auto-download skipped ({exc_dl}); download safely from Google Drive or /content/.", flush=True)
             """,
             cid="supp-cell-4",
         ),
@@ -767,9 +894,12 @@ def _build_notebook(out_nb: Path, *, part_tag: str, default_seeds: str, default_
 
 
 def build() -> None:
-    _build_notebook(OUT_NB_PART_A, part_tag="PART_A", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: 5 Seeds + Sweep (210 cells)")
-    _build_notebook(OUT_NB_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: 5 Seeds + Sweep (210 cells)")
-    _build_notebook(OUT_NB_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Full 5-Seed + Sweep Matrix (420 cells)")
+    _build_notebook(OUT_NB_PART_A, part_tag="PART_A", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: 5 Seeds + Sweep (210 cells)", default_branch="main", default_recipe="v4", default_rebq=False, default_save_gdrive=True)
+    _build_notebook(OUT_NB_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: 5 Seeds + Sweep (210 cells)", default_branch="main", default_recipe="v4", default_rebq=False, default_save_gdrive=True)
+    _build_notebook(OUT_NB_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Full 5-Seed + Sweep Matrix (420 cells)", default_branch="main", default_recipe="v4", default_rebq=False, default_save_gdrive=True)
+    _build_notebook(OUT_NB_V5_PART_A, part_tag="PART_A", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: v5 Full Matrix + Native RebQ (266 cells)", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
+    _build_notebook(OUT_NB_V5_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: v5 Full Matrix + Native RebQ (264 cells)", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
+    _build_notebook(OUT_NB_V5_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Complete v5 Full Matrix + Native RebQ (530 cells)", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
 
 
 if __name__ == "__main__":

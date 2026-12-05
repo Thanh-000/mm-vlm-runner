@@ -31,7 +31,7 @@ def _is_mgclip_target(name: str) -> bool:
         return True
     if name.startswith("text_model.") and name.endswith(_TEXT_SUFFIXES):
         return True
-    return name == "text_projection"
+    return name in ("text_projection", "text_model.head")
 
 
 def _set_submodule(root: nn.Module, dotted: str, mod: nn.Module) -> None:

@@ -129,7 +129,14 @@ def _run_identity_fields(
     dh = dataset_hashes or {}
     eff_lr = float(config.get("lr", 0.0))
     eff_turbo = (os.environ.get("MNARM_TURBO_KERNELS", "0") == "1") if turbo_kernels is None else bool(turbo_kernels)
-    return {
+    rec_ver = str(config.get("recipe_version", "v4")).lower()
+    v5_active = (
+        rec_ver != "v4"
+        or bool(config.get("include_author_sota_v5", False))
+        or bool(config.get("val_scale_mergers", False))
+        or float(config.get("anchor_distill_lambda", 0.0) or 0.0) != 0.0
+    )
+    out = {
         "dataset": str(config.get("dataset", "crisismmd")),
         "protocol": str(config.get("protocol", "")).upper(),
         "backbone": config.get("backbone"),
@@ -160,6 +167,20 @@ def _run_identity_fields(
         "stage_contract_sha256": dh.get("stage_contract_sha256"),
         **({"arms_subset": sorted(str(a) for a in config["arms_subset"])} if config.get("arms_subset") else {}),
     }
+    if v5_active:
+        out.update(
+            {
+                "recipe_version": rec_ver,
+                "expert_objective": str(config.get("expert_objective", "l_mnar" if rec_ver == "v5" else "std_ce")),
+                "anchor_distill_lambda": round(float(config.get("anchor_distill_lambda", 0.0) or 0.0), 8),
+                "include_author_sota_v5": bool(config.get("include_author_sota_v5", False)),
+                "val_scale_mergers": bool(config.get("val_scale_mergers", False)),
+                "ranpac_m_dim": int(config.get("ranpac_m_dim", 10000)),
+                "mg_verbatim_max_epochs": int(config.get("mg_verbatim_max_epochs", 1)),
+                "mg_verbatim_lr": round(float(config.get("mg_verbatim_lr", 1e-3)), 12),
+            }
+        )
+    return out
 
 
 def compute_run_fingerprint(

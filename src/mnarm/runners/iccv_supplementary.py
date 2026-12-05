@@ -14,6 +14,7 @@ from typing import Any
 from mnarm.core import write_json_atomic
 from mnarm.core.determinism import comparison_mismatches
 from mnarm.runners.iccv_supp_fmt import (
+    OPT_V5_SWEEP_TRACKS,
     SWEEP_TRACKS,
     audit_group_method_balance,
     cell_val,
@@ -29,6 +30,7 @@ from mnarm.runners.iccv_supp_piece2 import (
     _collect_seeded_jsons,
     summarize_piece2 as _summarize_piece2,
 )
+from mnarm.runners.iccv_supp_rebq import summarize_piece4_rebq as _summarize_piece4_rebq
 from mnarm.runners.provenance_audit import verify_and_extract_supplementary_zips
 
 
@@ -62,7 +64,11 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path, *, split_mode: str | None
         if r_led:
             ledger_3[str(r)] = r_led
 
-    track_pairs = tuple((a, rg) for a, rg, *_ in SWEEP_TRACKS)
+    active_tracks = SWEEP_TRACKS + tuple(
+        t for t in OPT_V5_SWEEP_TRACKS
+        if any(cell_val(rec, t[0], t[1], "macro_f1") is not None for d in by_rate.values() for rec in d.values())
+    )
+    track_pairs = tuple((a, rg) for a, rg, *_ in active_tracks)
     is_balanced, common_p34, all_p34, unbal_p34 = audit_group_method_balance(
         by_rate, proto_filter=("P3", "P4"), arm_reg_pairs=track_pairs, rejected_artifacts=rejected_3, min_groups=2,
     )
@@ -87,7 +93,7 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path, *, split_mode: str | None
         "|---|" + "|".join("---:" for _ in rates) + "|",
     ]
     series: dict[str, dict[str, list[float]]] = {}
-    for arm, reg, lbl, _, _, _ in SWEEP_TRACKS:
+    for arm, reg, lbl, _, _, _ in active_tracks:
         valid_f1 = matched_group_cells(by_rate, common_p34, arm, reg, ("P3", "P4"), "macro_f1")
         valid_er = matched_group_cells(by_rate, common_p34, arm, reg, ("P3", "P4"), "early_recall")
         f1s = [
@@ -107,13 +113,16 @@ def _summarize_piece3(sweep_root: Path, out_dir: Path, *, split_mode: str | None
     pct_sym = "\\%"
     hdr_tex = " & ".join(f"{r}{pct_sym}" for r in rates)
     rows_tex = []
-    for _, _, lbl, _, _, _ in SWEEP_TRACKS:
+    for _, _, lbl, _, _, _ in active_tracks:
         vals = " & ".join(fmt_f(v if v == v else None) for v in series[lbl]["f1"])
         lbl_tex = lbl.replace("%", "\\%").replace("_", "\\_")
         rows_tex.append(f"{lbl_tex} & {vals} \\\\")
     tex3 = "\n".join([f"\\begin{{tabular}}{{{col_spec}}}", "\\toprule", f"Method & {hdr_tex} \\\\", "\\midrule", *rows_tex, "\\bottomrule", "\\end{tabular}"]) + "\n"
     (out_dir / "ICCV_SUPP_PIECE3_MNAR_SWEEP.tex").write_text(tex3, encoding="utf8")
-    save_mnar_sweep_figure(rates, series, out_dir)
+    if active_tracks == SWEEP_TRACKS:
+        save_mnar_sweep_figure(rates, series, out_dir)
+    else:
+        save_mnar_sweep_figure(rates, series, out_dir, tracks=active_tracks)
     json_series = {lbl: {k: [round(v, 4) if v == v else None for v in vs] for k, vs in d.items()} for lbl, d in series.items()}
     return {
         "rates_pct": rates, "split_mode": eff_split, "balanced": is_balanced,
@@ -151,10 +160,15 @@ def write_supplementary_suite(supp_root: Path, *, split_mode: str | None = None)
         "RUN_LOCK.json",
     )
     if (supp_root / "mnar_sweep" / "dmd").is_dir():
-        for bs in ("clip_b16", "siglip_b16"):
+        mirror_specs = [
+            ("clip_b16_same_bank", "clip_b16", sync_files),
+            ("siglip_b16_same_bank", "siglip_b16", sync_files),
+            ("vilt_b32_rebq_native", "vilt_b32_rebq", ("ICCV_REBQ_RESULTS.json", "ICCV_REBQ_TEST_RESULTS.json", "UID_PREDICTIONS_dev.json", "UID_PREDICTIONS_test.json", "RUN_LOCK.json")),
+        ]
+        for sub_dir, bs, fnames in mirror_specs:
             for pr in ("p3", "p4"):
-                src_d = supp_root / "multiseed" / "dmd" / "seed_11" / f"{bs}_same_bank" / f"{bs}_{pr}"
-                dst_d = supp_root / "mnar_sweep" / "dmd" / "rho_100" / f"{bs}_same_bank" / f"{bs}_{pr}"
+                src_d = supp_root / "multiseed" / "dmd" / "seed_11" / sub_dir / f"{bs}_{pr}"
+                dst_d = supp_root / "mnar_sweep" / "dmd" / "rho_100" / sub_dir / f"{bs}_{pr}"
                 lk_p = src_d / "RUN_LOCK.json"
                 if not (src_d.is_dir() and lk_p.is_file()):
                     continue
@@ -164,7 +178,7 @@ def write_supplementary_suite(supp_root: Path, *, split_mode: str | None = None)
                 except Exception:
                     continue
                 dst_d.mkdir(parents=True, exist_ok=True)
-                for fn in sync_files:
+                for fn in fnames:
                     src_f, dst_f = src_d / fn, dst_d / fn
                     if not src_f.is_file():
                         continue
@@ -188,7 +202,8 @@ def write_supplementary_suite(supp_root: Path, *, split_mode: str | None = None)
     )
     p2 = _summarize_piece2(supp_root, supp_root, split_mode=unified_split)
     p3 = _summarize_piece3(supp_root / "mnar_sweep", supp_root, split_mode=unified_split)
-    all_unv = sorted({u for p in (p1, p1_fixed, p2, p3) for u in p.get("unverified_artifacts", [])})
+    p4_rebq = _summarize_piece4_rebq(supp_root, supp_root, split_mode=unified_split)
+    all_unv = sorted({u for p in (p1, p1_fixed, p2, p3, p4_rebq) for u in p.get("unverified_artifacts", [])})
     payload = {
         "schema": "mnarm-iccv-supplementary-v4",
         "split_mode": unified_split,
@@ -197,6 +212,7 @@ def write_supplementary_suite(supp_root: Path, *, split_mode: str | None = None)
         "piece1b_fixed_order_stability": p1_fixed,
         "piece2_scaling_ood": p2,
         "piece3_mnar_sweep": p3,
+        **({"piece4_rebq_native": p4_rebq} if p4_rebq else {}),
     }
     write_json_atomic(supp_root / "ICCV_SUPPLEMENTARY_MASTER_RESULTS.json", payload)
     sections = [f"# ICCV 3-Piece Supplementary Suite Summary (v4 Split-Pure | `split={unified_split}`)\n"]
@@ -207,6 +223,7 @@ def write_supplementary_suite(supp_root: Path, *, split_mode: str | None = None)
         (p1_fixed, "ICCV_SUPP_PIECE1B_FIXED_ORDER_STABILITY"),
         (p2, "ICCV_SUPP_PIECE2_SCALING_OOD"),
         (p3, "ICCV_SUPP_PIECE3_MNAR_SWEEP"),
+        (p4_rebq, "ICCV_SUPP_PIECE4_REBQ_NATIVE"),
     ):
         fp = supp_root / f"{stem}.md"
         if piece:

@@ -23,7 +23,7 @@ from mnarm.methods.mg_clip_verbatim import (
     train_mg_clip_verbatim_stage,
 )
 from mnarm.methods.streaming_bank import StreamingClassBank
-from mnarm.methods.val_scaled_merging import merge_dc_lora_strict, select_val_scaling_alpha
+from mnarm.methods.val_scaled_merging import merge_dc_lora_strict, precollate_cal_batches, select_val_scaling_alpha
 from mnarm.models.vlm import MultimodalVLM, l2_normalize, proto_logits
 
 VAL_SCALED_SPECS = (
@@ -214,13 +214,14 @@ def run_v5_optin_arms(
 
     if bool(base_cfg.get("val_scale_mergers", False)):
         alphas_cfg = base_cfg.get("val_scale_alphas")
+        pre_cal = precollate_cal_batches(cal_recs, store, eff_eval_bs, vlm.device) if any(want_arm(a) for a, _ in VAL_SCALED_SPECS) else None
         for arm_lbl, base_m in VAL_SCALED_SPECS:
             if not want_arm(arm_lbl):
                 continue
             d_raw = merge_task_deltas(exp_deltas, base_m, rank_per_task=lora_rank_eff)
             best_a, d_scaled, trace = select_val_scaling_alpha(
                 vlm=vlm, delta_m=d_raw, cal_recs=cal_recs, store=store, protos_full=protos_full,
-                seen_classes=seen, batch_size=eff_eval_bs, use_amp=use_amp, alphas=alphas_cfg,
+                seen_classes=seen, batch_size=eff_eval_bs, use_amp=use_amp, alphas=alphas_cfg, precollated_cal=pre_cal,
             )
             run_arm_fn(arm_lbl, "delta", d_scaled, bank, None)
             for st in sp_state.values():

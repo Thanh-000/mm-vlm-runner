@@ -11,10 +11,18 @@ from PIL import Image
 from torch.nn import functional as F
 
 
+_DUMMY_RGB_CACHE: dict[tuple[int, int], Image.Image] = {}
+
+
 def make_rebq_dummy_image(ref_image: Image.Image) -> Image.Image:
     """Verbatim base_dataset.py:72 all-ones white dummy RGB image matching reference dimensions."""
-    w, h = ref_image.size
-    return Image.new("RGB", (w, h), color=(255, 255, 255))
+    size = ref_image.size
+    cached = _DUMMY_RGB_CACHE.get(size)
+    if cached is None:
+        cached = Image.new("RGB", size, color=(255, 255, 255))
+        if len(_DUMMY_RGB_CACHE) < 512:
+            _DUMMY_RGB_CACHE[size] = cached
+    return cached
 
 
 def rebq_collate_fn(items: list[dict[str, Any]], processor: Any, training: bool, max_length: int = 40) -> dict[str, Any]:
