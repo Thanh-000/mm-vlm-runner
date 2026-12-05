@@ -521,3 +521,43 @@ def test_recipe_v5_fixes_mechanical_bottlenecks_and_beats_v4_and_theta0(tmp_path
     assert p4_v5["arms"]["opcm"]["regimes"]["zero_mnar"]["paired"]["macro_f1"] >= 0.0
     assert p4_v5["arms"]["ranpac"]["regimes"]["raw"]["paired"]["macro_f1"] >= 0.0
     assert p4_v5["arms"]["fecam"]["regimes"]["raw"]["paired"]["macro_f1"] >= 0.0
+
+
+def test_all_five_v5_configs_and_parity_summary_script(tmp_path: Path) -> None:
+    import importlib.util
+
+    from mnarm.core import load_yaml
+
+    repo_root = Path(__file__).resolve().parents[1]
+    for ds_name in ("crisismmd", "dmd", "scienceqa_mm8", "disaster_m3", "incidents_vqa"):
+        cfg_p = repo_root / "configs" / f"iccv_{ds_name}_clip_v5.yaml"
+        assert cfg_p.is_file(), f"Missing v5 config {cfg_p}"
+        cfg = load_yaml(cfg_p)
+        assert cfg["dataset"] == ds_name and cfg["recipe_version"] == "v5"
+        assert cfg["expert_objective"] == "l_mnar" and cfg["include_author_sota_v5"] is True and cfg["val_scale_mergers"] is True
+
+    spec = importlib.util.spec_from_file_location("run_v5_parity", repo_root / "scripts" / "run_v5_author_parity_suite.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    sb_dir = tmp_path / "seed_11" / "clip_b16_v5" / "clip_b16_p4"
+    rq_dir = tmp_path / "seed_11" / "rebq_vilt_p4"
+    sb_dir.mkdir(parents=True); rq_dir.mkdir(parents=True)
+    (sb_dir / "ICCV_PROTOCOL_RESULTS.json").write_text(
+        json.dumps({"arms": {
+            "opcm": {"regimes": {"zero_mnar": {"paired": {"macro_f1": 0.78}, "summary": {"view3_mean_f1": 0.72}}}},
+            "theta0_frozen": {"regimes": {"zero_mnar": {"paired": {"macro_f1": 0.75}, "summary": {"view3_mean_f1": 0.70}}}},
+            "ranpac": {"regimes": {"raw": {"paired": {"macro_f1": 0.74}, "summary": {"view3_mean_f1": 0.65}}}},
+        }}),
+        encoding="utf8",
+    )
+    (rq_dir / "ICCV_REBQ_RESULTS.json").write_text(
+        json.dumps({"arms": {"rebq_vilt": {"regimes": {"raw": {"paired": {"macro_f1": 0.71}, "summary": {"view3_mean_f1": 0.62}}}}}}),
+        encoding="utf8",
+    )
+    out = mod.write_v5_parity_summary(tmp_path, "dmd", [11], ["P4"], split_name="dev")
+    assert out["aggregate"]["opcm:zero_mnar"]["mean_paired_f1_pct"] == pytest.approx(78.0)
+    assert out["aggregate"]["rebq_vilt:raw"]["mean_paired_f1_pct"] == pytest.approx(71.0)
+    md = (tmp_path / "V5_AUTHOR_PARITY_SUMMARY.md").read_text(encoding="utf8")
+    assert "$" not in md and "rebq_vilt:raw" in md and "opcm:zero_mnar" in md
