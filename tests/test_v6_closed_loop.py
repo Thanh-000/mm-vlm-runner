@@ -343,6 +343,14 @@ def test_inactive_tower_exact_zero_delta_and_e2e_v6_same_bank(tmp_path: Path, mo
     valid_cached = _is_v21_valid(out_dir / "ICCV_PROTOCOL_RESULTS.json", cfg, fake_ds["hashes"], out_dir / "RUN_LOCK.json", expected_split="dev")
     assert valid_cached is not None
 
+    # Verify COLAB_FREE_TURBO 5-arm subset skips V5 stage_expert completely and renders cleanly without tsvm
+    cfg_turbo = {**cfg, "arms_subset": ["theta0_frozen", "ranpac", "fecam", "cs2_cl", "cs2_cl_em_opcm"]}
+    out_turbo = tmp_path / "v6_turbo"
+    res_turbo = run_single_protocol_same_bank(cfg_turbo, tmp_path, tmp_path, out_turbo, vlm, protos_full, unseen_protos, store, {}, base0_cache=b0_cache)  # type: ignore[arg-type]
+    assert set(res_turbo["arms"].keys()) == set(cfg_turbo["arms_subset"])
+    assert not any(u.get("arm") == "stage_expert" for u in res_turbo.get("training_updates", []))
+    assert _is_v21_valid(out_turbo / "ICCV_PROTOCOL_RESULTS.json", cfg_turbo, fake_ds["hashes"], out_turbo / "RUN_LOCK.json", expected_split="dev") is not None
+
 
 def test_v6_configs_and_fast_pilot_notebook() -> None:
     repo = Path(__file__).resolve().parents[1]
@@ -353,7 +361,11 @@ def test_v6_configs_and_fast_pilot_notebook() -> None:
     raw = nb_p.read_text(encoding="utf8")
     assert "$" not in raw
     nb = json.loads(raw)
-    assert 'REPO_BRANCH = "feat/closed-loop-v6"' in "".join(nb["cells"][1]["source"])
+    c1 = "".join(nb["cells"][1]["source"])
+    c4 = "".join(nb["cells"][4]["source"])
+    assert 'REPO_BRANCH = "feat/closed-loop-v6"' in c1
+    assert "COLAB_FREE_TURBO = True" in c1
+    assert "V5_REF_B16" in c4 and "per-protocol checkpoint" in c4
     for idx, cell in enumerate(nb["cells"]):
         if cell.get("cell_type") == "code":
             compile("".join(cell["source"]), f"{nb_p.name}:cell_{idx}", "exec")

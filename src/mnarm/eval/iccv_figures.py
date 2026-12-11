@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 
 from mnarm.methods import ALL_MERGE_METHODS
 
-SEQ_ARMS = ("theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "mg_clip", "pal_rls", "seq_replay256", "joint_oracle")
+SEQ_ARMS = ("theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "mg_clip", "pal_rls", "seq_replay256", "joint_oracle", "cs2_cl", "cs2_cl_em_opcm", "cs2_cl_gram_only")
 
 
 def _configure_style() -> None:
