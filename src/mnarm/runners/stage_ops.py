@@ -10,7 +10,7 @@ from typing import Any
 
 import torch
 
-from mnarm.core.determinism import apply_scaled_update
+from mnarm.core.determinism import apply_scaled_update, hw_bf16_supported
 from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.methods.l_mnar import (
     analyze_co_observation_graph,
@@ -61,7 +61,7 @@ def train_lora_stage(
         accum_steps = eff_bs // micro_bs
 
         amp_on = bool(use_amp and vlm.device == "cuda")
-        amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+        amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
         protos_dev = protos_full.to(vlm.device)
         opt = _make_adamw(vlm.lora_parameters(), lr=float(lr), weight_decay=float(weight_decay), use_fused=(vlm.device == "cuda"))
         total_steps = max(1, int(epochs) * max(1, math.ceil(len(records) / eff_bs)))
@@ -145,7 +145,7 @@ def extract_paired_features_cached(
             vlm.apply_dense_delta(payload)
 
     amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     vlm.clip.eval()
 
     for tw in ("text", "image"):
@@ -192,7 +192,7 @@ def collect_train_features_by_modality(
         vlm.apply_dense_delta(payload)
 
     amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     vlm.clip.eval()
 
     tx_parts, ty_parts, ix_parts, iy_parts, pt_parts, pi_parts = [], [], [], [], [], []

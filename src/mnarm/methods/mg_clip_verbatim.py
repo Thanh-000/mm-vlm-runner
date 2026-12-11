@@ -13,6 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from mnarm.core.determinism import hw_bf16_supported
 from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.methods.vlm_cl_sota import (
     IntraModalCosineClassifier,
@@ -148,7 +149,7 @@ def train_mg_clip_verbatim_stage(
     ev_bs = max(micro_bs, int(eval_batch_size or micro_bs))
     eval_specs = tensor_store.make_batch_specs(records, ev_bs, shuffle=False)
     amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
     mg_seed = int(seed) + int(stage_idx) * 2053 + 41
 
@@ -288,7 +289,7 @@ def extract_mgclip_verbatim_features(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Encode eval records and prompts under temporary verbatim MG-CLIP LoRA without mutating vlm."""
     amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     with mgclip_author_lora_scope(vlm, rank=rank, alpha=lora_alpha, state=state):
         vlm.clip.eval()
         protos_m = l2_normalize(vlm.encode_prompts_current(list(orig_prompts))).float().cpu()

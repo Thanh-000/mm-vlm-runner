@@ -14,7 +14,7 @@ import torch
 from PIL import Image, ImageFile
 from torch.utils.data import Dataset
 
-from mnarm.core.determinism import make_generator
+from mnarm.core.determinism import hw_bf16_supported, make_generator
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
@@ -101,7 +101,7 @@ class PreprocessedTensorStore:
         slots = max(1, int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")))
         self.workers = min(6, max(2, (os.cpu_count() or 4) // max(slots, 2))) if int(workers) <= 0 else max(1, int(workers))
         self.gpu_cache = _auto_gpu_cache(vlm, n_est) if gpu_cache is None else bool(gpu_cache and getattr(vlm, "device", "cpu") == "cuda")
-        self.img_dtype = torch.bfloat16 if (self.gpu_cache and bool(allow_bf16) and torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
+        self.img_dtype = torch.bfloat16 if (self.gpu_cache and bool(allow_bf16) and hw_bf16_supported()) else torch.float16
         if not self.gpu_cache:
             avail_ram = _system_avail_ram_bytes()
             safe_cap = max(2048, int((avail_ram - 4.5 * (1024 ** 3)) // (3 * 224 * 224 * 2)))

@@ -6,6 +6,7 @@ from typing import Any
 
 import torch
 
+from mnarm.core.determinism import hw_bf16_supported
 from mnarm.data.tensor_store import PreprocessedTensorStore
 from mnarm.eval.metrics import eval_classification_metrics
 from mnarm.methods.iterative_merging import _fast_svd, _prep_active
@@ -105,7 +106,7 @@ def select_val_scaling_alpha(
     grid = [float(a) for a in (alphas if alphas is not None else [round(0.1 * i, 2) for i in range(1, 31)])]
     batches = precollated_cal if precollated_cal is not None else precollate_cal_batches(cal_recs, store, batch_size, vlm.device)
     amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
 
     best_alpha = 1.0
     best_key = (-1.0, -1.0, -1e9)

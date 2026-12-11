@@ -6,6 +6,7 @@ from typing import Any
 
 import torch
 
+from mnarm.core.determinism import hw_bf16_supported
 from mnarm.data import PreprocessedTensorStore
 from mnarm.eval import eval_retrieval_r1, eval_view_suite
 from mnarm.methods import PALRLSClassifier, StreamingClassBank, fit_cal_bias, fit_unlabeled_center
@@ -27,7 +28,7 @@ def cached_base0_features(
         vlm.load_lora_state({})
         vlm.clip.eval()
         amp_on = bool(use_amp and vlm.device == "cuda")
-        amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+        amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
         with torch.inference_mode():
             for views, batch in store.iter_batches(uncached, batch_size=eval_bs, shuffle=False):
                 dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
@@ -245,7 +246,7 @@ def fit_pal_cal_biases(
     vlm.zero_lora()
     vlm.clip.eval()
     amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     cal_sc_p: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
     cal_lb_p: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
     with torch.inference_mode():

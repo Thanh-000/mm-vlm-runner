@@ -184,7 +184,7 @@ def build_v6_pilot_notebook(out_nb: Path = OUT_NB) -> Path:
             def _pip_fast():
                 missing = []
                 for mod, pkg in (
-                    ("transformers", "transformers==4.57.6"), ("yaml", "PyYAML"), ("scipy", "scipy"),
+                    ("yaml", "PyYAML"), ("scipy", "scipy"),
                     ("PIL", "pillow"), ("matplotlib", "matplotlib>=3.8.0"), ("huggingface_hub", "huggingface_hub"),
                     ("hf_transfer", "hf_transfer"), ("pytest", "pytest"), ("gdown", "gdown"),
                 ):
@@ -192,6 +192,11 @@ def build_v6_pilot_notebook(out_nb: Path = OUT_NB) -> Path:
                         importlib.import_module(mod)
                     except Exception:
                         missing.append(pkg)
+                try:
+                    if getattr(importlib.import_module("transformers"), "__version__", "") != "4.57.6":
+                        missing.append("transformers==4.57.6")
+                except Exception:
+                    missing.append("transformers==4.57.6")
                 if "scienceqa_mm8" in sel_ds:
                     try:
                         import datasets, pyarrow  # noqa: F401

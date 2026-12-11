@@ -239,12 +239,21 @@ def compute_code_tree_sha256(repo_root: Path | None) -> str | None:
     return sha256_bytes(json.dumps(entries, separators=(",", ":")).encode("utf8"))
 
 
+def hw_bf16_supported() -> bool:
+    """Return True only when native hardware BF16 Tensor Cores exist (SM >= 8.0, excluding T4 emulation)."""
+    return bool(
+        torch.cuda.is_available()
+        and torch.cuda.is_bf16_supported()
+        and torch.cuda.get_device_capability(0)[0] >= 8
+    )
+
+
 def current_hardware_signature(use_amp: bool = True, *, active_slots: int | None = None) -> dict[str, Any]:
     """Return realized hardware/runtime keys checked by comparison audits and cross-GPU resume."""
     cuda_avail = torch.cuda.is_available()
     gpu_name = torch.cuda.get_device_name(0) if cuda_avail else "cpu"
     vram_bytes = torch.cuda.get_device_properties(0).total_memory if cuda_avail else 0
-    bf16_ok = bool(cuda_avail and torch.cuda.is_bf16_supported())
+    bf16_ok = hw_bf16_supported()
     amp_dtype_str = ("bfloat16" if bf16_ok else "float16") if (bool(use_amp) and cuda_avail) else "float32"
     slots = int(os.environ.get("MNARM_ACTIVE_SLOTS", "1")) if active_slots is None else int(active_slots)
     svd_dev_str = "cuda" if (cuda_avail and (slots <= 2 or vram_bytes >= 36 * (1024 ** 3))) else "cpu"
@@ -269,7 +278,7 @@ def build_run_lock(
     cuda_avail = torch.cuda.is_available()
     vram_bytes = torch.cuda.get_device_properties(0).total_memory if cuda_avail else 0
     vram_gb = round(vram_bytes / 1e9, 2) if cuda_avail else 0.0
-    bf16_ok = bool(cuda_avail and torch.cuda.is_bf16_supported())
+    bf16_ok = hw_bf16_supported()
     use_amp_cfg = bool(config.get("use_amp", True))
     active_slots = int(os.environ.get("MNARM_ACTIVE_SLOTS", "1"))
     hw = current_hardware_signature(use_amp_cfg, active_slots=active_slots)

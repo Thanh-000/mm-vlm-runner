@@ -369,3 +369,20 @@ def test_v6_configs_and_fast_pilot_notebook() -> None:
     for idx, cell in enumerate(nb["cells"]):
         if cell.get("cell_type") == "code":
             compile("".join(cell["source"]), f"{nb_p.name}:cell_{idx}", "exec")
+
+
+def test_hw_bf16_excludes_sm75_t4_emulation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mnarm.core.determinism import current_hardware_signature, hw_bf16_supported
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda _i=0: "Tesla T4")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _i=0: type("P", (), {"total_memory": 15 * 1024**3})())
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _i=0: (7, 5))
+    assert hw_bf16_supported() is False
+    assert current_hardware_signature(use_amp=True)["amp_dtype"] == "float16"
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _i=0: (8, 0))
+    assert hw_bf16_supported() is True
+    assert current_hardware_signature(use_amp=True)["amp_dtype"] == "bfloat16"

@@ -13,7 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from mnarm.core.determinism import apply_scaled_update
+from mnarm.core.determinism import apply_scaled_update, hw_bf16_supported
 from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.methods.iterative_merging import _gpu_svd_allowed
 from mnarm.models.vlm import MultimodalVLM, _fork_seeded_rng, l2_normalize
@@ -214,7 +214,7 @@ def train_mg_clip_stage(
     ev_bs = max(micro_bs, int(eval_batch_size or micro_bs))
     eval_specs = tensor_store.make_batch_specs(records, ev_bs, shuffle=False)
     amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
     can_fuse = bool(vlm.device == "cuda")
 

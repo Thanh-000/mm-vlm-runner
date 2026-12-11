@@ -10,6 +10,8 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
+from mnarm.core.determinism import hw_bf16_supported
+
 
 _DUMMY_RGB_CACHE: dict[tuple[int, int], Image.Image] = {}
 
@@ -66,7 +68,7 @@ def train_rebq_stage(
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda=lambda s: _warmup_cosine_lambda(s, warm_steps, total_steps))
     dev = next(model.vilt_model.parameters()).device
     amp_on = bool(use_amp and dev.type == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_on and amp_dtype == torch.float16))
     rng = random.Random(int(seed) + int(task_id) * 131 + 7)
     lo, hi = int(valid_class_range[0]), int(valid_class_range[1])
@@ -105,7 +107,7 @@ def eval_rebq_views(
     model.eval()
     dev = next(model.vilt_model.parameters()).device
     amp_on = bool(use_amp and dev.type == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     out: dict[str, torch.Tensor] = {}
     idx_t = torch.tensor(slot_order_for_seen, dtype=torch.long)
     for vw, mt in (("paired", 0), ("image", 1), ("text", 2)):

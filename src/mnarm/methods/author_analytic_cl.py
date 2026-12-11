@@ -7,6 +7,7 @@ from typing import Any
 import torch
 from torch.nn import functional as F
 
+from mnarm.core.determinism import hw_bf16_supported
 from mnarm.methods.iterative_merging import _gpu_svd_allowed
 
 
@@ -307,7 +308,7 @@ def analytic_model_cal_biases(
     vlm.zero_lora()
     vlm.clip.eval()
     amp_on = bool(use_amp and vlm.device == "cuda")
-    amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
     cal_sc_p: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
     cal_lb_p: dict[str, list[torch.Tensor]] = {"text": [], "image": [], "paired": []}
     with torch.inference_mode():

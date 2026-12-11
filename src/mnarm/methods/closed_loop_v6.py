@@ -10,7 +10,7 @@ from typing import Any
 import torch
 from torch.nn import functional as F
 
-from mnarm.core.determinism import apply_scaled_update
+from mnarm.core.determinism import apply_scaled_update, hw_bf16_supported
 from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.methods.bayes_transport import SelfNormalizedBayesTransportHead
 from mnarm.methods.l_mnar import analyze_co_observation_graph
@@ -126,7 +126,7 @@ def train_closed_loop_v6_stage(
 
         dev = vlm.device
         amp_on = bool(use_amp and dev == "cuda")
-        amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+        amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
         dev_tw: dict[str, dict[str, Any]] = {}
         for tw in active_tws:
             tinfo, cols = tw_targets[tw], tw_targets[tw]["cols_cls"]
@@ -220,7 +220,7 @@ class GramFisherConsolidator:
             return {}
         vlm.restore_base_weights(); vlm.zero_lora(); vlm.clip.eval()
         dev, amp_on = vlm.device, bool(use_amp and vlm.device == "cuda")
-        amp_dtype = torch.bfloat16 if (amp_on and torch.cuda.is_bf16_supported()) else torch.float16
+        amp_dtype = torch.bfloat16 if (amp_on and hw_bf16_supported()) else torch.float16
         gram_acc: dict[str, torch.Tensor] = {}
         tok_cnt: dict[str, int] = {}
         cur_mask: dict[str, torch.Tensor | None] = {"text": None}
