@@ -12,6 +12,19 @@ from mnarm.methods.iterative_merging import _gpu_svd_allowed
 from mnarm.models.vlm import MultimodalVLM, l2_normalize
 
 
+def _solve_polar_q(anch_0: torch.Tensor, anch_m: torch.Tensor, eff: float) -> torch.Tensor:
+    n, d = int(anch_0.shape[0]), int(anch_0.shape[-1])
+    if 2 * n < d:
+        q_b, _ = torch.linalg.qr(torch.cat([anch_m.T, anch_0.T], dim=1), mode="reduced")
+        eye_r = torch.eye(int(q_b.shape[1]), dtype=torch.float64)
+        u_s, _, vh_s = torch.linalg.svd(eff * eye_r + (anch_0 @ q_b).T @ (anch_m @ q_b), full_matrices=False)
+        return torch.eye(d, dtype=torch.float64) + (q_b @ (u_s @ vh_s - eye_r)) @ q_b.T
+    cross = eff * torch.eye(d, dtype=torch.float64) + anch_0.T @ anch_m
+    dev = torch.device("cuda") if _gpu_svd_allowed() else torch.device("cpu")
+    u_s, _, vh_s = torch.linalg.svd(cross.to(dev), full_matrices=False)
+    return (u_s @ vh_s).to(dtype=torch.float64, device="cpu")
+
+
 def fit_canonical_reanchor(
     u0: torch.Tensor | None,
     um: torch.Tensor | None,
@@ -19,6 +32,7 @@ def fit_canonical_reanchor(
     protos_m: torch.Tensor | None = None,
     anchor_weight: float = 0.05,
     scale_by_n: bool = True,
+    loo_guard: bool = False,
 ) -> dict[str, Any]:
     """Fit uncentered orthogonal Procrustes Q_{m->0} in O(d) from canonical anchor pairs."""
     pairs_0: list[torch.Tensor] = []
@@ -48,6 +62,7 @@ def fit_canonical_reanchor(
     anch_m = torch.cat(pairs_m, dim=0)
     n, d = int(anch_0.shape[0]), int(anch_0.shape[-1])
     cos_before = float((anch_0 * anch_m).sum(dim=-1).mean().item())
+    theta_rms_deg = math.degrees(math.acos(min(1.0, max(-1.0, cos_before))))
     if float((anch_0 - anch_m).abs().max().item()) < 1e-6:
         return {
             "active": False,
@@ -58,20 +73,28 @@ def fit_canonical_reanchor(
             "cos_after": cos_before,
         }
 
-    eff = (float(anchor_weight) * max(float(n) / float(d), 1e-2)) if scale_by_n else float(anchor_weight)
-    if 2 * n < d:
-        q_b, _ = torch.linalg.qr(torch.cat([anch_m.T, anch_0.T], dim=1), mode="reduced")
-        eye_r = torch.eye(int(q_b.shape[1]), dtype=torch.float64)
-        u_s, _, vh_s = torch.linalg.svd(eff * eye_r + (anch_0 @ q_b).T @ (anch_m @ q_b), full_matrices=False)
-        q64 = torch.eye(d, dtype=torch.float64) + (q_b @ (u_s @ vh_s - eye_r)) @ q_b.T
+    if loo_guard:
+        eff = float(anchor_weight) * max(float(n) / math.sqrt(float(max(d, 1))), 1.0)
+        if n >= 6:
+            q_ev = _solve_polar_q(anch_0[0::2], anch_m[0::2], 0.5 * eff)
+            q_od = _solve_polar_q(anch_0[1::2], anch_m[1::2], 0.5 * eff)
+            g1 = float((anch_0[1::2] * (anch_m[1::2] @ q_ev.T)).sum(dim=-1).mean().item() - (anch_0[1::2] * anch_m[1::2]).sum(dim=-1).mean().item())
+            g2 = float((anch_0[0::2] * (anch_m[0::2] @ q_od.T)).sum(dim=-1).mean().item() - (anch_0[0::2] * anch_m[0::2]).sum(dim=-1).mean().item())
+            if 0.5 * (g1 + g2) <= 1e-4:
+                return {
+                    "active": False,
+                    "q_mat": torch.eye(d, dtype=torch.float32),
+                    "n_anchors": n,
+                    "theta_rms_deg": float(theta_rms_deg),
+                    "cos_before": float(cos_before),
+                    "cos_after": float(cos_before),
+                }
     else:
-        cross = eff * torch.eye(d, dtype=torch.float64) + anch_0.T @ anch_m
-        dev = torch.device("cuda") if _gpu_svd_allowed() else torch.device("cpu")
-        u_s, _, vh_s = torch.linalg.svd(cross.to(dev), full_matrices=False)
-        q64 = (u_s @ vh_s).to(dtype=torch.float64, device="cpu")
+        eff = (float(anchor_weight) * max(float(n) / float(d), 1e-2)) if scale_by_n else float(anchor_weight)
+
+    q64 = _solve_polar_q(anch_0, anch_m, eff)
     aligned = anch_m @ q64.T
     cos_after = float((anch_0 * aligned).sum(dim=-1).mean().item())
-    theta_rms_deg = math.degrees(math.acos(min(1.0, max(-1.0, cos_before))))
     return {
         "active": True,
         "q_mat": q64.to(dtype=torch.float32),

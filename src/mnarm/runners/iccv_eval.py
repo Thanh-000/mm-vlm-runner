@@ -177,7 +177,7 @@ def evaluate_protocol_splits(
         else:
             vlm.apply_dense_delta(apayload)
         has_cur_p = callable(getattr(vlm, "encode_prompts_current", None))
-        sbn_flag = str(base_cfg.get("recipe_version", "v4")).lower() != "v5"
+        sbn_flag = str(base_cfg.get("recipe_version", "v4")).lower() not in ("v5", "v6")
         fitted = fit_arm_bundle(
             arm_name=aname, kind=akind, payload=apayload, vlm=vlm, orig_prompts=ds["orig_prompts"],
             protos_full=protos_full, seen_classes=seen, cal_recs=cal_recs, train_recs=[],
@@ -239,7 +239,7 @@ def evaluate_protocol_splits(
     for aname, akind, apayload, bnk, mgh in traj_specs:
         _run_arm(aname, akind, apayload, bnk, mgh)
 
-    if bool(base_cfg.get("include_author_sota_v5", False)) or bool(base_cfg.get("val_scale_mergers", False)):
+    if bool(base_cfg.get("include_author_sota_v5", False)) or bool(base_cfg.get("val_scale_mergers", False)) or bool(base_cfg.get("include_cs2_cl_v6", False)) or str(base_cfg.get("recipe_version", "")).lower() == "v6":
         from mnarm.runners.iccv_v5_helpers import run_v5_optin_arms
 
         run_v5_optin_arms(
@@ -247,7 +247,7 @@ def evaluate_protocol_splits(
             cal_recs=cal_recs, vlm=vlm, protos_full=protos_full, unseen_protos_full=unseen_protos_full, store=store,
             eff_eval_bs=eff_eval_bs, use_amp=use_amp, lora_rank_eff=lora_rank_eff, sp_state=sp_state,
             run_arm_fn=_run_arm, want_arm=want_arm, zs_by_tw=zs_by_tw, init_inc_cls=init_inc_cls,
-            sensitivity_excluded_class=sensitivity_excluded_class,
+            sensitivity_excluded_class=sensitivity_excluded_class, cal0_fx=cal0_fx,
         )
 
     run_pal = want_arm("pal_rls")

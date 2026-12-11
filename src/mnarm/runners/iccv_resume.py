@@ -10,6 +10,7 @@ from typing import Any
 from mnarm.data.replay_and_hashes import is_resume_config_and_lock_valid
 from mnarm.methods import ALL_MERGE_METHODS
 from mnarm.runners.iccv_report import SEQ_ORACLE_ARMS
+from mnarm.runners.iccv_v6_helpers import CS2_CL_V6_ARMS, v6_enabled
 
 
 AUTHOR_SOTA_V5_ARMS = ("ranpac", "fecam", "mg_clip_verbatim", "dc_lora_strict", "joint_oracle_lmnar")
@@ -47,6 +48,8 @@ def _requested_arms(config: dict[str, Any]) -> set[str]:
         available.update(AUTHOR_SOTA_V5_ARMS)
     if bool(config.get("val_scale_mergers", False)):
         available.update(VAL_SCALED_MERGE_ARMS)
+    if v6_enabled(config):
+        available.update(CS2_CL_V6_ARMS)
     selected = set(config.get("arms_subset") or available)
     if selected - available:
         raise ValueError(f"Unknown or disabled arms: {sorted(selected - available)}")

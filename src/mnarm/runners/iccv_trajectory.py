@@ -101,7 +101,7 @@ def record_stage_dev_snapshot(
     init_inc_cls = sorted({int(r["label"]) for st in stages_upto for r in st.get("fit", ()) if int(r["label"]) in seen_set and len(r.get("mask", ())) < 2})
     zs_by_tw = {"text": [c for c in seen if supp_cls[str(c)]["text"] == 0], "image": [c for c in seen if supp_cls[str(c)]["image"] == 0]}
     cur_zs_cls = sorted(set(zs_by_tw["text"]) | set(zs_by_tw["image"]))
-    tsvm_d = exp_deltas[0] if len(exp_deltas) == 1 else merge_task_deltas(exp_deltas, "tsvm", rank_per_task=int(getattr(vlm, "rank", 8)))
+    tsvm_d = None if not exp_deltas else (exp_deltas[0] if len(exp_deltas) == 1 else merge_task_deltas(exp_deltas, "tsvm", rank_per_task=int(getattr(vlm, "rank", 8))))
     _, _, cal0_fx_t = collect_masked_cal_bundle(
         vlm=vlm, kind="lora", payload={}, cal_recs=cal_recs_t, store=store,
         protos_full=protos_full, seen_classes=seen, batch_size=eff_eval_bs, use_amp=use_amp,

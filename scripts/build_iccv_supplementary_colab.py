@@ -37,8 +37,14 @@ def _build_notebook(
     default_recipe: str = "v4",
     default_rebq: bool = False,
     default_save_gdrive: bool = True,
+    default_chain_part_a: bool = False,
 ) -> None:
     ver_label = "v5 + Author Parity + Native RebQ" if default_recipe == "v5" else "v4"
+    chain_note = (
+        "\n            - **Auto-Chain Tail & Unified 530-Cell Merge:** When `AUTO_CHAIN_PART_A_TAIL = True`, Cell 5 automatically switches to `PART_A` (`1/2`) right after `PART_B` finishes (reusing `/dev/shm` datasets), finishes any remaining `PART_A` protocols, and merges both into `ICCV_FULL_MATRIX_V5_MERGED_530_RESULTS.zip` on Google Drive."
+        if default_chain_part_a
+        else ""
+    )
     cells = [
         _cell(
             f"""
@@ -47,7 +53,7 @@ def _build_notebook(
             Runs a balanced, collision-free shard of the complete **`5 Datasets × (4 Dual-Encoder Backbones + optional Native PromptedVilt RebQ) × 4 Protocols × Seeds` + `MNAR Sweep`** matrix inside `[VRAM-QUEUE]`:
             - **5 Datasets:** `CrisisMMD` (18k), `DMD` (5.8k), `DisasterM3` (2.3k), `IncidentsVQA` (368), and out-of-domain **`ScienceQA-MM8`** (~10.3k, auto-fetched via `aria2c`).
             - **Backbones & Author Parity:** `CLIP ViT-B/32`, `CLIP ViT-B/16`, `CLIP ViT-L/14` (428M), `SigLIP ViT-B/16` (+ v5 verbatim `ranpac`, `fecam`, `mg_clip_verbatim`, `opcm_val_a`, `dc_lora_strict`, `joint_oracle_lmnar` and native **`PromptedVilt` `RebQ`** when `RECIPE_MODE="v5"`, `RUN_REBQ_VILT=True`).
-            - **Anti-Disconnect & Zero-Data-Loss:** Upfront Cell-2 Google Drive mount & write-test (`SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}`, fail-fast if unmounted, separate `MNARM_ICCV_v5_Ckpt` folder synced every 180s + per group), quiet 60s WebSocket heartbeat (`QUIET_CONSOLE_HEARTBEAT = True`), and `CLIP-L/14` heavy-job mutex (`MAX_PARALLEL_JOBS = 3` — auto-uses `3` slots on G4 96GB and `2` on A100 80GB).
+            - **Anti-Disconnect & Zero-Data-Loss:** Upfront Cell-2 Google Drive mount & write-test (`SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}`, fail-fast if unmounted, separate `MNARM_ICCV_v5_Ckpt` folder synced every 180s + per group), quiet 60s WebSocket heartbeat (`QUIET_CONSOLE_HEARTBEAT = True`), `CLIP-L/14` mutex + `RebQ` heavy cap (`<=2`) + bit-exact `ViltImageProcessor` tensor cache, and 16-thread `[PREWARM-HASH]` (`MAX_PARALLEL_JOBS = 5` — auto-uses `5` slots on G4 96GB/176GB RAM, `3` on 96GB/<120GB RAM, and `2` on A100 80GB).{chain_note}
             - **Shard Configuration:** `PART_TAG = {part_tag!r}` | `RECIPE_MODE = {default_recipe!r}` | `RUN_REBQ_VILT = {default_rebq!r}` | `SEEDS = {default_seeds!r}` | `SHARD_SPLIT = {default_shard!r}` | `RUN_MNAR_SWEEP = {default_sweep!r}`.
             """,
             kind="markdown",
@@ -66,6 +72,7 @@ def _build_notebook(
             CLASS_ORDER_MODE = "coupled"  # @param ["coupled", "fixed_11"]
             FIXED_ORDER_CORE_ONLY = False  # @param {{type:"boolean"}}
             SHARD_SPLIT = {default_shard!r}  # @param {{type:"string"}}
+            AUTO_CHAIN_PART_A_TAIL = {default_chain_part_a!r}  # @param {{type:"boolean"}}
             RUN_CRISISMMD = True  # @param {{type:"boolean"}}
             RUN_DMD = True  # @param {{type:"boolean"}}
             RUN_DISASTER_M3 = True  # @param {{type:"boolean"}}
@@ -79,7 +86,7 @@ def _build_notebook(
             RUN_MNAR_SWEEP = {default_sweep!r}  # @param {{type:"boolean"}}
             SWEEP_RATES = "0.0,0.25,0.50,0.75,0.90,1.0"  # @param {{type:"string"}}
             PARALLEL_WORKERS = True  # @param {{type:"boolean"}}
-            MAX_PARALLEL_JOBS = 3  # @param {{type:"integer"}}
+            MAX_PARALLEL_JOBS = 5  # @param {{type:"integer"}}
             QUIET_CONSOLE_HEARTBEAT = True  # @param {{type:"boolean"}}
             MAX_GROUPS_PER_RUN = 0  # @param {{type:"integer"}}
             RESUME_COMPLETED = True  # @param {{type:"boolean"}}
@@ -435,8 +442,8 @@ def _build_notebook(
             """,
             cid="supp-cell-3",
         ),
-        _cell(
-            """
+    ]
+    cell4_src = """
             import concurrent.futures, json, os, shutil, subprocess, sys, threading, time, zipfile
             from collections import deque
             from pathlib import Path
@@ -452,6 +459,65 @@ def _build_notebook(
             part_tag_norm = (str(PART_TAG).strip().upper() or "ALL").replace(" ", "_")
             SUPP_OUT = WS / f"outputs_iccv_{ver_tag.lower()}_{part_tag_norm.lower()}"
             SUPP_OUT.mkdir(parents=True, exist_ok=True)
+            REBQ_HOOK_DIR = WS / "rebq_fast_hook"
+            REBQ_HOOK_DIR.mkdir(parents=True, exist_ok=True)
+            (REBQ_HOOK_DIR / "sitecustomize.py").write_text(
+                "try:\\n"
+                "    import collections, weakref, numpy as np, torch\\n"
+                "    from PIL import Image\\n"
+                "    from transformers import BatchFeature, ViltImageProcessor\\n"
+                "    from transformers.image_utils import ChannelDimension\\n"
+                "    _orig_vilt_pre = ViltImageProcessor.preprocess\\n"
+                "    if not getattr(_orig_vilt_pre, '_mnarm_cached', False):\\n"
+                "        _U8_CACHE = collections.OrderedDict()\\n"
+                "        _LUT_CACHE = {}\\n"
+                "        def _fast_vilt_preprocess(self, images, do_resize=None, size=None, size_divisor=None, resample=None, do_rescale=None, rescale_factor=None, do_normalize=None, image_mean=None, image_std=None, do_pad=None, return_tensors=None, data_format=ChannelDimension.FIRST, input_data_format=None, **kwargs):\\n"
+                "            imgs = [images] if isinstance(images, Image.Image) else (list(images) if isinstance(images, (list, tuple)) else None)\\n"
+                "            if (\\n"
+                "                imgs and str(return_tensors) == 'pt' and data_format == ChannelDimension.FIRST and input_data_format is None and not kwargs\\n"
+                "                and all(x is None for x in (do_resize, size, size_divisor, resample, do_rescale, rescale_factor, do_normalize, image_mean, image_std, do_pad))\\n"
+                "                and self.do_resize and self.do_rescale and self.do_normalize and self.do_pad\\n"
+                "                and all(isinstance(im, Image.Image) and im.mode == 'RGB' for im in imgs)\\n"
+                "            ):\\n"
+                "                cfg_k = (round(float(self.rescale_factor), 12), tuple(self.image_mean) if isinstance(self.image_mean, (list, tuple)) else float(self.image_mean), tuple(self.image_std) if isinstance(self.image_std, (list, tuple)) else float(self.image_std), int(self.size.get('shortest_edge', 384)), int(self.size_divisor), int(self.resample))\\n"
+                "                lut3 = _LUT_CACHE.get(cfg_k)\\n"
+                "                if lut3 is None:\\n"
+                "                    ramp = np.repeat(np.arange(256, dtype=np.uint8).reshape(1, 256, 1), 3, axis=2)\\n"
+                "                    lnp = self.normalize(self.rescale(ramp, scale=self.rescale_factor, input_data_format=ChannelDimension.LAST), mean=self.image_mean, std=self.image_std, input_data_format=ChannelDimension.LAST)\\n"
+                "                    lut3 = torch.from_numpy(lnp[0].T).contiguous()\\n"
+                "                    _LUT_CACHE[cfg_k] = lut3\\n"
+                "                items, max_h, max_w = [], 0, 0\\n"
+                "                for im in imgs:\\n"
+                "                    ik = (id(im), cfg_k)\\n"
+                "                    ent = _U8_CACHE.get(ik)\\n"
+                "                    if ent is not None and ent[0]() is im:\\n"
+                "                        u8 = ent[1]\\n"
+                "                        _U8_CACHE.move_to_end(ik)\\n"
+                "                    else:\\n"
+                "                        rsz = self.resize(image=np.asarray(im), size=self.size, size_divisor=self.size_divisor, resample=self.resample, input_data_format=ChannelDimension.LAST)\\n"
+                "                        u8 = torch.from_numpy(rsz).permute(2, 0, 1).contiguous()\\n"
+                "                        _U8_CACHE[ik] = (weakref.ref(im), u8)\\n"
+                "                        if len(_U8_CACHE) > 16000:\\n"
+                "                            _U8_CACHE.popitem(last=False)\\n"
+                "                    items.append(u8)\\n"
+                "                    _, h, w = u8.shape\\n"
+                "                    if h > max_h: max_h = h\\n"
+                "                    if w > max_w: max_w = w\\n"
+                "                b = len(items)\\n"
+                "                pv = torch.zeros((b, 3, max_h, max_w), dtype=torch.float32)\\n"
+                "                pm = torch.zeros((b, max_h, max_w), dtype=torch.int64)\\n"
+                "                for idx, u8 in enumerate(items):\\n"
+                "                    _, h, w = u8.shape\\n"
+                "                    pv[idx, :, :h, :w] = lut3.gather(1, u8.long().reshape(3, -1)).reshape(3, h, w)\\n"
+                "                    pm[idx, :h, :w] = 1\\n"
+                "                return BatchFeature(data={'pixel_values': pv, 'pixel_mask': pm})\\n"
+                "            return _orig_vilt_pre(self, images, do_resize=do_resize, size=size, size_divisor=size_divisor, resample=resample, do_rescale=do_rescale, rescale_factor=rescale_factor, do_normalize=do_normalize, image_mean=image_mean, image_std=image_std, do_pad=do_pad, return_tensors=return_tensors, data_format=data_format, input_data_format=input_data_format, **kwargs)\\n"
+                "        _fast_vilt_preprocess._mnarm_cached = True\\n"
+                "        ViltImageProcessor.preprocess = _fast_vilt_preprocess\\n"
+                "except Exception:\\n"
+                "    pass\\n",
+                encoding="utf8",
+            )
             run_env = {
                 **os.environ, "USE_TF": "0", "USE_JAX": "0", "TF_CPP_MIN_LOG_LEVEL": "3",
                 "TOKENIZERS_PARALLELISM": "false", "MNARM_TURBO_KERNELS": "1",
@@ -568,8 +634,9 @@ def _build_notebook(
                 if skip_suite:
                     cmd.append("--skip-suite-summary")
                 tail = deque(maxlen=80)
+                job_env = {**run_env, "PYTHONPATH": str(REBQ_HOOK_DIR) + os.pathsep + run_env["PYTHONPATH"]} if is_rebq else run_env
                 with log_p.open("w", encoding="utf8") as lf:
-                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=run_env)
+                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=job_env)
                     proc_key = getattr(proc, "pid", id(proc))
                     with proc_lock:
                         active_procs.add(proc)
@@ -577,7 +644,7 @@ def _build_notebook(
                     try:
                         assert proc.stdout is not None
                         for ln in proc.stdout:
-                            lf.write(ln); tail.append(ln.rstrip("\\n"))
+                            lf.write(ln); lf.flush(); tail.append(ln.rstrip("\\n"))
                             if (not quiet_hb) or any(tok in ln for tok in ("[ICCV SAME-BANK DONE]", "[ICCV REBQ DONE]", "[WARN]", "Traceback", "OutOfMemoryError")):
                                 with print_lock:
                                     print(f"[{tag}] {ln}", end="", flush=True)
@@ -596,7 +663,7 @@ def _build_notebook(
             vram_gib = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
             sys_ram_gib = ((os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3)) if hasattr(os, "sysconf") else 32.0
             user_max_p = max(1, int(globals().get("MAX_PARALLEL_JOBS", 2)))
-            hw_slots = 1 if not PARALLEL_WORKERS else (3 if (vram_gib >= 88 and sys_ram_gib >= 60) else (2 if vram_gib >= 20 else 1))
+            hw_slots = 1 if not PARALLEL_WORKERS else (5 if (vram_gib >= 88 and sys_ram_gib >= 120) else (3 if (vram_gib >= 88 and sys_ram_gib >= 60) else (2 if vram_gib >= 20 else 1)))
             max_slots = min(hw_slots, user_max_p) if PARALLEL_WORKERS else 1
             cpu_th = str(max(2, min(6, (os.cpu_count() or 8) // max(max_slots, 1))))
             run_env["OMP_NUM_THREADS"] = cpu_th; run_env["MKL_NUM_THREADS"] = cpu_th
@@ -738,6 +805,40 @@ def _build_notebook(
             else:
                 sel_groups = raw_groups
 
+            if RESUME_COMPLETED:
+                eff_txt_pw = str(globals().get("TEXT_SOURCE_MODE", "annotated_report")).strip() or "annotated_report"
+                pw_specs = {}
+                for g_pw in sel_groups:
+                    cfg_rel_pw, out_sub_pw, bb_pw, protos_pw = g_pw[1], g_pw[4], g_pw[5], g_pw[6]
+                    sv_pw = int(g_pw[9]) if len(g_pw) > 9 else 11
+                    mr_pw = float(g_pw[10]) if len(g_pw) > 10 else 1.0
+                    cs_pw = int(sv_pw if (len(g_pw) <= 11 or g_pw[11] is None) else g_pw[11])
+                    is_rq_pw = (bb_pw == "vilt_b32_rebq")
+                    res_fn_pw = "ICCV_REBQ_RESULTS.json" if is_rq_pw else "ICCV_PROTOCOL_RESULTS.json"
+                    has_any = any((SUPP_OUT / out_sub_pw / f"{bb_pw}_{pr_pw.lower()}" / res_fn_pw).is_file() for pr_pw in protos_pw)
+                    if not has_any:
+                        continue
+                    ds_pw = str(load_yaml(CODE_DIR / cfg_rel_pw).get("dataset", "crisismmd"))
+                    if ds_pw not in DATASET_PATHS:
+                        continue
+                    sp_pw, ip_pw = DATASET_PATHS[ds_pw]
+                    for pr_pw in protos_pw:
+                        if (SUPP_OUT / out_sub_pw / f"{bb_pw}_{pr_pw.lower()}" / res_fn_pw).is_file():
+                            hk_pw = (ds_pw, pr_pw, sv_pw, cs_pw, round(mr_pw, 8), eff_txt_pw, bool(CONFIRM_FREEZE_TEST))
+                            if hk_pw not in hashes_cache and hk_pw not in pw_specs:
+                                pw_specs[hk_pw] = (sp_pw, ip_pw)
+                if pw_specs:
+                    n_pw_th = min(16, max(2, os.cpu_count() or 8))
+                    print(f"[PREWARM-HASH] Verifying {len(pw_specs)} restored contract keys across {n_pw_th} CPU threads...", flush=True)
+                    def _calc_pw(item):
+                        hk_i, (sp_i, ip_i) = item
+                        return hk_i, load_benchmark_contracts(hk_i[0], sp_i, ip_i, hk_i[1], allow_test=hk_i[6], seed=hk_i[2], split_seed=11, class_order_seed=hk_i[3], mnar_missing_rate=hk_i[4], text_source_mode=hk_i[5])["hashes"]
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=n_pw_th) as pw_pool:
+                        for idx_pw, (hk_done, h_val) in enumerate(pw_pool.map(_calc_pw, list(pw_specs.items())), 1):
+                            hashes_cache[hk_done] = h_val
+                            if idx_pw % 10 == 0 or idx_pw == len(pw_specs):
+                                print(f"[PREWARM-HASH] {idx_pw}/{len(pw_specs)} verified", flush=True)
+
             pending_groups = []
             for g_spec in sel_groups:
                 grp_key, cfg_rel, sp, ip, out_sub, bb_id, protos, flags, vram_cost = g_spec[:9]
@@ -814,10 +915,12 @@ def _build_notebook(
                             launched = False
                             if max_grp_limit == 0 or (completed_groups_this_run + len(in_flight)) < max_grp_limit:
                                 l14_active = any("clip_l14" in t["group"] for t in in_flight.values())
+                                rebq_big_active = sum(1 for t in in_flight.values() if "vilt_b32_rebq" in t["group"] and ("crisismmd" in t["group"] or "scienceqa_mm8" in t["group"]))
                                 for i in range(len(pending)):
                                     cand = pending[i]
                                     cand_is_l14 = ("clip_l14" in cand["group"])
-                                    if cand_is_l14 and l14_active:
+                                    cand_is_rebq_big = ("vilt_b32_rebq" in cand["group"] and ("crisismmd" in cand["group"] or "scienceqa_mm8" in cand["group"]))
+                                    if (cand_is_l14 and l14_active) or (cand_is_rebq_big and rebq_big_active >= 2):
                                         continue
                                     if len(in_flight) < max_slots and (len(in_flight) == 0 or used + cand["vram"] <= budget_gib):
                                         del pending[i]; used += cand["vram"]
@@ -906,10 +1009,61 @@ def _build_notebook(
                     colab_files.download(str(RES_ZIP))
                 except Exception as exc_dl:
                     print(f"[INFO] Browser auto-download skipped ({exc_dl}); download safely from Google Drive or /content/.", flush=True)
-            """,
-            cid="supp-cell-4",
-        ),
-    ]
+            """
+    cells.append(_cell(cell4_src, cid="supp-cell-4"))
+    if default_chain_part_a:
+        cell4_clean = textwrap.dedent(cell4_src).lstrip("\n")
+        cell4_indented = textwrap.indent(cell4_clean, "    ")
+        cell5_src = (
+            'import shutil, zipfile\n'
+            'from pathlib import Path\n'
+            'from IPython.display import Markdown, display\n\n'
+            '_chain_on = bool(globals().get("AUTO_CHAIN_PART_A_TAIL", False))\n'
+            '_cur_part = (str(globals().get("PART_TAG", "")).strip().upper() or "ALL").replace(" ", "_")\n'
+            'if not _chain_on or _cur_part == "PART_A":\n'
+            '    print("[AUTO-CHAIN] Skipped (AUTO_CHAIN_PART_A_TAIL is False or already on PART_A).", flush=True)\n'
+            'else:\n'
+            '    _is_v5_ch = str(globals().get("RECIPE_MODE", "v5")).strip().lower() == "v5"\n'
+            '    _ver_ch = "V5" if _is_v5_ch else "V4"\n'
+            '    _res_b_zip = DRIVE_RES if (globals().get("DRIVE_RES") is not None and DRIVE_RES.is_file()) else Path(f"/content/ICCV_FULL_MATRIX_{_ver_ch}_{_cur_part}_RESULTS.zip")\n'
+            '    print("[AUTO-CHAIN] Part B completed! Switching to PART_A (SHARD 1/2) on the same G4 + /dev/shm dataset cache to finish any remaining Part A protocols...", flush=True)\n'
+            '    PART_TAG = "PART_A"\n'
+            '    SHARD_SPLIT = "1/2"\n'
+            + cell4_indented
+            + '\n'
+            '    _res_a_zip = DRIVE_RES if (DRIVE_RES is not None and DRIVE_RES.is_file()) else Path(f"/content/ICCV_FULL_MATRIX_{_ver_ch}_PART_A_RESULTS.zip")\n'
+            '    if _res_a_zip.is_file() and _res_b_zip.is_file() and zipfile.is_zipfile(_res_a_zip) and zipfile.is_zipfile(_res_b_zip):\n'
+            '        try:\n'
+            '            from mnarm.runners.iccv_supplementary import merge_supplementary_zips\n'
+            '            from mnarm.runners.provenance_audit import audit_artifact_sources\n'
+            '            MERGED_OUT = WS / f"outputs_iccv_{_ver_ch.lower()}_merged_530"\n'
+            '            if MERGED_OUT.exists():\n'
+            '                shutil.rmtree(MERGED_OUT)\n'
+            '            MERGED_OUT.mkdir(parents=True, exist_ok=True)\n'
+            '            _merged_md = merge_supplementary_zips([_res_a_zip, _res_b_zip], MERGED_OUT, split_mode=(None if CONFIRM_FREEZE_TEST else "dev"))\n'
+            '            _aud_530 = audit_artifact_sources([MERGED_OUT])\n'
+            '            print(f"[MERGED-530 AUDIT] counts={_aud_530[\'total_counts\']} unverified={_aud_530[\'unverified_count\']}", flush=True)\n'
+            '            MERGED_ZIP = Path(f"/content/ICCV_FULL_MATRIX_{_ver_ch}_MERGED_530_RESULTS.zip")\n'
+            '            _m_tmp = MERGED_ZIP.with_suffix(".tmp.zip")\n'
+            '            with zipfile.ZipFile(_m_tmp, "w", compression=zipfile.ZIP_DEFLATED) as _zm:\n'
+            '                for _fp in sorted(MERGED_OUT.rglob("*")):\n'
+            '                    if _fp.is_file() and not (_fp.name.endswith(".tmp") or _fp.name.endswith(".tmp.zip")):\n'
+            '                        _zm.write(_fp, _fp.relative_to(MERGED_OUT).as_posix())\n'
+            '            _m_tmp.replace(MERGED_ZIP)\n'
+            '            _gd_merged = None\n'
+            '            if SAVE_CHECKPOINT_TO_GDRIVE and Path("/content/drive/MyDrive").is_dir():\n'
+            '                _gd_sub_m = str(globals().get("GDRIVE_CKPT_DIR", "MNARM_ICCV_v5_Ckpt")).strip() or "MNARM_ICCV_v5_Ckpt"\n'
+            '                _gd_merged = Path("/content/drive/MyDrive") / _gd_sub_m / MERGED_ZIP.name\n'
+            '                _gd_merged.parent.mkdir(parents=True, exist_ok=True)\n'
+            '                _gd_mtmp = _gd_merged.with_suffix(".tmp.zip")\n'
+            '                shutil.copy2(MERGED_ZIP, _gd_mtmp)\n'
+            '                _gd_mtmp.replace(_gd_merged)\n'
+            '            print(f"[PACKAGED MERGED-530] {MERGED_ZIP.name} ({MERGED_ZIP.stat().st_size / (1024 ** 2):.2f} MB)" + (f" (synced to {_gd_merged})" if _gd_merged else ""), flush=True)\n'
+            '            display(Markdown(_merged_md.read_text(encoding="utf8")))\n'
+            '        except Exception as exc_mg:\n'
+            '            print(f"[WARN] Merged-530 rollup skipped ({exc_mg}); PART_A and PART_B zips are safely stored on Google Drive.", flush=True)\n'
+        )
+        cells.append(_cell(cell5_src, cid="supp-cell-5"))
     nb = {
         "nbformat": 4, "nbformat_minor": 5,
         "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}, "language_info": {"name": "python", "version": "3.11"}, "accelerator": "GPU"},
@@ -936,7 +1090,7 @@ def build() -> None:
     _build_notebook(OUT_NB_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: 5 Seeds + Sweep (210 cells)", default_branch="main", default_recipe="v4", default_rebq=False, default_save_gdrive=True)
     _build_notebook(OUT_NB_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Full 5-Seed + Sweep Matrix (420 cells)", default_branch="main", default_recipe="v4", default_rebq=False, default_save_gdrive=True)
     _build_notebook(OUT_NB_V5_PART_A, part_tag="PART_A", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: v5 Full Matrix + Native RebQ (266 cells)", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
-    _build_notebook(OUT_NB_V5_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: v5 Full Matrix + Native RebQ (264 cells)", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
+    _build_notebook(OUT_NB_V5_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: v5 Full Matrix + Native RebQ (264 cells) + Auto-Chain Part A Tail", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True, default_chain_part_a=True)
     _build_notebook(OUT_NB_V5_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Complete v5 Full Matrix + Native RebQ (530 cells)", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
 
 

@@ -80,7 +80,7 @@ def run_single_protocol_same_bank(
     seq_mm_deltas: list[dict[str, torch.Tensor]] = []
     bank, b0_bank, seq_bank, seq_mm_bank, seq_tce_bank, seq_lmnar_bank, seq_rep_bank, mg_bank, joint_bank = (StreamingClassBank() for _ in range(9))
     pal = PALRLSClassifier(vlm.embed_dim, len(ds["orig_prompts"]), lam=1.0, seed=seed, auto_lam=True)
-    is_v5 = str(config.get("recipe_version", "v4")).lower() == "v5"
+    is_v5 = str(config.get("recipe_version", "v4")).lower() in ("v5", "v6")
     exp_obj = str(config.get("expert_objective", "l_mnar" if is_v5 else "std_ce"))
     distill_lam = float(config.get("anchor_distill_lambda", 0.25 if is_v5 else 0.0))
     v5_extras = init_v5_extras(config, vlm, len(ds["orig_prompts"]), seed)
@@ -132,13 +132,16 @@ def run_single_protocol_same_bank(
             v5_extras, config=config, want=want, vlm=vlm, tf_b0_mod=tf_b0_mod, records=st["fit"], protos_full=protos_full,
             orig_prompts=ds["orig_prompts"], old_c=old_c, new_c=new_c, seen_so_far=seen_so_far, stage_idx=t,
             eff_bs_cfg=eff_bs_cfg, eff_micro_bs=eff_micro_bs, eff_eval_bs=eff_eval_bs, seed=seed, use_amp=use_amp, store=store,
+            st_dict=st, tf_b0_pair=tf_b0_pair, b0_cache=b0_cache,
         )
 
-        exp_s = _tr("stage_expert", None, st["fit"], fit_cls, exp_obj, t, 0, grp=(st["fit"] if exp_obj == "l_mnar" else None), d_lam=distill_lam)
-        exp_deltas.append(vlm.extract_lora_delta(exp_s))
-        tf_exp = collect_train_features_by_modality(vlm=vlm, kind="lora", payload=exp_s, records=mod_recs, tensor_store=store, batch_size=eff_eval_bs, use_amp=use_amp)
-        tf_exp_pair = tf_exp if pair_recs is mod_recs else (collect_train_features_by_modality(vlm=vlm, kind="lora", payload=exp_s, records=pair_recs, tensor_store=store, batch_size=eff_eval_bs, use_amp=use_amp) if is_v5 else None)
-        _upd_b(bank, tf_exp, pl=exp_s, tf_pr=tf_exp_pair)
+        need_exp = (not is_v5) or arms_subset is None or bool(arms_subset - {"theta0_frozen", "ranpac", "fecam", "pal_rls", "cs2_cl", "cs2_cl_em_opcm", "seq_ft", "seq_magmax", "seq_replay256", "seq_tower_ce", "seq_lmnar", "mg_clip", "mg_clip_verbatim", "joint_oracle", "joint_oracle_lmnar"})
+        if need_exp:
+            exp_s = _tr("stage_expert", None, st["fit"], fit_cls, exp_obj, t, 0, grp=(st["fit"] if exp_obj == "l_mnar" else None), d_lam=distill_lam)
+            exp_deltas.append(vlm.extract_lora_delta(exp_s))
+            tf_exp = collect_train_features_by_modality(vlm=vlm, kind="lora", payload=exp_s, records=mod_recs, tensor_store=store, batch_size=eff_eval_bs, use_amp=use_amp)
+            tf_exp_pair = tf_exp if pair_recs is mod_recs else (collect_train_features_by_modality(vlm=vlm, kind="lora", payload=exp_s, records=pair_recs, tensor_store=store, batch_size=eff_eval_bs, use_amp=use_amp) if is_v5 else None)
+            _upd_b(bank, tf_exp, pl=exp_s, tf_pr=tf_exp_pair)
 
         if t == 1 and not st["buffer_before"] and not st.get("is_completion", False) and not is_v5:
             if want("seq_ft"):
@@ -233,6 +236,8 @@ def run_single_protocol_same_bank(
         splits=splits_spec, provenance=prov, stage_trajectory=summarize_stage_trajectory(stage_snaps),
         arms_subset=arms_subset, v5_extras=v5_extras, **common_eval,
     )
+    if v5_extras.get("v6"):
+        training_updates.extend(v5_extras["v6"].get("v6_updates", []))
     for result in split_outs.values():
         result["training_updates"] = training_updates
     payload_out = split_outs["dev"]

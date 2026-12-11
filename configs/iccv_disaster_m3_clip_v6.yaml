@@ -1,0 +1,38 @@
+schema: mnarm-config-v1
+experiment: iccv_disaster_m3_clip_v6
+dataset: disaster_m3
+protocol: P4
+allow_test: false
+
+recipe_version: v6
+expert_objective: l_mnar
+anchor_distill_lambda: 0.25
+include_cs2_cl_v6: true
+include_author_sota_v5: true
+val_scale_mergers: false
+ranpac_m_dim: 10000
+v6_lam_par: 0.04
+v6_lam_perp: 0.60
+v6_lam_bridge: 0.20
+v6_prior_alpha: 0.25
+v6_ridge_frac: 0.05
+
+backbone: clip_b16
+model_id: openai/clip-vit-base-patch16
+revision: 57c216476eefef5ab752ec549e440a49ae4ae5f3
+
+seed: 11
+deterministic: true
+use_amp: true
+lora_rank: 8
+lora_alpha: 16
+epochs: 5
+effective_batch_size: 64
+micro_batch_size: 64
+eval_batch_size: 256
+lr: 3.0e-4
+weight_decay: 1.0e-4
+max_cached_images: 25000
+workers: 0
+shrinkage: null
+include_mg_clip: false

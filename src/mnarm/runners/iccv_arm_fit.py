@@ -78,6 +78,7 @@ def fit_bank_head_pair(
     cal_cache: dict[tuple[str, ...], torch.Tensor] | None = None, precomputed_sigs: tuple[str, str] | None = None,
     already_loaded: bool = False, need_ncm: bool = True, need_oas: bool = True,
     shared_zn_cache: dict[Any, Any] | None = None, scale_by_n: bool = True,
+    bridge_mode: str = "conjugate_bayes", reanchor_loo_guard: bool = False,
 ) -> dict[str, Any]:
     """Fit shared target-frame NCM and canonical CSS-CT heads using one unified bank/bridge path."""
     if cal0_fx is None and cal_recs:
@@ -100,9 +101,9 @@ def fit_bank_head_pair(
     )
     seen_idx = [int(c) for c in seen_classes]
     p0_seen, pm_seen = protos_full[seen_idx], protos_m[seen_idx]
-    re_t = fit_canonical_reanchor(u0_t, um_t, p0_seen, pm_seen, scale_by_n=scale_by_n)
-    re_i = fit_canonical_reanchor(u0_i, um_i, scale_by_n=scale_by_n)
-    zk = (id(streaming_bank), tuple(seen_idx), shrinkage, float(vlm.logit_scale), bool(scale_by_n))
+    re_t = fit_canonical_reanchor(u0_t, um_t, p0_seen, pm_seen, scale_by_n=scale_by_n, loo_guard=reanchor_loo_guard)
+    re_i = fit_canonical_reanchor(u0_i, um_i, scale_by_n=scale_by_n, loo_guard=reanchor_loo_guard)
+    zk = (id(streaming_bank), tuple(seen_idx), shrinkage, float(vlm.logit_scale), bool(scale_by_n), bridge_mode, bool(reanchor_loo_guard))
     cached_zn = shared_zn_cache.get(zk) if shared_zn_cache is not None else None
     canon_b = cached_zn[0] if cached_zn is not None else streaming_bank.canonical_stats(seen_classes)
     if need_ncm or need_oas:
@@ -112,7 +113,7 @@ def fit_bank_head_pair(
             seen_classes=seen_classes,
             protos_0=protos_full if all_seen else p0_seen,
             protos_m=protos_m if all_seen else pm_seen,
-            reanchor_scale_by_n=scale_by_n,
+            reanchor_scale_by_n=scale_by_n, reanchor_loo_guard=reanchor_loo_guard,
         )
         if "target_protos" in target_b and not all_seen:
             p0_64 = torch.nn.functional.normalize(protos_full.to(dtype=torch.float64, device="cpu"), dim=-1)
@@ -125,7 +126,7 @@ def fit_bank_head_pair(
         protos_full=protos_full, protos_m=protos_m, seen_classes=seen_classes, fallback_scale=vlm.logit_scale,
         shrinkage=shrinkage, re_t=re_t, re_i=re_i, canon_bstats=canon_b, target_bstats=target_b, scale_by_n=scale_by_n,
     )
-    zn_h = cached_zn[1] if cached_zn is not None else _fit_head_prepared(bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw)
+    zn_h = cached_zn[1] if cached_zn is not None else _fit_head_prepared(bridge_mode=bridge_mode, partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw)
     if shared_zn_cache is not None and cached_zn is None:
         shared_zn_cache[zk] = (canon_b, zn_h)
     return {
@@ -185,7 +186,7 @@ def fit_arm_bundle(
     cal_cache: dict[tuple[str, ...], torch.Tensor] | None = None, include_ablations: bool = False,
     theta0_bank: StreamingClassBank | None = None, precomputed_sigs: tuple[str, str] | None = None,
     already_loaded: bool = False, unseen_prompts: list[str] | None = None, shared_zn_cache: dict[Any, Any] | None = None,
-    scale_by_n: bool = True,
+    scale_by_n: bool = True, bridge_mode: str = "conjugate_bayes", reanchor_loo_guard: bool = False,
 ) -> dict[str, Any]:
     """Fit all split-independent calibration biases, re-anchoring operators, and heads ONCE per arm."""
     protos_m = encode_prompts_under_payload(vlm=vlm, kind=kind, payload=payload, prompts=orig_prompts, already_loaded=already_loaded)
@@ -220,12 +221,13 @@ def fit_arm_bundle(
             eval_batch_size=eval_batch_size, use_amp=use_amp, shrinkage=shrinkage,
             cal_recs=cal_recs, cal0_fx=cal0_fx, cal_fx=cal_fx, cal_cache=cal_cache,
             precomputed_sigs=precomputed_sigs, already_loaded=already_loaded, shared_zn_cache=shared_zn_cache, scale_by_n=scale_by_n,
+            bridge_mode=bridge_mode, reanchor_loo_guard=reanchor_loo_guard,
         )
         re_t, re_i, kw_fit = pair["re_t"], pair["re_i"], dict(pair["kw_fit"], tf_raw=None)
         ncm_head, oas_head, zn_head = pair["ncm_head"], pair["oas_head"], pair["zn_head"]
     else:
-        re_t = fit_canonical_reanchor(u0_t, um_t, protos_full, protos_m, scale_by_n=scale_by_n)
-        re_i = fit_canonical_reanchor(u0_i, um_i, scale_by_n=scale_by_n)
+        re_t = fit_canonical_reanchor(u0_t, um_t, protos_full, protos_m, scale_by_n=scale_by_n, loo_guard=reanchor_loo_guard)
+        re_i = fit_canonical_reanchor(u0_i, um_i, scale_by_n=scale_by_n, loo_guard=reanchor_loo_guard)
         tf_raw = collect_train_features_by_modality(
             vlm=vlm, kind=kind, payload=payload, records=train_recs, tensor_store=store, batch_size=eval_batch_size, use_amp=use_amp,
         )
@@ -236,7 +238,7 @@ def fit_arm_bundle(
         ncm_head = _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="isotropic_vmf", use_reanchor=False, use_target_stats=True, **kw_fit)
         oas_head = _fit_head_prepared(bridge_mode="none_zero_shot", partial_cov_mode="raw_oas", use_reanchor=False, use_target_stats=True, **kw_fit)
         with profiler.track(f"fit_zero_mnar:{arm_name}"):
-            zn_head = _fit_head_prepared(bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw_fit)
+            zn_head = _fit_head_prepared(bridge_mode=bridge_mode, partial_cov_mode="marginal_epistemic", use_reanchor=True, **kw_fit)
 
     ab_heads: dict[str, tuple[SelfNormalizedBayesTransportHead, bool]] = {}
     if include_ablations:

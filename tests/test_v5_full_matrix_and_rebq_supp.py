@@ -265,7 +265,7 @@ def test_v5_part_a_and_part_b_notebooks_dry_run_and_530_cell_partition(tmp_path:
         assert ns["RECIPE_MODE"] == "v5"
         assert ns["RUN_REBQ_VILT"] is True
         assert ns["SAVE_CHECKPOINT_TO_GDRIVE"] is True
-        assert ns["MAX_PARALLEL_JOBS"] == 3
+        assert ns["MAX_PARALLEL_JOBS"] == 5
         assert ns["QUIET_CONSOLE_HEARTBEAT"] is True
         ns["SAVE_CHECKPOINT_TO_GDRIVE"] = False
         ns["AUTO_DOWNLOAD"] = False
@@ -314,5 +314,111 @@ def test_v5_part_a_and_part_b_notebooks_dry_run_and_530_cell_partition(tmp_path:
     ns_fail["_FailDrive"] = _FailDrive
     with pytest.raises(RuntimeError, match="Refusing to run into ephemeral /content/"):
         exec(compile(c4_fail, "v5_a:c4_fail", "exec"), ns_fail)
+
+
+def test_v5_part_b_rebq_vilt_image_cache_hook_bit_exact_and_zero_src_mutation(tmp_path: Path) -> None:
+    import numpy as np
+    from transformers import ViltImageProcessor
+    from mnarm.methods.rebq_trainer import make_rebq_dummy_image
+
+    repo_root = Path(__file__).resolve().parents[1]
+    nb_b = json.loads((repo_root / "colab" / "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb").read_text(encoding="utf8"))
+    c4_b = "".join(nb_b["cells"][4]["source"])
+    assert "[PREWARM-HASH]" in c4_b and "rebq_fast_hook" in c4_b and "rebq_big_active" in c4_b and "lf.flush()" in c4_b
+
+    # Extract and execute the exact sitecustomize.py writer snippet from Cell 4 into tmp_path
+    start_tok = 'REBQ_HOOK_DIR = WS / "rebq_fast_hook"'
+    end_tok = "run_env = {"
+    i0, i1 = c4_b.index(start_tok), c4_b.index(end_tok)
+    hook_ns: dict[str, Any] = {"WS": tmp_path / "ws"}
+    exec(compile(c4_b[i0:i1], "part_b:hook_writer", "exec"), hook_ns)
+    site_py = hook_ns["REBQ_HOOK_DIR"] / "sitecustomize.py"
+    assert site_py.is_file()
+
+    orig_pre = ViltImageProcessor.preprocess
+    rng = np.random.default_rng(123)
+    base_imgs = [
+        Image.fromarray(rng.integers(0, 256, size=(640 - i * 29, 800 - i * 37, 3), dtype=np.uint8))
+        for i in range(4)
+    ]
+    batch_imgs = [*base_imgs, *base_imgs, *(make_rebq_dummy_image(im) for im in base_imgs)]
+    proc = ViltImageProcessor()
+    ref_out = orig_pre(proc, batch_imgs, return_tensors="pt")
+    ref_nopad = orig_pre(proc, base_imgs[:2], do_pad=False, return_tensors=None)
+    try:
+        exec(compile(site_py.read_text(encoding="utf8"), str(site_py), "exec"), {})
+        assert getattr(ViltImageProcessor.preprocess, "_mnarm_cached", False) is True
+        got_miss = proc(images=batch_imgs, return_tensors="pt")
+        got_hit = proc(images=batch_imgs, return_tensors="pt")
+        assert float((ref_out["pixel_values"] - got_miss["pixel_values"]).abs().max().item()) == 0.0
+        assert float((ref_out["pixel_values"] - got_hit["pixel_values"]).abs().max().item()) == 0.0
+        assert torch.equal(ref_out["pixel_mask"], got_miss["pixel_mask"])
+        assert torch.equal(ref_out["pixel_mask"], got_hit["pixel_mask"])
+        # Non-default kwargs must fall back cleanly to original preprocess
+        got_nopad = proc(images=base_imgs[:2], do_pad=False, return_tensors=None)
+        assert len(got_nopad["pixel_values"]) == len(ref_nopad["pixel_values"])
+        for a, b in zip(ref_nopad["pixel_values"], got_nopad["pixel_values"]):
+            assert np.array_equal(a, b)
+    finally:
+        ViltImageProcessor.preprocess = orig_pre
+
+
+def test_v5_part_b_cell5_auto_chains_part_a_and_covers_all_530_cells(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock, patch
+
+    repo_root = Path(__file__).resolve().parents[1]
+    nb_b = json.loads((repo_root / "colab" / "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb").read_text(encoding="utf8"))
+    assert len(nb_b["cells"]) == 6
+    c1 = "".join(nb_b["cells"][1]["source"])
+    c4 = "".join(nb_b["cells"][4]["source"])
+    c5 = "".join(nb_b["cells"][5]["source"])
+    fake_prop = MagicMock()
+    fake_prop.total_memory = 95 * (1024 ** 3)
+
+    class _FakeProc:
+        def __init__(self, cmd: list[str], **kw: object) -> None:
+            del cmd, kw
+            self.stdout = iter([])
+
+        def wait(self) -> int:
+            return 0
+
+    td = tmp_path / "chain_b_to_a"
+    ns: dict[str, Any] = {
+        "WS": td / "ws",
+        "CODE_DIR": repo_root,
+        "DATASET_PATHS": {
+            ds: (td / ds, td / ds)
+            for ds in ("crisismmd", "dmd", "scienceqa_mm8", "disaster_m3", "incidents_vqa")
+        },
+    }
+    exec(compile(c1, "v5_b:c1", "exec"), ns)
+    assert ns["AUTO_CHAIN_PART_A_TAIL"] is True
+    ns["SAVE_CHECKPOINT_TO_GDRIVE"] = False
+    ns["AUTO_DOWNLOAD"] = False
+
+    def _redir(src: str) -> str:
+        return src.replace('Path("/content/', f'Path(r"{td.as_posix()}/').replace('Path(f"/content/', f'Path(f"{td.as_posix()}/')
+
+    with (
+        patch("torch.cuda.get_device_properties", return_value=fake_prop),
+        patch("torch.cuda.get_device_name", return_value="Mock G4"),
+        patch("subprocess.Popen", side_effect=_FakeProc),
+        patch("IPython.display.display"),
+    ):
+        exec(compile(_redir(c4), "v5_b:c4", "exec"), ns)
+        groups_b = {t["group"] for t in ns["tasks"]}
+        cells_b = sum(len(t["args"][5]) for t in ns["tasks"])
+        exec(compile(_redir(c5), "v5_b:c5", "exec"), ns)
+        groups_a = {t["group"] for t in ns["tasks"]}
+        cells_a = sum(len(t["args"][5]) for t in ns["tasks"])
+
+    assert ns["PART_TAG"] == "PART_A" and ns["SHARD_SPLIT"] == "1/2"
+    assert len(groups_b) == 70 and cells_b == 264
+    assert len(groups_a) == 70 and cells_a == 266
+    assert groups_a.isdisjoint(groups_b) and len(groups_a | groups_b) == 140
+    assert cells_a + cells_b == 530
+
+
 
 

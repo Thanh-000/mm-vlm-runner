@@ -24,6 +24,9 @@ ARM_REGIME_TAG = {
     "mg_clip": "VLM-CL SOTA (ICCV'25)",
     "pal_rls": "PAL-RLS (Analytic Head, 2025)",
     "joint_oracle": "Offline Joint Oracle",
+    "cs2_cl": "CS2-CL v6 (Closed-Loop + Gram-Fisher, Ours)",
+    "cs2_cl_em_opcm": "CS2-CL Ablation (V6 Loss + OPCM)",
+    "cs2_cl_gram_only": "CS2-CL Ablation (V5 Loss + Gram-Fisher)",
 }
 
 
@@ -58,7 +61,8 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         "| Arm | Track / Privilege | Raw (P) | +GR-CLIP (P) | +unlab (P) | +NCM (P) | +OAS-LDA (P) | +cal (P) | **+CSS-CT (P)** | CSS 7-cls | +CSS-CT 3-View | Zero-Supp Uni Rec (Raw->CSS) | Early Rec (Raw->CSS) | ECE / bECE (CSS) | Prompt-Transfer F1 (Raw->Re; adapted self-prompts) | I->T R@1 (Raw->Re) | thT/thI |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|---|---:|",
     ]
-    for arm in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS):
+    extra_arms = [a for a in results["arms"] if a not in set(ALL_MERGE_METHODS) | set(SEQ_ORACLE_ARMS)]
+    for arm in list(ALL_MERGE_METHODS) + list(SEQ_ORACLE_ARMS) + sorted(extra_arms):
         arec = results["arms"].get(arm)
         if not arec:
             continue
@@ -86,7 +90,7 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
         r1_raw = enc["retrieval"]["i2t_r1"] * 100.0
         r1_re = enc.get("retrieval_reanchored", enc["retrieval"])["i2t_r1"] * 100.0
         lines.append(
-            f"| `{arm}` | {ARM_REGIME_TAG[arm]} | {_pf1(arec, 'raw')} | {_pf1(arec, 'gr_clip')} | {_pf1(arec, 'unlab_center')} | "
+            f"| `{arm}` | {ARM_REGIME_TAG.get(arm, 'Opt-In SOTA / V6 Track')} | {_pf1(arec, 'raw')} | {_pf1(arec, 'gr_clip')} | {_pf1(arec, 'unlab_center')} | "
             f"{_pf1(arec, 'ncm')} | {_pf1(arec, 'oas_lda')} | {_pf1(arec, 'cal_bias')} | **{_pf1(arec, 'zero_mnar')}** | {css_7} | "
             f"{css_view} | {zsu_s} | {er_str} | {css_ece} | {ood_raw0*100:.2f}->{ood_re*100:.2f} (self {ood_self*100:.2f}) | "
             f"{r1_raw:.2f}->{r1_re:.2f} | {th_t:.1f}/{th_i:.1f} |"

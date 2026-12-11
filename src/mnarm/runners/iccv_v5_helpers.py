@@ -183,7 +183,7 @@ def run_v5_optin_arms(
     eff_eval_bs: int, use_amp: bool, lora_rank_eff: int, sp_state: dict[str, dict[str, Any]],
     run_arm_fn: Callable[[str, str, dict[str, torch.Tensor], StreamingClassBank | None, dict[str, Any] | None], None],
     want_arm: Callable[[str], bool], zs_by_tw: dict[str, list[int]], init_inc_cls: list[int],
-    sensitivity_excluded_class: int | None,
+    sensitivity_excluded_class: int | None, cal0_fx: dict[str, torch.Tensor] | None = None,
 ) -> None:
     """Evaluate opt-in verbatim v5 baselines (RanPAC, FeCAM, MG-CLIP verbatim, DC-strict, val-scaled)."""
     if bool(base_cfg.get("include_author_sota_v5", False)):
@@ -228,20 +228,32 @@ def run_v5_optin_arms(
                 if arm_lbl in st["arms"]:
                     st["arms"][arm_lbl]["val_scaling"] = {"best_alpha": best_a, "n_cal": trace["n_cal"], "val_macro_f1": trace["val_macro_f1"]}
 
+    if v5_extras.get("v6"):
+        from mnarm.runners.iccv_v6_helpers import eval_v6_arms
+
+        eval_v6_arms(
+            v6_state=v5_extras["v6"], base_cfg=base_cfg, ds=ds, seen=seen, exp_deltas=exp_deltas, bank=bank,
+            cal_recs=cal_recs, cal0_fx=cal0_fx, vlm=vlm, protos_full=protos_full, unseen_protos_full=unseen_protos_full,
+            store=store, eff_eval_bs=eff_eval_bs, use_amp=use_amp, lora_rank_eff=lora_rank_eff, sp_state=sp_state,
+            want_arm=want_arm, zs_by_tw=zs_by_tw, init_inc_cls=init_inc_cls, sensitivity_excluded_class=sensitivity_excluded_class,
+        )
+
 
 def init_v5_extras(config: dict[str, Any], vlm: MultimodalVLM, num_classes: int, seed: int) -> dict[str, Any]:
-    """Initialize opt-in v5 verbatim author baselines (RanPAC, FeCAM, MG-CLIP verbatim, joint L_MNAR)."""
-    if not bool(config.get("include_author_sota_v5", False)):
-        return {}
-    m_dim = int(config.get("ranpac_m_dim", 10000))
-    return {
-        "ranpac": MultimodalRanPACClassifier(vlm.embed_dim, num_classes, m_dim=m_dim, seed=seed, use_input_norm=True),
-        "fecam": MultimodalFeCAMClassifier(vlm.embed_dim, alpha1=1.0, alpha2=0.0, shrink=True, norm_cov=True),
-        "mgv_state": None,
-        "mgv_heads": {},
-        "joint_lmnar_state": None,
-        "joint_lmnar_bank": StreamingClassBank(),
-    }
+    """Initialize opt-in v5 verbatim author baselines and v6 closed-loop state."""
+    from mnarm.runners.iccv_v6_helpers import init_v6_state, v6_enabled
+
+    extras: dict[str, Any] = {}
+    if bool(config.get("include_author_sota_v5", False)):
+        m_dim = int(config.get("ranpac_m_dim", 10000))
+        extras.update({
+            "ranpac": MultimodalRanPACClassifier(vlm.embed_dim, num_classes, m_dim=m_dim, seed=seed, use_input_norm=True),
+            "fecam": MultimodalFeCAMClassifier(vlm.embed_dim, alpha1=1.0, alpha2=0.0, shrink=True, norm_cov=True),
+            "mgv_state": None, "mgv_heads": {}, "joint_lmnar_state": None, "joint_lmnar_bank": StreamingClassBank(),
+        })
+    if v6_enabled(config):
+        extras["v6"] = init_v6_state(config, vlm)
+    return extras
 
 
 def step_v5_extras(
@@ -249,8 +261,10 @@ def step_v5_extras(
     tf_b0_mod: dict[str, Any], records: list[dict[str, Any]], protos_full: torch.Tensor, orig_prompts: list[str],
     old_c: list[int], new_c: list[int], seen_so_far: list[int], stage_idx: int, eff_bs_cfg: int,
     eff_micro_bs: int, eff_eval_bs: int, seed: int, use_amp: bool, store: PreprocessedTensorStore,
+    st_dict: dict[str, Any] | None = None, tf_b0_pair: dict[str, Any] | None = None,
+    b0_cache: dict[str, dict[str, torch.Tensor]] | None = None,
 ) -> None:
-    """Update RanPAC, FeCAM (from bank_new_mod only), and verbatim MG-CLIP for one stage."""
+    """Update RanPAC, FeCAM (from bank_new_mod only), verbatim MG-CLIP, and V6 closed-loop stage."""
     if not extras:
         return
     if want("ranpac") and "ranpac" in extras:
@@ -266,6 +280,15 @@ def step_v5_extras(
             lr=float(config.get("mg_verbatim_lr", 1e-3)), seed=seed + 3500, use_amp=use_amp,
             tensor_store=store, rank=int(getattr(vlm, "rank", config.get("lora_rank", 8))),
             lora_alpha=1, eval_batch_size=eff_eval_bs, orig_prompts=orig_prompts,
+        )
+    if extras.get("v6") and st_dict is not None and tf_b0_pair is not None and b0_cache is not None:
+        from mnarm.runners.iccv_v6_helpers import step_v6_stage
+
+        step_v6_stage(
+            extras["v6"], config=config, want=want, vlm=vlm, st=st_dict, tf_b0_mod=tf_b0_mod,
+            tf_b0_pair=tf_b0_pair, b0_cache=b0_cache, protos_full=protos_full, orig_prompts=orig_prompts,
+            new_c=new_c, seen_so_far=seen_so_far, stage_idx=stage_idx, eff_bs_cfg=eff_bs_cfg,
+            eff_micro_bs=eff_micro_bs, eff_eval_bs=eff_eval_bs, seed=seed, use_amp=use_amp, store=store,
         )
 
 

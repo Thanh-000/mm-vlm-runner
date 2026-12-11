@@ -22,7 +22,7 @@ from mnarm.methods.spherical_stats import (
 )
 from mnarm.models.vlm import l2_normalize
 
-VALID_BRIDGE_MODES = ("conjugate_bayes", "conjugate_bayes_no_pull", "prompt_bridge", "cross_modal_transport", "hybrid_bridge", "none_zero_shot")
+VALID_BRIDGE_MODES = ("conjugate_bayes", "conjugate_bayes_v6", "conjugate_bayes_no_pull", "prompt_bridge", "cross_modal_transport", "hybrid_bridge", "none_zero_shot")
 VALID_PARTIAL_COV_MODES = ("marginal_epistemic", "spectral_floor", "spectral_floor_noeq", "isotropic_vmf", "raw_oas")
 
 
@@ -162,6 +162,18 @@ class SelfNormalizedBayesTransportHead:
                         prior_pull = (conj["r_p_eff"] ** 2) * (10.0 / (n_c + 10.0))
                         if prior_pull > 1e-4:
                             mu_obs = _scale_to_norm((1.0 - prior_pull) * _dir(mu_obs) + prior_pull * _dir(cand_p), float(mu_obs.norm().item()))
+                    elif self.bridge_mode == "conjugate_bayes_v6":
+                        n_c = float(counts_m.get(cls, 100))
+                        prior_dir = _dir(cand_p)
+                        if t_key in cross_maps and cls in other_st["centroids"]:
+                            rot_cm, src_m, dst_m = cross_maps[t_key]
+                            cand_cm_obs = _scale_to_norm(dst_m + gam_cm * (rot_cm @ (other_st["centroids"][cls] - src_m)), mean_norm)
+                            prior_dir = _dir(conj["w_p"] * _dir(cand_p) + conj["w_cm"] * _dir(cand_cm_obs))
+                        sigma2_w = max(float(st.get("cov_trace", 1.0)) / float(max(int(p_all.shape[-1]), 1)), 1e-6)
+                        n0_eb = min(max(sigma2_w / max(float(conj["sigma2_trans"]), 1e-6), 1.0), 25.0)
+                        prior_pull = (r_best ** 2) * (n0_eb / (n_c + n0_eb))
+                        if prior_pull > 1e-4:
+                            mu_obs = _scale_to_norm((1.0 - prior_pull) * _dir(mu_obs) + prior_pull * prior_dir, float(mu_obs.norm().item()))
                     mu_by_class.append(mu_obs)
                     continue
                 transported_cls.append(cls)
