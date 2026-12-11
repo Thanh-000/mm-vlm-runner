@@ -230,8 +230,9 @@ class GramFisherConsolidator:
             def _hook(_mod: torch.nn.Module, inp: tuple[torch.Tensor, ...]) -> None:
                 x = inp[0]
                 m = cur_mask["text"] if tw_k == "text" else None
-                xf = x[m.bool()].float() if (m is not None and x.ndim == 3 and m.shape == x.shape[:2] and bool(m.any())) else x.reshape(-1, int(x.shape[-1])).float()
-                g = xf.T @ xf
+                with torch.amp.autocast(device_type=x.device.type, enabled=False):
+                    xf = x[m.bool()].float() if (m is not None and x.ndim == 3 and m.shape == x.shape[:2] and bool(m.any())) else x.reshape(-1, int(x.shape[-1])).float()
+                    g = (xf.T @ xf).double()
                 gram_acc[blk_k] = g if blk_k not in gram_acc else (gram_acc[blk_k] + g)
                 tok_cnt[blk_k] = tok_cnt.get(blk_k, 0) + int(xf.shape[0])
             return _hook
@@ -307,6 +308,7 @@ class GramFisherConsolidator:
             mean_gam = sum_gam / float(len(acts))
             g0 = (self.prior_gram_sum[blk] / max(self.prior_weight_sum[tw], 1.0)) if (blk in self.prior_gram_sum and self.prior_weight_sum[tw] > 0.0) else (g_sum / max(sum_gam, 1.0))
             g_tot = g_sum + float(prior_alpha) * mean_gam * g0
+            g_tot = 0.5 * (g_tot + g_tot.T)
             d_in = int(g_tot.shape[0])
             mean_eig = max(float(torch.trace(g_tot).item()) / float(max(d_in, 1)), 1e-6)
             chol = torch.linalg.cholesky(g_tot + (float(ridge_frac) * mean_eig) * torch.eye(d_in, dtype=torch.float64))

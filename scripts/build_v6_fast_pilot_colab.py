@@ -242,6 +242,8 @@ def build_v6_pilot_notebook(out_nb: Path = OUT_NB) -> Path:
             site.addsitedir(str(CODE_DIR / "src"))
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
             os.environ.setdefault("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
+            os.environ.setdefault("USE_TF", "0")
+            os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
             from mnarm.data import (
                 aria2_download_file, extract_archive_safe, is_disaster_m3_cache_complete,
@@ -451,7 +453,7 @@ def build_v6_pilot_notebook(out_nb: Path = OUT_NB) -> Path:
                     out_sub.mkdir(parents=True, exist_ok=True)
                     log_p = out_sub / "pilot_job.log"
                     lf = log_p.open("w", encoding="utf8")
-                    env = {{**os.environ, "MNARM_ACTIVE_SLOTS": str(slots), "PYTHONUNBUFFERED": "1"}}
+                    env = {{**os.environ, "MNARM_ACTIVE_SLOTS": str(slots), "PYTHONUNBUFFERED": "1", "USE_TF": "0", "TF_CPP_MIN_LOG_LEVEL": "3"}}
                     proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, cwd=str(CODE_DIR), env=env)
                     active.append((lbl, proc, lf, log_p, time.time()))
                     print(f"[START] {{lbl}} (active={{len(active)}}/{{slots}})", flush=True)

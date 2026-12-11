@@ -386,3 +386,25 @@ def test_hw_bf16_excludes_sm75_t4_emulation(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _i=0: (8, 0))
     assert hw_bf16_supported() is True
     assert current_hardware_signature(use_amp=True)["amp_dtype"] == "bfloat16"
+
+
+def test_gram_hook_no_fp16_autocast_overflow() -> None:
+    d = 8
+    vlm = _MiniVLM(d=d, seed=5)
+    cons = GramFisherConsolidator(vlm)
+    # 100,000 tokens of ~1.0 magnitude -> diagonal sum ~100,000 > FP16_MAX (65,504); must not overflow under autocast!
+    x_big = torch.ones((500, 200, d), dtype=torch.float32)
+    store = _MiniStore({"u0": (x_big[0], x_big[0])})
+
+    class _BigStore:
+        def iter_batches(self, records, batch_size, shuffle=False):
+            yield ("image",), {"pixel_values": x_big, "label": torch.zeros(500, dtype=torch.long), "sample_id": ["u0"] * 500}
+
+    with torch.amp.autocast(device_type="cpu", dtype=torch.float16, enabled=True):
+        grams = cons._capture_records_grams(vlm, _BigStore(), [{"uid": "u0", "label": 0, "mask": ["image"]}], batch_size=500, use_amp=False)  # type: ignore[arg-type]
+    assert grams
+    for blk, g_mat in grams.items():
+        assert torch.isfinite(g_mat).all(), f"Non-finite Gram on {blk}"
+        chol = torch.linalg.cholesky(0.5 * (g_mat + g_mat.T) + 1e-2 * torch.eye(d, dtype=torch.float64))
+        assert torch.isfinite(chol).all()
+    del store
