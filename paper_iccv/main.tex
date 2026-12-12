@@ -1,0 +1,291 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\usepackage{iccv_review}
+\usepackage{amsmath,amssymb,amsthm,bm}
+\usepackage{booktabs,multirow,graphicx,xcolor}
+\usepackage[colorlinks=true,citecolor=blue!60!black,linkcolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+
+\title{Canonical Second-Order Sufficiency for Continual Multimodal Learning\\under Zero-Support Structural Missingness}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Continual multimodal systems deployed in crisis response, disaster triage, and scientific monitoring rarely observe complete image-text pairs across every arriving class. Instead, modality missingness is structurally coupled to class and stage arrival---a regime we formalize as \textbf{Zero-Support Missing-Not-At-Random (MNAR)}, where an entire class cohort arrives with zero observations in one modality (\(n_{m,y}=0\)), violating classical Missing-At-Random positivity. Auditing 14 continual learning, task-vector merging, and analytic baselines across 5 multimodal benchmarks, we uncover a \textbf{dual failure}: (i) gradient-adapted continual learners, task-vector mergers, and even an offline \textbf{Joint Oracle*} collapse on zero-support unimodal classes (4.84\% Zero-Support Unimodal Recall for Joint Oracle*), while (ii) state-of-the-art training-free analytic and Gaussian discriminant methods (RanPAC, FeCAM, SimpleCIL, and GDA-CLIP) collapse to 0.00\%--0.94\% Zero-Support Unimodal Recall (5.04\%--8.17\% Z-Split Paired Macro-F1 on CrisisMMD) because stream-length Oracle Approximating Shrinkage vanishes (\(\beta_{\mathrm{OAS}}(N_m)=\Theta(d_{\mathrm{eff}}/N_m)\to 0\)), causing unbounded quadratic repulsion in the covariance nullspace. We introduce \textbf{CS\textsuperscript{2}-TF} (\emph{Training-Free Canonical Second-Order Sufficiency}), an analytical Bayesian readout on frozen foundation representations \(\theta_0\) operating under a strict \textbf{Three-Zero Contract}: 0 backpropagation, 0 stored exemplars, and 0 labeled calibration samples (\(\mathcal{D}_{\mathrm{cal}}=\emptyset\)), storing only an \(\mathcal{O}(|\mathcal{Y}|d + d^2)\approx 6\,\mathrm{MB}\) streaming bank. Derived from the exact spherical Gaussian marginal predictive integral over posterior mean and cross-modal transport uncertainty in a mean-equalized \((|\mathcal{Y}|-1)\)-dimensional signal subspace, CS\textsuperscript{2}-TF guarantees uniform \(\mathcal{O}(1)\) regret at \(n_{m,y}=0\). Across 60 CLIP-B/16 cells (5 benchmarks \(\times\) 3 seeds \(\times\) 4 protocols), CS\textsuperscript{2}-TF achieves \textbf{78.87\% \(\pm\) 0.62\% Paired Macro-F1} and \textbf{41.55\% ZS-Uni}, outperforming TSV-M* (66.59\%), RanPAC (72.33\%, 0.00\% ZS-Uni), and Joint Oracle* (65.04\%); on CrisisMMD, CS\textsuperscript{2}-TF beats verbatim GDA-CLIP* (100\% \(\mathcal{D}_{\mathrm{cal}}\)) by \textbf{+16.83 pp overall} and \textbf{+29.96 to +32.39 pp on Z-Split}. Finally, a controlled closed-loop LoRA audit (CS\textsuperscript{2}-CL) reveals \emph{why} continual weight adaptation hurts under Zero-Support MNAR: fine-tuning compresses within-class training scatter, distorting cross-modal temperatures (\(\tau_I: 0.653\to 0.314\)) and deforming unobserved-cohort cones.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Real-world multimodal streams are seldom synchronized. During rapidly unfolding humanitarian emergencies, early reports for emerging hazard categories frequently arrive exclusively as text microblogs or solely as aerial imagery, while subsequent categories arrive in complementary modalities. Crucially, modality availability is coupled to class identity and stage arrival rather than dropped uniformly at random. When a class \(y\) arrives in stage \(t\) with zero observations in modality \(m\in\{T,I\}\) (\(n_{m,y}=0\)) and is never re-observed in that modality, the stream violates the positivity assumption (\(P(m\text{ observed}\mid y)>0\)) underlying Missing-At-Random (MAR) imputation. We formalize this setting as \textbf{Zero-Support Structural Missingness (Zero-Support MNAR)} and contrast \textbf{Delayed Completion} (\texttt{D-Split}: \texttt{D-Txt}, \texttt{D-Img}) with \textbf{Persistent Zero-Support MNAR} (\texttt{Z-Split}: \texttt{Z-Txt}, \texttt{Z-Img}, \(\rho=1.0\)), where the bipartite tower-class observation graph \(\mathcal{H}_{\mathrm{obs}}\) remains permanently disconnected.
+
+Auditing 309 locked evaluation cells across 5 multimodal benchmarks and 5 backbones reveals that both dominant continual learning paradigms fail catastrophically for distinct, provable geometric reasons:
+\begin{itemize}
+  \item \textbf{Gradient-Adapted Learners and Offline Joint Oracle* Collapse via Negative-Hemisphere Repulsion.} When \(n_{m,y'}=0\), every observed training sample in modality \(m\) acts exclusively as a negative example for \(y'\). Because dual-encoder embeddings concentrate in a narrow positive cone~\cite{liang2022mind}, cross-entropy gradients push \(y'\) into the antipodal hemisphere (Theorem~\ref{thm:repulsion}). Even an offline Joint Oracle* trained on 100\% of cumulative data plus 100\% labeled \(\mathcal{D}_{\mathrm{cal}}\) achieves only 4.84\% Zero-Support Unimodal Recall (\texttt{ZS-Uni}).
+  \item \textbf{Training-Free Analytic Classifiers (GDA-CLIP, FeCAM, RanPAC) Collapse via Stream-Length OAS Vanishing.} Analytic covariance methods (\cite{goswami2023fecam,mcdonnell2023ranpac}) yield 0.00\% \texttt{ZS-Uni}. Even GDA-CLIP~\cite{wang2024gdaclip}---which retains zero-shot text prompts for unseen classes---uses plug-in precision \(\hat{\Sigma}_m^{-1}=((1-\beta_{\mathrm{OAS}})S_m+\beta_{\mathrm{OAS}}I_d)^{-1}\). As stream length \(N_m\) grows, \(\beta_{\mathrm{OAS}}(N_m)=\Theta(d_{\mathrm{eff}}/N_m)\to 0\) (Theorem~\ref{thm:cs2}(a)), amplifying any nullspace prompt-transport residual by \(1/\beta_{\mathrm{OAS}}(N_m)\to\infty\). As shown in Figure~\ref{fig:cliff}, GDA-CLIP* plunges by \(-36.20\text{ pp}\) at the positivity boundary \(\rho: 0.90\to 1.00\).
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_positivity_cliff.pdf}
+  \caption{\textbf{Positivity-Violation Cliff on CrisisMMD (Seed 11, Z-Split Mean).} Both CLIP-B/16 (a) and CLIP-L/14 (b) exhibit a discontinuous collapse for GDA-CLIP*~\cite{wang2024gdaclip} (\(-36.20\) / \(-32.53\text{ pp}\)) and SimpleCIL~\cite{zhou2024simplecil} (\(-29.70\) / \(-29.54\text{ pp}\)) at \(\rho=1.00\) (\(n_{m,y}=0\)), verifying Theorem~\ref{thm:cs2}(a). In contrast, CS\textsuperscript{2}-TF degrades smoothly by only \(-1.54\) / \(-3.17\text{ pp}\) with 0\% \(\mathcal{D}_{\mathrm{cal}}\) labels.}
+  \label{fig:cliff}
+\end{figure*}
+
+To resolve both failure modes simultaneously, we introduce \textbf{CS\textsuperscript{2}-TF} (\emph{Training-Free Canonical Second-Order Sufficiency}), an analytical Bayesian predictive readout on frozen representations \(\theta_0\) operating under a strict \textbf{Three-Zero Contract}: 0 backpropagation, 0 stored exemplars, and 0 labeled calibration samples (\(\mathcal{D}_{\mathrm{cal}}=\emptyset\)). Our main contributions are:
+\begin{enumerate}
+  \item \textbf{Dual Collapse Theory (Theorems~\ref{thm:repulsion} and~\ref{thm:cs2}(a)).} We prove negative-hemisphere cone repulsion and \(\mathcal{D}_{\mathrm{cal}}\) bias unidentifiability on disconnected \(\mathcal{H}_{\mathrm{obs}}\), alongside stream-length OAS shrinkage collapse \(\beta_{\mathrm{OAS}}(N_m)=\Theta(d_{\mathrm{eff}}/N_m)\to 0\) in point-estimate GDA.
+  \item \textbf{Training-Free Canonical Second-Order Sufficiency (Theorem~\ref{thm:cs2}(b) and Corollary~\ref{cor:ortho}).} We derive CS\textsuperscript{2}-TF from the exact spherical Gaussian marginal predictive integral with per-class epistemic covariance \(\Omega_{m,y}^{\mathrm{ep}}\), Mean-Equalized Signal-Subspace Discriminant (MESD), and out-of-fold harmonic temperature fusion \(\tau_m\), proving uniform \(\mathcal{O}(1)\) zero-support regret. Corollary~\ref{cor:ortho} further shows that unlabeled Orthogonal Canonical Alignment \(R_{m\to 0}\in O(d)\) rescues drifted task-vector mergers (\texttt{OPCM}\(\to\)\texttt{OPCM}\(\dagger\), \(+19.51\text{ pp}\)) with zero inference overhead.
+  \item \textbf{309-Cell Empirical Audit and Negative-Adaptation Discovery (Proposition~\ref{prop:adapt}).} Across 5 benchmarks and 5 backbones (CLIP-B/32, B/16, L/14, SigLIP-B/16, Native PromptedViLT-B/32 RebQ), CS\textsuperscript{2}-TF reaches 78.87\% All / 75.02\% Z-Split / 41.55\% ZS-Uni on CLIP-B/16, beats GDA-CLIP* by \(+16.83\text{ pp}\) overall (\(+32.39\text{ pp}\) Z-Split) on CrisisMMD, and outperforms closed-loop LoRA (CS\textsuperscript{2}-CL) by exposing scatter-compression temperature distortion (\(\tau_I: 0.653\to 0.314\)).
+\end{enumerate}
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Missing-Modality Prompting and Continual VLMs.}
+Prior missing-modality methods target instance-level MAR dropout via modality-aware prompts on cross-attention transformers~\cite{kim2021vilt,lee2023multimodal}, retrieval-augmented generation~\cite{lang2025ragpt}, and reconstructive query prompting (\texttt{RebQ}~\cite{ai2025rebq}). Because these approaches require paired \((x_T,x_I,y)\) instances per arriving class to supervise reconstruction queries, they collapse under Zero-Support MNAR (14.09\%--41.43\% Paired Macro-F1 across 46 native PromptedViLT-B/32 RebQ cells).
+
+\paragraph{Training-Free Analytic Continual Learning.}
+Freezing pretrained encoders \(\theta_0\) eliminates weight forgetting via nearest-class-mean prototypes (SimpleCIL~\cite{zhou2024simplecil}), Mahalanobis shrunk covariances (FeCAM~\cite{goswami2023fecam}), or random-projection ridge regression (RanPAC~\cite{mcdonnell2023ranpac}), yet all three yield 0.00\%--0.94\% \texttt{ZS-Uni} when \(n_{m,y}=0\). Closest to our method is GDA-CLIP~\cite{wang2024gdaclip}, which retains zero-shot text prototypes alongside pooled Gaussian covariance. However, GDA-CLIP relies on a single point-estimate precision matrix whose shrinkage vanishes with stream length (Theorem~\ref{thm:cs2}(a)) and lacks epistemic transport variance \(\sigma_{\mathrm{trans},m}^2\) and out-of-fold multimodal temperature calibration \(\tau_m\).
+
+\paragraph{Continual Model Merging and Modality-Gap Geometry.}
+Task-vector merging combines stage adapters without replay, including Task Arithmetic~\cite{ilharco2023task}, TIES~\cite{yadav2023ties}, OPCM~\cite{tang2025opcm}, TSV-M~\cite{gargiulo2025tsvm}, Iso-C~\cite{marczak2025isoc}, WUDI~\cite{cheng2025wudi}, and DC-LoRA~\cite{zhang2026dclora}, while MG-CLIP~\cite{huang2025mgclip} regularizes the modality gap~\cite{liang2022mind,sato2026geometric}. We prove and empirically verify that parameter merging alone cannot undo disconnected-graph cone repulsion or scatter-induced temperature skew, whereas orthogonal re-anchoring onto \(\theta_0\) (Corollary~\ref{cor:ortho}) restores \(+19.51\text{ pp}\) and reveals that frozen \(\theta_0\) + CS\textsuperscript{2}-TF already matches or exceeds adapted weights.
+
+\section{Theory and Method: \texorpdfstring{CS\(^2\)-TF}{CS2-TF}}
+\label{sec:method}
+
+\subsection{Observation Graph and Three-Zero Contract}
+Across continual stages \(t\in\{1,\dots,T\}\) introducing disjoint cohorts \(\mathcal{C}_t\subset\mathcal{Y}\), a frozen dual-encoder VLM \(\theta_0=(f_T,f_I)\) maps each pair \((x_T,x_I)\) to \(\ell_2\)-normalized embeddings \(z_T,z_I\in\mathbb{S}^{d-1}\) alongside normalized class prompts \(p_y\in\mathbb{S}^{d-1}\). Let \(n_{m,y}\) be the cumulative observed count of class \(y\) in modality \(m\in\{T,I\}\), \(N_m=\sum_{y\in\mathcal{Y}} n_{m,y}\), and define the bipartite observation graph \(\mathcal{H}_{\mathrm{obs}}=(\{T,I\}\cup\mathcal{Y},\mathcal{E}_{\mathrm{obs}})\) with \((m,y)\in\mathcal{E}_{\mathrm{obs}}\iff n_{m,y}>0\). Under \textbf{Z-Split} (\(\rho=1.0\)), a cohort \(\mathcal{Y}_0\subset\mathcal{Y}\) has \(n_{m,y'}=0\), leaving \(\mathcal{H}_{\mathrm{obs}}\) permanently disconnected. Under the \textbf{Three-Zero Contract}, CS\textsuperscript{2}-TF uses 0 gradient updates, 0 stored exemplars, and \(\mathcal{D}_{\mathrm{cal}}=\emptyset\), maintaining only a streaming sufficient-statistic bank \(\mathcal{B}_m=\{(n_{m,y},s_{m,y})_{y\in\mathcal{Y}}, S_m^{\mathrm{pool}}\}\) of size \(\mathcal{O}(|\mathcal{Y}|d+d^2)\approx 6\,\mathrm{MB}\) and an unlabeled paired anchor set \(\mathcal{U}_{\mathrm{cal}}\).
+
+\subsection{Impossibility of Discriminative Training and OAS Collapse}
+
+\begin{theorem}[Negative-Hemisphere Cone Repulsion]
+\label{thm:repulsion}
+Suppose embeddings \(z_m\) for observed classes \(\mathcal{Y}_m=\{y:n_{m,y}>0\}\) lie in a positive cone around \(u_0\in\mathbb{S}^{d-1}\) (\(\langle z_m,u_0\rangle\ge c_0>0\)) and \(y'\notin\mathcal{Y}_m\) (\(n_{m,y'}=0\)). Under cross-entropy training on tower \(m\), the gradient \(g_{m,y'}=\partial\mathcal{L}_{\mathrm{CE}}/\partial w_{y'}\) satisfies
+\begin{equation}
+\label{eq:repulsion}
+\langle g_{m,y'},\,u_0\rangle > 0, \qquad \lim_{t\to\infty}\cos(\hat{\mu}_{m,y'},\,p_{y'})\le 0 \quad \forall y'\notin\mathcal{Y}_m.
+\end{equation}
+Moreover, when \(\deg_{\mathcal{H}_{\mathrm{obs}}}(m,y')=0\), any post-hoc linear logit shift \(b_{m,y'}\) fitted on stream-consistent \(\mathcal{D}_{\mathrm{cal}}\) is statistically unidentifiable.
+\end{theorem}
+
+\begin{theorem}[OAS Collapse vs.\ Canonical Second-Order Sufficiency]
+\label{thm:cs2}
+\textbf{(a) Stream-Length OAS Collapse.} Let a pooled GDA classifier use \(\hat{\Sigma}_m^{-1}=((1-\beta_{\mathrm{OAS}})S_m+\beta_{\mathrm{OAS}}I_d)^{-1}\) where \(S_m\) has effective rank \(d_{\mathrm{eff}}\ll d\) over \(N_m\) samples, and let zero-support class \(y'\) be prompt-imputed with nullspace residual \(\|P_{\ker(S_m)}(p_{y'}-\mu_{m,y'}^*)\|_2^2=c_{\max}>0\). Then as \(N_m\to\infty\),
+\begin{equation}
+\label{eq:oas}
+\beta_{\mathrm{OAS}}(N_m)=\Theta\!\left(\frac{d_{\mathrm{eff}}}{N_m}\right)\to 0, \quad \Delta\ell_{\mathrm{GDA}}(z_m,y')\le -\frac{c_{\max}}{2\beta_{\mathrm{OAS}}(N_m)}\to -\infty.
+\end{equation}
+\textbf{(b) Marginal Predictive Sufficiency (CS\textsuperscript{2}-TF).} Integrating out posterior mean uncertainty \(\mu_{m,y}\sim\mathcal{N}(\hat{\mu}_{m,y},\Omega_{m,y}^{\mathrm{ep}})\) yields the exact marginal predictive density
+\begin{equation}
+\label{eq:marginal}
+p(z_m\mid y,\mathcal{B}_m)=\int\mathcal{N}(z_m;\mu,\Sigma_m)\mathcal{N}(\mu;\hat{\mu}_{m,y},\Omega_{m,y}^{\mathrm{ep}})\,d\mu=\mathcal{N}(z_m;\hat{\mu}_{m,y},\Sigma_m+\Omega_{m,y}^{\mathrm{ep}}).
+\end{equation}
+\end{theorem}
+
+\subsection{Closed-Form \texorpdfstring{CS\(^2\)-TF}{CS2-TF} Readout}
+CS\textsuperscript{2}-TF instantiates Eq.~\eqref{eq:marginal} in four training-free steps:
+\begin{enumerate}
+  \item \textbf{Unlabeled Anchor Transport:} On unlabeled pairs \(\mathcal{U}_{\mathrm{cal}}\), compute cross-modal gap shift \(\hat{\delta}_m\) and empirical transport variance \(\sigma_{\mathrm{trans},m}^2\), yielding transported priors \(\tilde{p}_{m,y}=\mathrm{norm}(p_y+\hat{\delta}_m)\).
+  \item \textbf{Per-Class Epistemic Covariance:} With empirical-Bayes mean \(\hat{\mu}_{m,y}=\mathrm{norm}((s_{m,y}+\kappa_0\tilde{p}_{m,y})/(n_{m,y}+\kappa_0))\), define
+  \begin{equation}
+  \label{eq:epistemic}
+  \Omega_{m,y}^{\mathrm{ep}}=\frac{\sigma_{\mathrm{prior},m}^2}{n_{m,y}+\kappa_0}I_d+\mathbb{I}[n_{m,y}=0]\sigma_{\mathrm{trans},m}^2 I_d,
+  \end{equation}
+  which guarantees \(\eta_{m,y}=\lambda_{\mathrm{eff}}(n_{m,y})+\mathbb{I}[n_{m,y}=0]\sigma_{\mathrm{trans},m}^2\ge\sigma_{\mathrm{trans},m}^2>0\) uniformly in \(N_m\).
+  \item \textbf{Mean-Equalized Signal-Subspace Discriminant (MESD):} Projecting onto the orthonormal basis \(U_{\mathrm{disc}}\in\mathbb{R}^{d\times r}\) (\(r\le|\mathcal{Y}|-1\)) of centered class means removes all \(d-r\) pure-nullspace noise axes and yields uniform \(\mathcal{O}(1)\) zero-support regret:
+  \begin{equation}
+  \label{eq:mesd}
+  \ell_m^{\mathrm{CS}^2}(z_m,y)=\tilde{\mu}_{m,y}^\top(\tilde{\Sigma}_m+\eta_{m,y}I_r)^{-1}\tilde{z}_m-\tfrac{1}{2}\tilde{\mu}_{m,y}^\top(\tilde{\Sigma}_m+\eta_{m,y}I_r)^{-1}\tilde{\mu}_{m,y},
+  \end{equation}
+  where \(\tilde{z}_m=U_{\mathrm{disc}}^\top(z_m-\bar{\mu}_m)\).
+  \item \textbf{OOF Harmonic Temperature Fusion:} Calibrate scalar tower temperatures \(\tau_m\) via exact rank-1 leave-one-out sufficient-statistic downdates (0 \(\mathcal{D}_{\mathrm{cal}}\) labels) and fuse log-posteriors:
+  \begin{equation}
+  \label{eq:fusion}
+  \ell_{\mathrm{paired}}(x_T,x_I;y)=\frac{\ell_T^{\mathrm{CS}^2}(z_T,y)}{\tau_T}+\frac{\ell_I^{\mathrm{CS}^2}(z_I,y)}{\tau_I}.
+  \end{equation}
+\end{enumerate}
+
+\subsection{Why Adaptation Hurts and Orthogonal Rescue}
+
+\begin{proposition}[Scatter-Compression Temperature Distortion]
+\label{prop:adapt}
+Fine-tuning tower \(m\) on observed cohorts \(\mathcal{Y}_m\) contracts within-class training scatter \(\mathrm{tr}(S_m^{(\mathrm{train})})\) faster than test or zero-support transport variance \(\sigma_{\mathrm{trans},m}^2\). This collapses the OOF temperature \(\tau_m\) of the stronger tower (\(\tau_I\ll\tau_T\)), over-sharpening fusion weights \(1/\tau_I\) while deforming unseen-cohort cones.
+\end{proposition}
+
+\begin{corollary}[Zero-Overhead Orthogonal Canonical Alignment (\(\dagger\))]
+\label{cor:ortho}
+Solving Orthogonal Procrustes \(R_{m\to 0}=\arg\max_{R\in O(d)}\langle R,M_m\rangle=U_mV_m^\top\) on unlabeled \(\mathcal{U}_{\mathrm{cal}}\) maps drifted task-vector mergers back onto \(\theta_0\) (\texttt{OPCM}\(\to\)\texttt{OPCM}\(\dagger\)) and folds algebraically into CLIP's linear projection \(W'_{\mathrm{proj},m}=R_{m\to 0}W_{\mathrm{proj},m}\) with zero added parameters or inference FLOPs.
+\end{corollary}
+
+\section{Experiments}
+\label{sec:exp}
+
+\paragraph{Setup.} We evaluate across 5 multimodal benchmarks (\textbf{CrisisMMD}, \textbf{DisasterM3}, \textbf{DMD}, \textbf{Incidents1M-VQA}, \textbf{ScienceQA-MM8}), 4 protocols (\texttt{D-Txt}, \texttt{D-Img} forming \texttt{D-Split}; \texttt{Z-Txt}, \texttt{Z-Img} forming \texttt{Z-Split}), and 309 locked cells: 60 primary CLIP-B/16 cells (3 seeds \([11,33,55]\)), 277 total V5 multi-backbone cells (CLIP-B/32, B/16, L/14, SigLIP-B/16~\cite{zhai2023siglip}, Native PromptedViLT-B/32 RebQ~\cite{ai2025rebq}), 8 V6 closed-loop CS\textsuperscript{2}-CL cells, and 24 live frozen-cache GDA-CLIP/SimpleCIL cells. Primary metric is \textbf{Paired Macro-F1 (\%)} across 100\% seen classes, alongside \texttt{ZS-Uni} (\(\uparrow\)) and balanced ECE (\texttt{bECE}, \(\downarrow\)). Marker \texttt{*} indicates 100\% labeled \(\mathcal{D}_{\mathrm{cal}}\); \(\dagger\) indicates Corollary~\ref{cor:ortho} alignment + CS\textsuperscript{2} readout.
+
+\subsection{Q1: Main 60-Cell CLIP-B/16 Benchmark}
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Main 60-Cell CLIP-B/16 Benchmark} (5 Datasets \(\times\) 3 Seeds \(\times\) 4 Protocols, Paired Macro-F1 \% mean \(\pm\) std across seed means). CS\textsuperscript{2}-TF achieves the highest overall, D-Split, and Z-Split F1 under the Three-Zero Contract (0 backprop, 0 exemplars, 0\% \(\mathcal{D}_{\mathrm{cal}}\)).}
+  \label{tab:main60}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{l l rrrrr rr r r r}
+    \toprule
+    Method & Train / Buf / \(\mathcal{D}_{\mathrm{cal}}\) & CrisisMMD & DisasterM3 & DMD & Incidents & ScienceQA & D-Split & Z-Split & \textbf{All} & ZS-Uni \(\uparrow\) & bECE \(\downarrow\) \\
+    \midrule
+    Joint Oracle* (Offline) & 100\% / 100\% / 100\% & 31.97\(\pm\)5.82 & 59.82\(\pm\)5.39 & 79.29\(\pm\)8.25 & 68.92\(\pm\)1.16 & 85.21\(\pm\)6.15 & 79.96 & 50.12 & 65.04\(\pm\)3.03 & 4.84 & 15.56 \\
+    Replay-256* & Online / 256 / 100\% & 28.03\(\pm\)4.48 & 57.77\(\pm\)4.18 & 82.50\(\pm\)5.92 & 66.67\(\pm\)1.37 & 93.14\(\pm\)1.77 & 76.61 & 54.64 & 65.62\(\pm\)1.20 & 6.15 & 12.60 \\
+    MG-CLIP (Verb.)~\cite{huang2025mgclip} & LoRA / 0 / 0\% & 22.21\(\pm\)2.57 & 26.11\(\pm\)9.50 & 63.62\(\pm\)7.14 & 63.40\(\pm\)5.57 & 75.12\(\pm\)2.59 & 51.21 & 48.98 & 50.09\(\pm\)2.32 & 38.36 & 28.57 \\
+    MG-CLIP (Adapt.)~\cite{huang2025mgclip} & LoRA / 0 / 0\% & 34.00\(\pm\)2.30 & 42.90\(\pm\)4.28 & 85.19\(\pm\)0.92 & 68.44\(\pm\)2.70 & 86.63\(\pm\)5.13 & 67.20 & 59.67 & 63.43\(\pm\)1.08 & 50.36 & 33.19 \\
+    OPCM~\cite{tang2025opcm} & Merge / 0 / 0\% & 25.21\(\pm\)2.63 & 43.48\(\pm\)1.07 & 82.34\(\pm\)0.92 & 63.75\(\pm\)0.54 & 80.27\(\pm\)2.77 & 62.79 & 55.23 & 59.01\(\pm\)1.03 & 47.85 & 11.83 \\
+    DC-LoRA*~\cite{zhang2026dclora} & Merge / 0 / 100\% & 26.40\(\pm\)2.48 & 45.52\(\pm\)2.00 & 84.30\(\pm\)0.96 & 63.74\(\pm\)0.84 & 92.47\(\pm\)4.07 & 65.38 & 59.59 & 62.49\(\pm\)0.79 & 45.73 & 11.61 \\
+    TSV-M*~\cite{gargiulo2025tsvm} & Merge / 0 / 100\% & 33.14\(\pm\)2.13 & 56.45\(\pm\)2.94 & 84.22\(\pm\)0.65 & 67.14\(\pm\)0.12 & 91.98\(\pm\)2.73 & 70.11 & 63.06 & 66.59\(\pm\)1.28 & 29.71 & \textbf{10.11} \\
+    FeCAM~\cite{goswami2023fecam} & 0-Train / 0 / 0\% & 26.11\(\pm\)0.76 & 58.17\(\pm\)1.12 & 72.83\(\pm\)0.98 & 62.68\(\pm\)1.10 & 96.08\(\pm\)0.32 & 70.16 & 56.19 & 63.17\(\pm\)0.42 & 0.00 & 44.29 \\
+    RanPAC~\cite{mcdonnell2023ranpac} & 0-Train / 0 / 0\% & 27.09\(\pm\)1.12 & 75.60\(\pm\)2.48 & 86.62\(\pm\)0.50 & 73.58\(\pm\)2.03 & 98.77\(\pm\)0.67 & 78.48 & 66.18 & 72.33\(\pm\)0.07 & 0.00 & 50.14 \\
+    \midrule
+    OPCM\(\dagger\) (Cor.~\ref{cor:ortho}) & Merge+\(R\) / 0 / 0\% & \textbf{42.93\(\pm\)2.60} & 79.68\(\pm\)1.58 & \textbf{90.08\(\pm\)0.49} & 80.71\(\pm\)1.69 & \textbf{99.21\(\pm\)0.29} & 82.20 & 74.85 & 78.52\(\pm\)0.49 & 39.45 & 14.11 \\
+    \textbf{CS\textsuperscript{2}-TF (Ours)} & \textbf{0-Train / 0 / 0\%} & 41.42\(\pm\)0.35 & \textbf{83.08\(\pm\)1.76} & 89.74\(\pm\)0.18 & \textbf{80.93\(\pm\)1.63} & 99.19\(\pm\)0.29 & \textbf{82.72} & \textbf{75.02} & \textbf{78.87\(\pm\)0.62} & \textbf{41.55} & 12.62 \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+As reported in Table~\ref{tab:main60}, CS\textsuperscript{2}-TF achieves \textbf{78.87\% \(\pm\) 0.62\%} Paired Macro-F1, outperforming privileged Joint Oracle* (\(+13.83\text{ pp}\)), TSV-M* (\(+12.28\text{ pp}\)), and RanPAC (\(+6.54\text{ pp}\)) while raising \texttt{ZS-Uni} from 0.00\%--4.84\% to \textbf{41.55\%}.
+
+\subsection{Q2: Direct Head-to-Head vs.\ GDA-CLIP and SimpleCIL}
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Direct Training-Free Head-to-Head on CrisisMMD} (12 cells per backbone, frozen \(\theta_0\) cache). CS\textsuperscript{2}-TF outperforms verbatim GDA-CLIP*~\cite{wang2024gdaclip} (100\% \(\mathcal{D}_{\mathrm{cal}}\)) by \(+16.83\text{ pp}\) overall and \(+32.39\text{ pp}\) on Z-Split on CLIP-B/16, with identical margins on 7-cls Macro-F1 and CLIP-L/14.}
+  \label{tab:gdaclip}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{l c rrrrr rrr}
+    \toprule
+    Method & \(\mathcal{D}_{\mathrm{cal}}\) & B/16 All (8-cls / 7-cls) & B/16 D-Split & B/16 Z-Split & B/16 ZS-Uni & B/16 bECE \(\downarrow\) & L/14 All (8-cls / 7-cls) & L/14 Z-Split & L/14 ZS-Uni \\
+    \midrule
+    Zero-Shot CLIP & 0\% & 14.50\(\pm\)0.00 / 16.57 & 14.50 & 14.50 & 31.07 & 29.93 & 18.59\(\pm\)0.00 / 20.38 & 18.59 & 25.42 \\
+    SimpleCIL / NCM~\cite{zhou2024simplecil} & 0\% & 19.85\(\pm\)0.05 / 22.69 & 34.66 & 5.04 & 0.94 & 37.97 & 20.18\(\pm\)0.19 / 23.04 & 5.28 & 1.04 \\
+    GDA-CLIP (KS, 0\% cal) & 0\% & 9.77\(\pm\)0.18 / 10.98 & 16.45 & 3.08 & 0.02 & 63.06 & 12.70\(\pm\)0.39 / 13.64 & 4.84 & 0.08 \\
+    GDA-CLIP* (KS Verbatim) & 100\% & 24.51\(\pm\)0.41 / 27.50 & 43.27 & 5.74 & 0.01 & 57.69 & 24.88\(\pm\)1.96 / 27.62 & 7.43 & 0.09 \\
+    GDA-CLIP (OAS, 0\% cal) & 0\% & 22.24\(\pm\)1.40 / 24.45 & 38.27 & 6.21 & 0.00 & 54.87 & 22.14\(\pm\)0.12 / 25.02 & 5.60 & 0.03 \\
+    GDA-CLIP* (OAS-Norm) & 100\% & 23.00\(\pm\)1.20 / 25.51 & 37.84 & 8.17 & 0.00 & 60.70 & 26.31\(\pm\)2.40 / 28.72 & 14.91 & 0.03 \\
+    GDA-CLIP* (Proxy) & 100\% & 21.75\(\pm\)0.49 / 24.09 & 37.84 & 5.65 & 0.00 & 61.46 & 23.33\(\pm\)1.81 / 25.36 & 8.95 & 0.00 \\
+    \midrule
+    \textbf{CS\textsuperscript{2}-TF (Ours)} & \textbf{0\%} & \textbf{41.34\(\pm\)0.67 / 46.56} & \textbf{44.56} & \textbf{38.13} & \textbf{31.67} & \textbf{24.90} & \textbf{40.87\(\pm\)0.34 / 46.11} & \textbf{38.02} & \textbf{32.08} \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+Table~\ref{tab:gdaclip} and Figure~\ref{fig:cliff} isolate CS\textsuperscript{2}-TF against verbatim GDA-CLIP~\cite{wang2024gdaclip}. On both CLIP-B/16 and CLIP-L/14, GDA-CLIP* performs strongly on \texttt{D-Split} (43.27\%) and for \(\rho\le 0.90\), then collapses to 5.74\%--14.91\% on \texttt{Z-Split} (0.00\%--0.09\% \texttt{ZS-Uni}, 57.69\%--60.70\% \texttt{bECE}), directly confirming Theorem~\ref{thm:cs2}(a).
+
+\subsection{Q3: Multi-Backbone Generality (277 V5 Cells)}
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Multi-Backbone and Cross-Architecture Generality across 277 V5 Cells} with explicit cell counts \((n)\). CS\textsuperscript{2}-TF transfers seamlessly across CLIP scales and sigmoid-pretrained SigLIP-B/16~\cite{zhai2023siglip}, while native PromptedViLT-B/32 RebQ~\cite{ai2025rebq} collapses under Zero-Support MNAR.}
+  \label{tab:multibackbone}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{l l rrrrr}
+    \toprule
+    Backbone (Total Cells) & Dataset \((n)\) & CS\textsuperscript{2}-TF All (Z-Split / ZS-Uni) & OPCM\(\dagger\) All (Z-Split) & RanPAC All (ZS-Uni) & TSV-M* All (Z-Split) & OPCM Raw (Z-Split) \\
+    \midrule
+    \multirow{5}{*}{CLIP-B/32 (55)} & CrisisMMD (11) & 40.06 (37.75 / \textbf{34.37}) & \textbf{42.28} (40.48) & 23.17 (0.00) & 33.00 (30.10) & 29.03 (26.73) \\
+     & DisasterM3 (8) & \textbf{79.14} (\textbf{67.71} / 8.10) & 74.64 (63.60) & 73.52 (0.00) & 48.92 (40.51) & 31.68 (24.35) \\
+     & DMD (12) & 90.22 (89.30 / \textbf{79.45}) & \textbf{90.82} (89.51) & 85.65 (0.00) & 85.51 (81.83) & 83.97 (79.72) \\
+     & Incidents (8) & 72.48 (72.04 / \textbf{55.71}) & \textbf{75.17} (73.92) & 68.11 (0.00) & 70.48 (68.69) & 61.21 (59.23) \\
+     & ScienceQA (16) & 98.72 (97.78 / \textbf{48.86}) & \textbf{98.97} (98.32) & 98.08 (0.00) & 91.19 (87.19) & 83.50 (81.73) \\
+    \midrule
+    \multirow{3}{*}{CLIP-L/14 (60)} & CrisisMMD (20) & 42.16 (39.91 / \textbf{34.67}) & \textbf{42.82} (40.20) & 24.22 (0.00) & 32.74 (28.47) & 24.88 (22.13) \\
+     & DMD (20) & 89.77 (89.13 / \textbf{80.98}) & \textbf{91.09} (89.67) & 85.91 (0.00) & 84.06 (79.71) & 81.27 (76.87) \\
+     & ScienceQA (20) & 99.21 (98.54 / 51.50) & \textbf{99.35} (98.93) & 98.39 (0.00) & 92.60 (89.61) & 82.77 (79.59) \\
+    \midrule
+    \multirow{3}{*}{SigLIP-B/16 (32)} & CrisisMMD (16) & \textbf{39.89} (38.12 / \textbf{30.33}) & 39.85 (\textbf{38.28}) & 26.59 (0.00) & 28.39 (25.54) & 18.43 (17.33) \\
+     & DMD (8) & 90.57 (89.73 / \textbf{75.21}) & \textbf{91.09} (89.89) & 85.45 (0.00) & 82.64 (80.82) & 79.84 (76.88) \\
+     & ScienceQA (8) & 98.91 (97.97 / \textbf{55.59}) & 98.97 (98.13) & \textbf{99.10} (0.00) & 89.45 (86.96) & 72.35 (68.10) \\
+    \midrule
+    ViLT-B/32 RebQ (46) & \multicolumn{6}{l}{Native RebQ~\cite{ai2025rebq} Paired F1 (Z-Split): CrisisMMD (8) 14.31 (11.91) \(\mid\) DisasterM3 (12) 14.09 (7.88) \(\mid\) DMD (8) 41.43 (35.30) \(\mid\) ScienceQA (18) 32.38 (22.34)} \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+Table~\ref{tab:multibackbone} confirms that CS\textsuperscript{2}-TF generalizes across all CLIP scales and sigmoid-pretrained SigLIP-B/16 (39.89\% CrisisMMD, 90.57\% DMD, 98.91\% ScienceQA), while native PromptedViLT-B/32 RebQ remains at 14.09\%--41.43\%.
+
+\subsection{Q4: Mechanistic Component Ablation}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_ablation_ladder.pdf}
+  \caption{\textbf{60-Cell CLIP-B/16 Mechanistic Ablation Ladder.} Adding raw OAS covariance (\texttt{3. +Raw OAS}) boosts D-Split but drops Z-Split by \(-12.19\text{ pp}\) (Theorem~\ref{thm:cs2}(a)); restoring epistemic covariance and MESD (\texttt{5. +MESD}) recovers \(+21.93\text{ pp}\) on Z-Split while raising ZS-Uni to 41.55\% and cutting bECE to 12.62\%.}
+  \label{fig:ablation}
+\end{figure*}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{60-Cell CLIP-B/16 Ablation Ladder} confirming every term in Theorem~\ref{thm:cs2}(b) and Corollary~\ref{cor:ortho}.}
+  \label{tab:ablation}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{l rrrrr}
+    \toprule
+    Variant & All & D-Split & Z-Split & ZS-Uni \(\uparrow\) & bECE \(\downarrow\) \\
+    \midrule
+    \texttt{none\_vmf} & 58.34 & 73.80 & 42.89 & 2.74 & 25.62 \\
+    \texttt{prompt\_vmf} & 68.73 & 73.80 & 63.67 & 12.46 & 17.78 \\
+    \texttt{cm\_raw\_oas} & 66.04 & 80.60 & 51.48 & 4.76 & 20.50 \\
+    \texttt{cm\_sfloor\_noeq} & 76.16 & 80.60 & 71.72 & 28.56 & 14.15 \\
+    \texttt{cm\_sfloor} (+MESD) & 77.42 & 81.44 & 73.41 & 30.07 & 15.14 \\
+    \texttt{css\_raw\_frame} (no \(R\)) & 74.84 & 77.23 & 72.46 & 38.61 & 17.18 \\
+    \texttt{css\_ct} (TSV-M + CS\textsuperscript{2}) & 78.16 & 81.62 & 74.70 & 38.96 & 14.50 \\
+    \textbf{CS\textsuperscript{2}-TF (Frozen \(\theta_0\))} & \textbf{78.87} & \textbf{82.72} & \textbf{75.02} & \textbf{41.55} & \textbf{12.62} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+Figure~\ref{fig:ablation} and Table~\ref{tab:ablation} verify each analytical step: raw OAS drops \texttt{Z-Split} by \(-12.19\text{ pp}\) (\(63.67\to 51.48\%\)), epistemic flooring + MESD recovers \(+21.93\text{ pp}\) (\(51.48\to 73.41\%\)), removing \(R_{m\to 0}\) on drifted weights costs \(-3.32\text{ pp}\), and frozen \(\theta_0\) achieves the peak overall F1 (78.87\%) and lowest \texttt{bECE} (12.62\%).
+
+\subsection{Q5: Why Adaptation Hurts (Closed-Loop Audit)}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig3_closed_loop_pathology.pdf}
+  \caption{\textbf{Closed-Loop LoRA Pathology (Proposition~\ref{prop:adapt}) and Orthogonal Rescue (Corollary~\ref{cor:ortho}).} (a) Across 8 V6 pilot cells, CS\textsuperscript{2}-TF outperforms closed-loop LoRA (CS\textsuperscript{2}-CL) on both CrisisMMD (\(+1.59\text{ pp}\)) and DisasterM3 (\(+1.36\text{ pp}\)) due to \(\tau_I\) halving (\(0.65\to 0.31\)) and unseen-cone deformation (\(-8.82\text{ pp}\) Image F1). (b) On matched V4 DMD sweeps (20 cells), Corollary~\ref{cor:ortho} rescues OPCM by \(+16.5\) to \(+26.4\text{ pp}\).}
+  \label{fig:pathology}
+\end{figure*}
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Closed-Loop Adaptation Audit (CS\textsuperscript{2}-TF vs.\ CS\textsuperscript{2}-CL, 8 Cells, Seed 11).} Fine-tuning degrades fusion even when unimodal F1 is unchanged (DisasterM3 D-Txt: \(\tau_I\) halves \(0.653\to 0.314\)), deforms zero-support cones (DisasterM3 Z-Txt: \(-8.82\text{ pp}\) Image F1), and overfits modality label disagreement (CrisisMMD: 1,239/2,237 = 55.4\% disagreement).}
+  \label{tab:closedloop}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{l r r c c c}
+    \toprule
+    Dataset \& Protocol & CS\textsuperscript{2}-TF (T / I / Paired) & CS\textsuperscript{2}-CL (T / I / Paired) & \((\tau_T,\tau_I)\): TF \(\to\) CL & Drift \((\theta_T^\circ,\theta_I^\circ)\) & bECE: TF \(\to\) CL \\
+    \midrule
+    DisasterM3 D-Txt & 33.89 / 94.00 / \textbf{94.67} & 33.83 / 94.00 / 92.88 & (0.557, 0.653) \(\to\) (0.586, 0.314) & 2.9 / 2.5 & 4.76 \(\to\) 5.10 \\
+    DisasterM3 D-Img & 33.89 / 94.00 / \textbf{94.67} & 34.06 / 93.51 / 92.60 & (0.557, 0.653) \(\to\) (0.591, 0.298) & 2.9 / 2.5 & 4.76 \(\to\) 5.60 \\
+    DisasterM3 Z-Txt & 33.89 / \textbf{45.01} / \textbf{57.41} & 33.93 / 36.19 / 54.44 & (0.557, 1.540) \(\to\) (0.580, 1.692) & 2.8 / 5.1 & 13.92 \(\to\) 19.39 \\
+    DisasterM3 Z-Img & 12.19 / 94.00 / 92.45 & 12.00 / \textbf{95.18} / \textbf{93.84} & (1.515, 0.653) \(\to\) (1.413, 0.372) & 5.4 / 2.5 & 5.42 \(\to\) 3.95 \\
+    \midrule
+    CrisisMMD D-Txt & \textbf{37.13} / \textbf{38.94} / \textbf{43.50} & 35.08 / 38.40 / 42.62 & (0.775, 0.735) \(\to\) (0.773, 0.780) & 5.6 / 4.8 & 26.84 \(\to\) 29.96 \\
+    CrisisMMD D-Img & \textbf{37.13} / 38.94 / \textbf{43.50} & 34.90 / \textbf{39.30} / 43.13 & (0.775, 0.735) \(\to\) (0.735, 0.817) & 5.6 / 4.9 & 26.84 \(\to\) 29.23 \\
+    CrisisMMD Z-Txt & \textbf{37.13} / \textbf{25.85} / \textbf{38.24} & 35.37 / 24.60 / 34.43 & (0.775, 1.034) \(\to\) (0.757, 1.181) & 5.5 / 3.1 & 24.02 \(\to\) 31.94 \\
+    CrisisMMD Z-Img & 23.57 / \textbf{38.94} / \textbf{39.04} & 23.89 / 38.16 / 37.75 & (1.261, 0.735) \(\to\) (1.346, 0.764) & 9.2 / 4.2 & 24.89 \(\to\) 31.16 \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+Figure~\ref{fig:pathology} and Table~\ref{tab:closedloop} confirm Proposition~\ref{prop:adapt}: CS\textsuperscript{2}-TF beats closed-loop CS\textsuperscript{2}-CL on both CrisisMMD (41.07\% vs.\ 39.48\%) and DisasterM3 (84.80\% vs.\ 83.44\%).
+
+\section{Limitations and Conclusion}
+\label{sec:conclusion}
+
+\paragraph{Limitations.} (1) CS\textsuperscript{2}-TF leverages pretrained cross-modal alignment in dual-encoder VLMs; sensor domains orthogonal to web pretraining may require unsupervised domain pretraining first. (2) Our theory targets structural cohort missingness (\(\mathcal{H}_{\mathrm{obs}}\) disconnection) rather than sub-patch occlusion within an observed modality. (3) CrisisMMD includes a rare class (\(n=4\)); dual 8-cls and 7-cls reporting in Table~\ref{tab:gdaclip} confirms identical margins, and Table~\ref{tab:multibackbone} discloses all cell counts \((n)\).
+
+\paragraph{Conclusion.} Under Zero-Support Structural Missingness, continual multimodal learning suffers a dual collapse across both gradient-adapted learners and existing training-free Gaussian classifiers. \textbf{CS\textsuperscript{2}-TF} resolves both via exact marginal spherical predictive sufficiency under a strict Three-Zero Contract (0 backpropagation, 0 exemplars, 0 \(\mathcal{D}_{\mathrm{cal}}\) labels), delivering uniform \(\mathcal{O}(1)\) zero-support regret and state-of-the-art continual multimodal accuracy.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}

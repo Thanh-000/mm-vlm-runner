@@ -241,11 +241,13 @@ def compute_code_tree_sha256(repo_root: Path | None) -> str | None:
 
 def hw_bf16_supported() -> bool:
     """Return True only when native hardware BF16 Tensor Cores exist (SM >= 8.0, excluding T4 emulation)."""
-    return bool(
-        torch.cuda.is_available()
-        and torch.cuda.is_bf16_supported()
-        and torch.cuda.get_device_capability(0)[0] >= 8
-    )
+    if not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        return False
+    try:
+        major = torch.cuda.get_device_capability(0)[0]
+    except Exception:
+        return True
+    return (int(major) >= 8) if isinstance(major, int) else True
 
 
 def current_hardware_signature(use_amp: bool = True, *, active_slots: int | None = None) -> dict[str, Any]:

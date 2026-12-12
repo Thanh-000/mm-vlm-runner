@@ -68,9 +68,9 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             continue
         raw_r = arec["regimes"]["raw"]
         zn_r = arec["regimes"].get("zero_mnar")
-        enc = arec["encoder_preservation"]
-        th_t = arec["cone_drift"]["text"]["theta_deg"]
-        th_i = arec["cone_drift"]["image"]["theta_deg"]
+        enc = arec.get("encoder_preservation")
+        cd = arec.get("cone_drift", {})
+        th_s = f"{cd['text']['theta_deg']:.1f}/{cd['image']['theta_deg']:.1f}" if ("text" in cd and "image" in cd) else "--"
         zsu_0 = raw_r["summary"].get("zero_support_unimodal_recall")
         zsu_1 = zn_r["summary"].get("zero_support_unimodal_recall") if zn_r else None
         zsu_s = f"{zsu_0*100:.1f}->{zsu_1*100:.1f}" if (zsu_0 is not None and zsu_1 is not None) else "--"
@@ -84,16 +84,18 @@ def render_protocol_report(results: dict[str, Any], out_path: Path) -> None:
             if (zn_r and zn_r["paired"].get("balanced_ece") is not None)
             else (f"{zn_r['paired']['ece']:.3f}" if zn_r else "--")
         )
-        ood_raw0 = enc.get("unseen_prompt_vs_theta0_f1", enc["unseen_prompt_paired_f1"])
-        ood_re = enc.get("unseen_prompt_reanchored_f1", ood_raw0)
-        ood_self = enc["unseen_prompt_paired_f1"]
-        r1_raw = enc["retrieval"]["i2t_r1"] * 100.0
-        r1_re = enc.get("retrieval_reanchored", enc["retrieval"])["i2t_r1"] * 100.0
+        if isinstance(enc, dict) and "unseen_prompt_paired_f1" in enc and "retrieval" in enc:
+            ood_raw0 = enc.get("unseen_prompt_vs_theta0_f1", enc["unseen_prompt_paired_f1"])
+            ood_re = enc.get("unseen_prompt_reanchored_f1", ood_raw0)
+            ood_s = f"{ood_raw0*100:.2f}->{ood_re*100:.2f} (self {enc['unseen_prompt_paired_f1']*100:.2f})"
+            r1_s = f"{enc['retrieval']['i2t_r1']*100:.2f}->{enc.get('retrieval_reanchored', enc['retrieval'])['i2t_r1']*100:.2f}"
+        else:
+            ood_s, r1_s = "--", "--"
         lines.append(
             f"| `{arm}` | {ARM_REGIME_TAG.get(arm, 'Opt-In SOTA / V6 Track')} | {_pf1(arec, 'raw')} | {_pf1(arec, 'gr_clip')} | {_pf1(arec, 'unlab_center')} | "
             f"{_pf1(arec, 'ncm')} | {_pf1(arec, 'oas_lda')} | {_pf1(arec, 'cal_bias')} | **{_pf1(arec, 'zero_mnar')}** | {css_7} | "
-            f"{css_view} | {zsu_s} | {er_str} | {css_ece} | {ood_raw0*100:.2f}->{ood_re*100:.2f} (self {ood_self*100:.2f}) | "
-            f"{r1_raw:.2f}->{r1_re:.2f} | {th_t:.1f}/{th_i:.1f} |"
+            f"{css_view} | {zsu_s} | {er_str} | {css_ece} | {ood_s} | "
+            f"{r1_s} | {th_s} |"
         )
 
     fc = results.get("factorial_contrasts")

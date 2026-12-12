@@ -9,6 +9,7 @@ from mnarm.methods.author_analytic_cl import (
     fecam_shrink_cov,
 )
 from mnarm.methods.bayes_transport import SelfNormalizedBayesTransportHead
+from mnarm.methods.gda_clip_baseline import GDACLIPTower, MultimodalGDACLIPClassifier
 from mnarm.methods.l_mnar import (
     analyze_co_observation_graph,
     compute_multimodal_lmnar_loss,
@@ -48,8 +49,10 @@ from mnarm.methods.vlm_cl_sota import (
 __all__ = [
     "ALL_MERGE_METHODS",
     "FeCAMTower",
+    "GDACLIPTower",
     "IntraModalCosineClassifier",
     "MultimodalFeCAMClassifier",
+    "MultimodalGDACLIPClassifier",
     "MultimodalRanPACClassifier",
     "PALRLSClassifier",
     "PromptPool",
