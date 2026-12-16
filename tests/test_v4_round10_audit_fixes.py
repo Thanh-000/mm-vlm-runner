@@ -115,11 +115,9 @@ def test_r10_a1_a6_a7_a8_mirror_derived_split_and_provenance(tmp_path: Path) -> 
 
 def test_r10_a2_a3_a4_a5_a9_notebooks_atomic_tmp_lazy_vlm_and_hw_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A2, A3, A5: static checks on rebuilt notebooks + atomic temp suffix
-    c4_supp = _nb_cell("ICCV_FullMatrix_PartA_ColabWeb.ipynb", 4)
-    c4_sb = _nb_cell("ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb", 4)
+    c4_supp = _nb_cell("ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb", 4)
     assert "_inflight_dirs" in c4_supp and "_bg_ckpt_thr.join(timeout=60)" in c4_supp
     assert "(*dt[\"args\"][:8], True)" in c4_supp and "len(pending_groups) < max_slots" in c4_supp
-    assert "_inflight_dirs" in c4_sb and "(*done_t[\"args\"][:8], True)" in c4_sb and "n_total_jobs < max_slots" in c4_sb
     assert 'suffix=".tmp"' in inspect.getsource(write_json_atomic)
     write_json_atomic(tmp_path / "ok.json", {"a": 1})
     assert not list(tmp_path.glob("*.tmp"))
@@ -353,7 +351,7 @@ def test_r10_hf_gated_auth_and_drive_fallback(tmp_path: Path, monkeypatch: pytes
 
     # Generated Colab notebooks check mounted Drive folder, guard unlink to /content, and use tarfile filter="data"
     root = Path(__file__).resolve().parents[1]
-    for nb_name in ("ICCV_FullMatrix_PartA_ColabWeb.ipynb", "ICCV_FullMatrix_PartB_ColabWeb.ipynb", "ICCV_Supplementary_3Piece_ColabWeb.ipynb", "ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb"):
+    for nb_name in ("ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb", "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb", "ICCV_FullMatrix_V5_All_ColabWeb.ipynb"):
         nb_src = "\n".join("".join(c.get("source", [])) for c in json.loads((root / "colab" / nb_name).read_text(encoding="utf8"))["cells"])
         assert "mnarm_iccv_datasets" in nb_src
         assert 'arc.parent == Path("/content")' in nb_src or 'archive_path.parent == Path("/content")' in nb_src

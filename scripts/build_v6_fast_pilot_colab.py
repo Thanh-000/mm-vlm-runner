@@ -104,7 +104,7 @@ def build_v6_pilot_notebook(out_nb: Path = OUT_NB) -> Path:
             f"""
             #@title V6 Closed-Loop Fast-Pilot Configuration (Colab Free T4 Ready) {{ display-mode: "form" }}
             REPO_GIT_URL = {DEFAULT_GIT_URL!r}  # @param {{type:"string"}}
-            REPO_BRANCH = "feat/closed-loop-v6"  # @param {{type:"string"}}
+            REPO_BRANCH = "main"  # @param {{type:"string"}}
             PILOT_DATASETS = "disaster_m3,crisismmd"  # @param ["disaster_m3,crisismmd", "disaster_m3", "crisismmd", "disaster_m3,crisismmd,dmd,incidents_vqa,scienceqa_mm8"]
             SEEDS = "11"  # @param ["11", "11,33,55"]
             PROTOCOLS = "P4,P3,P2,P1"  # @param {{type:"string"}}
@@ -153,7 +153,7 @@ def build_v6_pilot_notebook(out_nb: Path = OUT_NB) -> Path:
                     print(f"[DRIVE VERIFIED] Per-protocol checkpoints -> {_gd}", flush=True)
 
             git_url = str(REPO_GIT_URL).strip() or os.environ.get("MNARM_REPO_URL", "").strip()
-            git_branch = str(REPO_BRANCH).strip() or "feat/closed-loop-v6"
+            git_branch = str(REPO_BRANCH).strip() or "main"
             gh_tok = os.environ.get("GH_TOKEN", "").strip()
             if not gh_tok:
                 try:

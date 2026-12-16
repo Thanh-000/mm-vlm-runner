@@ -254,8 +254,8 @@ def test_part_a_and_part_b_cell4_dry_run_executes_cleanly(tmp_path: Path) -> Non
             return 0
 
     for nb_name, seed_over, exp_sweep in (
-        ("ICCV_FullMatrix_PartA_ColabWeb.ipynb", "11", True),
-        ("ICCV_FullMatrix_PartB_ColabWeb.ipynb", "33", False),
+        ("ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb", "11", True),
+        ("ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb", "33", False),
     ):
         nb = json.loads((repo_root / "colab" / nb_name).read_text(encoding="utf8"))
         c1, c4 = "".join(nb["cells"][1]["source"]), "".join(nb["cells"][4]["source"])
@@ -272,6 +272,7 @@ def test_part_a_and_part_b_cell4_dry_run_executes_cleanly(tmp_path: Path) -> Non
         ns["SEEDS"] = seed_over
         ns["SHARD_SPLIT"] = "1/1"
         ns["RUN_MNAR_SWEEP"] = exp_sweep
+        ns["RUN_REBQ_VILT"] = False
         ns["SAVE_CHECKPOINT_TO_GDRIVE"] = False
         ns["AUTO_DOWNLOAD"] = False
         c4_safe = c4.replace('Path("/content/', f'Path(r"{td_sub.as_posix()}/').replace('Path(f"/content/', f'Path(f"{td_sub.as_posix()}/')
@@ -291,7 +292,7 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
     from unittest.mock import MagicMock, patch
 
     repo_root = Path(__file__).resolve().parents[1]
-    nb = json.loads((repo_root / "colab" / "ICCV_FullMatrix_PartB_ColabWeb.ipynb").read_text(encoding="utf8"))
+    nb = json.loads((repo_root / "colab" / "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb").read_text(encoding="utf8"))
     c1, c4 = "".join(nb["cells"][1]["source"]), "".join(nb["cells"][4]["source"])
     fake_prop = MagicMock()
     fake_prop.total_memory = 95 * (1024 ** 3)
@@ -308,7 +309,7 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
             with lock:
                 attempts[key] = attempts.get(key, 0) + 1
                 cnt = attempts[key]
-            is_target = (cfg_name == "iccv_crisismmd_clip_l14.yaml") and (proto == "P4")
+            is_target = (cfg_name == "iccv_crisismmd_clip_l14_v5.yaml") and (proto == "P4")
             if is_target and cnt == 1:
                 self._rc = 1
                 self.stdout = iter(["torch.OutOfMemoryError: CUDA out of memory.\n"])
@@ -332,18 +333,19 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
     ns["SEEDS"] = "33"
     ns["SHARD_SPLIT"] = "1/1"
     ns["RUN_MNAR_SWEEP"] = False
+    ns["RUN_REBQ_VILT"] = False
     ns["SAVE_CHECKPOINT_TO_GDRIVE"] = False
     ns["AUTO_DOWNLOAD"] = False
     c4_safe = c4.replace('Path("/content/', f'Path(r"{td_sub.as_posix()}/').replace('Path(f"/content/', f'Path(f"{td_sub.as_posix()}/')
     with patch("torch.cuda.get_device_properties", return_value=fake_prop), patch("torch.cuda.get_device_name", return_value="Mock G4"), patch("subprocess.Popen", side_effect=_FakeOOMOnceProc), patch("IPython.display.display"):
         exec(compile(c4_safe, "part_b:cell_4", "exec"), ns)
-    assert attempts[("iccv_crisismmd_clip_l14.yaml", "P4")] >= 2
+    assert attempts[("iccv_crisismmd_clip_l14_v5.yaml", "P4")] >= 2
     assert len(ns["tasks"]) == 20 and sum(len(t["args"][5]) for t in ns["tasks"]) == 80
 
-    # Also verify default 5-seed + sweep Part A (1/2) & Part B (2/2) partition all 110 groups / 420 protocol cells with 0 overlap
+    # Also verify default 5-seed + sweep Part A (1/2) & Part B (2/2) partition all 140 groups / 530 protocol cells with 0 overlap
     part_tasks: dict[str, set[str]] = {}
     part_cells: dict[str, int] = {}
-    for nb_name in ("ICCV_FullMatrix_PartA_ColabWeb.ipynb", "ICCV_FullMatrix_PartB_ColabWeb.ipynb"):
+    for nb_name in ("ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb", "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb"):
         nb_p = json.loads((repo_root / "colab" / nb_name).read_text(encoding="utf8"))
         c1_p, c4_p = "".join(nb_p["cells"][1]["source"]), "".join(nb_p["cells"][4]["source"])
         td_p = tmp_path / ("sh_" + nb_name.split(".")[0])
@@ -360,6 +362,6 @@ def test_vram_queue_oom_auto_retry_and_calibrated_vram(tmp_path: Path) -> None:
             exec(compile(c4_p_safe, f"{nb_name}:cell_4", "exec"), ns_p)
         part_tasks[nb_name] = {t["args"][0] for t in ns_p["tasks"]}
         part_cells[nb_name] = sum(len(t["args"][5]) for t in ns_p["tasks"])
-    ta, tb = part_tasks["ICCV_FullMatrix_PartA_ColabWeb.ipynb"], part_tasks["ICCV_FullMatrix_PartB_ColabWeb.ipynb"]
-    assert len(ta) == 55 and len(tb) == 55 and not (ta & tb) and len(ta | tb) == 110
-    assert part_cells["ICCV_FullMatrix_PartA_ColabWeb.ipynb"] == 210 and part_cells["ICCV_FullMatrix_PartB_ColabWeb.ipynb"] == 210
+    ta, tb = part_tasks["ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb"], part_tasks["ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb"]
+    assert len(ta) == 70 and len(tb) == 70 and not (ta & tb) and len(ta | tb) == 140
+    assert part_cells["ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb"] + part_cells["ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb"] == 530

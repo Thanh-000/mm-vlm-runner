@@ -9,9 +9,6 @@ import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT_NB_ALL = ROOT / "colab" / "ICCV_Supplementary_3Piece_ColabWeb.ipynb"
-OUT_NB_PART_A = ROOT / "colab" / "ICCV_FullMatrix_PartA_ColabWeb.ipynb"
-OUT_NB_PART_B = ROOT / "colab" / "ICCV_FullMatrix_PartB_ColabWeb.ipynb"
 OUT_NB_V5_ALL = ROOT / "colab" / "ICCV_FullMatrix_V5_All_ColabWeb.ipynb"
 OUT_NB_V5_PART_A = ROOT / "colab" / "ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb"
 OUT_NB_V5_PART_B = ROOT / "colab" / "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb"
@@ -1086,12 +1083,9 @@ def _build_notebook(
 
 
 def build() -> None:
-    _build_notebook(OUT_NB_PART_A, part_tag="PART_A", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: 5 Seeds + Sweep (210 cells)", default_branch="main", default_recipe="v4", default_rebq=False, default_save_gdrive=True)
-    _build_notebook(OUT_NB_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: 5 Seeds + Sweep (210 cells)", default_branch="main", default_recipe="v4", default_rebq=False, default_save_gdrive=True)
-    _build_notebook(OUT_NB_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Full 5-Seed + Sweep Matrix (420 cells)", default_branch="main", default_recipe="v4", default_rebq=False, default_save_gdrive=True)
-    _build_notebook(OUT_NB_V5_PART_A, part_tag="PART_A", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: v5 Full Matrix + Native RebQ (266 cells)", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
-    _build_notebook(OUT_NB_V5_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: v5 Full Matrix + Native RebQ (264 cells) + Auto-Chain Part A Tail", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True, default_chain_part_a=True)
-    _build_notebook(OUT_NB_V5_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Complete v5 Full Matrix + Native RebQ (530 cells)", default_branch="feat/author-parity-v5", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
+    _build_notebook(OUT_NB_V5_PART_A, part_tag="PART_A", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/2", subtitle="Balanced Shard 1/2: v5 Full Matrix + Native RebQ (266 cells)", default_branch="main", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
+    _build_notebook(OUT_NB_V5_PART_B, part_tag="PART_B", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="2/2", subtitle="Balanced Shard 2/2: v5 Full Matrix + Native RebQ (264 cells) + Auto-Chain Part A Tail", default_branch="main", default_recipe="v5", default_rebq=True, default_save_gdrive=True, default_chain_part_a=True)
+    _build_notebook(OUT_NB_V5_ALL, part_tag="ALL", default_seeds="11,22,33,44,55", default_sweep=True, default_shard="1/1", subtitle="Complete v5 Full Matrix + Native RebQ (530 cells)", default_branch="main", default_recipe="v5", default_rebq=True, default_save_gdrive=True)
 
 
 if __name__ == "__main__":

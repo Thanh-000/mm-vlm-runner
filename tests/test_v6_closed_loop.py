@@ -363,7 +363,7 @@ def test_v6_configs_and_fast_pilot_notebook() -> None:
     nb = json.loads(raw)
     c1 = "".join(nb["cells"][1]["source"])
     c4 = "".join(nb["cells"][4]["source"])
-    assert 'REPO_BRANCH = "feat/closed-loop-v6"' in c1
+    assert 'REPO_BRANCH = "main"' in c1
     assert "COLAB_FREE_TURBO = True" in c1
     assert "V5_REF_B16" in c4 and "per-protocol checkpoint" in c4
     for idx, cell in enumerate(nb["cells"]):

@@ -26,17 +26,15 @@ from tests.test_v4_hygiene_and_controls import _DummyVLMForV4
 def test_notebooks_default_dev_only_and_no_test_image_unlink() -> None:
     repo = Path(__file__).resolve().parents[1]
     for nb_name in (
-        "ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb",
-        "ICCV_FullMatrix_PartA_ColabWeb.ipynb",
-        "ICCV_FullMatrix_PartB_ColabWeb.ipynb",
-        "ICCV_Supplementary_3Piece_ColabWeb.ipynb",
+        "ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb",
+        "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb",
+        "ICCV_FullMatrix_V5_All_ColabWeb.ipynb",
     ):
         nb = json.loads((repo / "colab" / nb_name).read_text(encoding="utf8"))
         c1 = "".join(nb["cells"][1]["source"])
         assert "CONFIRM_FREEZE_TEST = False" in c1, f"{nb_name} must default CONFIRM_FREEZE_TEST = False"
-    same_nb = json.loads((repo / "colab" / "ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb").read_text(encoding="utf8"))
-    c3 = "".join(same_nb["cells"][3]["source"])
-    assert ".unlink()" not in c3 or "test_only" not in c3
+        c3 = "".join(nb["cells"][3]["source"])
+        assert ".unlink()" not in c3 or "test_only" not in c3
 
 
 def test_edited_lock_and_interrupted_run_resume_attacks_blocked(tmp_path: Path) -> None:

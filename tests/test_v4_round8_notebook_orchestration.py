@@ -13,19 +13,18 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COLAB_DIR = REPO_ROOT / "colab"
 
-ALL_SIX_NOTEBOOKS = (
-    "ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb",
-    "ICCV_FullMatrix_PartA_ColabWeb.ipynb",
-    "ICCV_FullMatrix_PartB_ColabWeb.ipynb",
-    "ICCV_Supplementary_3Piece_ColabWeb.ipynb",
-    "Pilot_F1_ZeroMNAR_ColabWeb.ipynb",
+ALL_ACTIVE_NOTEBOOKS = (
+    "ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb",
+    "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb",
+    "ICCV_FullMatrix_V5_All_ColabWeb.ipynb",
+    "ICCV_V6_ClosedLoop_FastPilot_ColabWeb.ipynb",
     "Stage_Disaster_Datasets_To_Drive.ipynb",
 )
 
 SUPP_NOTEBOOKS = (
-    "ICCV_FullMatrix_PartA_ColabWeb.ipynb",
-    "ICCV_FullMatrix_PartB_ColabWeb.ipynb",
-    "ICCV_Supplementary_3Piece_ColabWeb.ipynb",
+    "ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb",
+    "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb",
+    "ICCV_FullMatrix_V5_All_ColabWeb.ipynb",
 )
 
 
@@ -34,8 +33,8 @@ def _cell_src(nb_name: str, idx: int) -> str:
     return "".join(nb["cells"][idx]["source"])
 
 
-def test_all_six_notebooks_ast_compile_and_zero_dollar() -> None:
-    for nb_name in ALL_SIX_NOTEBOOKS:
+def test_all_active_notebooks_ast_compile_and_zero_dollar() -> None:
+    for nb_name in ALL_ACTIVE_NOTEBOOKS:
         raw = (COLAB_DIR / nb_name).read_text(encoding="utf8")
         assert "$" not in raw, f"Forbidden dollar character in {nb_name}"
         nb = json.loads(raw)
@@ -47,38 +46,6 @@ def test_all_six_notebooks_ast_compile_and_zero_dollar() -> None:
                     ast.parse(src)
                     compile(src, f"{nb_name}:cell_{idx}", "exec")
                     assert not caught, f"SyntaxWarning in {nb_name} cell {idx}: {caught[0].message}"
-
-
-def test_pilot_f1_notebook_uses_git_and_preserves_test_images() -> None:
-    assert not (COLAB_DIR / "mnarm_pilot_f1_code.zip").exists()
-    c1 = _cell_src("Pilot_F1_ZeroMNAR_ColabWeb.ipynb", 1)
-    c2 = _cell_src("Pilot_F1_ZeroMNAR_ColabWeb.ipynb", 2)
-    c3 = _cell_src("Pilot_F1_ZeroMNAR_ColabWeb.ipynb", 3)
-    c4 = _cell_src("Pilot_F1_ZeroMNAR_ColabWeb.ipynb", 4)
-
-    assert "REPO_GIT_URL" in c1 and "REPO_BRANCH" in c1
-    assert "CODE_B64" not in c2
-    assert '"git", "clone"' in c2
-    assert '"remote", "set-url", "origin", git_url' in c2
-    assert "matplotlib" in c2 and "pyarrow" in c2
-    assert "tp.unlink()" not in c3
-    assert "allow_test=False" in c3
-    assert "except ImportError:" in c3 and "colab_files = None" in c3
-    assert "AUTO_DOWNLOAD and colab_files is not None" in c4
-
-
-def test_same_bank_notebook_checkpoint_and_git_hygiene() -> None:
-    c1 = _cell_src("ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb", 1)
-    c2 = _cell_src("ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb", 2)
-    c3 = _cell_src("ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb", 3)
-    c4 = _cell_src("ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb", 4)
-
-    assert "SAVE_CHECKPOINT_TO_GDRIVE = False" in c1
-    assert '"remote", "set-url", "origin", git_url' in c2
-    assert 'Path("/content/crisismmd_datasplit_all.zip")' in c3
-    assert "Missing CrisisMMD splits.zip" in c3
-    assert "restore_checkpoint_zips_safe" in c4
-    assert "DRIVE_CKPT" in c4 and "ICCV_SAME_BANK_CHECKPOINT_LATEST.zip" in c4
 
 
 def test_supplementary_notebooks_static_safety_invariants() -> None:
@@ -103,7 +70,7 @@ def test_supplementary_notebooks_static_safety_invariants() -> None:
 
 
 def test_supplementary_cell4_runtime_behaviors(tmp_path: Path) -> None:
-    nb_name = "ICCV_FullMatrix_PartA_ColabWeb.ipynb"
+    nb_name = "ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb"
     c1, c4 = _cell_src(nb_name, 1), _cell_src(nb_name, 4)
     fake_prop = MagicMock()
     fake_prop.total_memory = 80 * (1024 ** 3)
@@ -144,6 +111,7 @@ def test_supplementary_cell4_runtime_behaviors(tmp_path: Path) -> None:
         "RUN_CLIP_B16": True,
         "RUN_CLIP_L14": False,
         "RUN_SIGLIP_B16": False,
+        "RUN_REBQ_VILT": False,
         "SAVE_CHECKPOINT_TO_GDRIVE": False,
         "AUTO_DOWNLOAD": False,
     })
@@ -185,6 +153,7 @@ def test_supplementary_cell4_runtime_behaviors(tmp_path: Path) -> None:
         "RUN_CLIP_B16": False,
         "RUN_CLIP_L14": False,
         "RUN_SIGLIP_B16": True,
+        "RUN_REBQ_VILT": False,
         "SAVE_CHECKPOINT_TO_GDRIVE": False,
         "AUTO_DOWNLOAD": False,
     })

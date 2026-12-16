@@ -54,13 +54,11 @@ def _write_rgb(p: Path, rgb: tuple[int, int, int]) -> None:
 
 def test_r9_h1_h2_m6_shard_invariance_hardware_provenance_and_fp16_guard() -> None:
     # H1: Notebook shard partition is VRAM-independent (0 overlap, 0 missing across >=36 and <36 GiB)
-    nb = json.loads(Path("colab/ICCV_Supplementary_3Piece_ColabWeb.ipynb").read_text(encoding="utf8"))
+    nb = json.loads(Path("colab/ICCV_FullMatrix_V5_All_ColabWeb.ipynb").read_text(encoding="utf8"))
     c4 = "".join(nb["cells"][4]["source"])
     assert "shard_w_tbl" in c4 and "_shard_sort_key" in c4
     assert "--text-source-mode" in c4
-    nb_sb = json.loads(Path("colab/ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb").read_text(encoding="utf8"))
-    assert "TEXT_SOURCE_MODE" in "".join(nb_sb["cells"][1]["source"])
-    assert "--text-source-mode" in "".join(nb_sb["cells"][4]["source"])
+    assert "TEXT_SOURCE_MODE" in "".join(nb["cells"][1]["source"])
 
     # H2 & M6: build_run_lock captures hardware/precision fields; comparison_mismatches detects drift; class_order_seed None==11
     cfg_none = {"dataset": "dmd", "protocol": "P4", "backbone": "clip_b16", "seed": 11, "split_seed": 11, "class_order_seed": None, "use_amp": True}

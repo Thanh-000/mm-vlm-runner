@@ -1,6 +1,6 @@
 PYTHON ?= python
 
-.PHONY: install test anonymity-check build-colab pilot-clip pilot-siglip
+.PHONY: install test anonymity-check build-colab figures
 
 install:
 	$(PYTHON) -m pip install --no-build-isolation --no-deps -e .
@@ -12,10 +12,8 @@ anonymity-check:
 	$(PYTHON) -m pytest -v tests/test_anonymity_and_clean_code.py
 
 build-colab:
-	$(PYTHON) scripts/build_pilot_f1_colab.py
+	$(PYTHON) scripts/build_iccv_supplementary_colab.py
+	$(PYTHON) scripts/build_v6_fast_pilot_colab.py
 
-pilot-clip:
-	$(PYTHON) -m mnarm.runners.pilot_f1 --config configs/pilot_f1_clip_p4.yaml
-
-pilot-siglip:
-	$(PYTHON) -m mnarm.runners.pilot_f1 --config configs/pilot_f1_siglip_p4.yaml
+figures:
+	$(PYTHON) scripts/generate_iccv_paper_figures.py --pdf-dir paper_iccv/figures
