@@ -15,7 +15,7 @@ OUT_NB_PART_B = ROOT / "colab" / "ICCV_FullMatrix_PartB_ColabWeb.ipynb"
 OUT_NB_V5_ALL = ROOT / "colab" / "ICCV_FullMatrix_V5_All_ColabWeb.ipynb"
 OUT_NB_V5_PART_A = ROOT / "colab" / "ICCV_FullMatrix_V5_PartA_ColabWeb.ipynb"
 OUT_NB_V5_PART_B = ROOT / "colab" / "ICCV_FullMatrix_V5_PartB_ColabWeb.ipynb"
-DEFAULT_GIT_URL = "https://github.com/Thanh-000/mm-vlm-runner.git"
+DEFAULT_GIT_URL = ""
 
 
 def _cell(src: str, kind: str = "code", cid: str = "") -> dict:
@@ -92,10 +92,10 @@ def _build_notebook(
             RESUME_COMPLETED = True  # @param {{type:"boolean"}}
             SAVE_CHECKPOINT_TO_GDRIVE = {default_save_gdrive!r}  # @param {{type:"boolean"}}
             GDRIVE_CKPT_DIR = "MNARM_ICCV_v5_Ckpt"  # @param {{type:"string"}}
-            CRISISMMA_TAR_URL = "https://drive.google.com/uc?id=1wOJzIezlrH-o2LmWHtcxv8KdAKL6a7K6&export=download"  # @param {{type:"string"}}
-            DMD_ARCHIVE_URL = "https://drive.google.com/uc?id=1_1Bn0dHKqZ7sk4r2mVcShoQlvgZXcPL0&export=download"  # @param {{type:"string"}}
-            INCIDENTS_VQA_ARCHIVE_URL = "https://drive.google.com/uc?id=1WUMyBQ68cMkhW3ONCzvPl2W1KpV1QPO5&export=download"  # @param {{type:"string"}}
-            DISASTER_M3_ARCHIVE_URL = "https://drive.google.com/uc?id=1oknnyMNKCXXK3tTrVVD4M7XAx3VzLmiO&export=download"  # @param {{type:"string"}}
+            CRISISMMA_TAR_URL = ""  # @param {{type:"string"}}
+            DMD_ARCHIVE_URL = ""  # @param {{type:"string"}}
+            INCIDENTS_VQA_ARCHIVE_URL = ""  # @param {{type:"string"}}
+            DISASTER_M3_ARCHIVE_URL = ""  # @param {{type:"string"}}
             AUTO_DOWNLOAD = True  # @param {{type:"boolean"}}
             """,
             cid="supp-cell-1",
@@ -146,7 +146,7 @@ def _build_notebook(
                     _probe_f.write_text("verified\\n", encoding="utf8")
                     print(f"[DRIVE VERIFIED] Write-tested OK -> {_probe_f} (100% safe for overnight background execution!)", flush=True)
 
-            git_url = str(REPO_GIT_URL).strip()
+            git_url = str(REPO_GIT_URL).strip() or os.environ.get("MNARM_REPO_URL", "").strip()
             git_branch = str(REPO_BRANCH).strip() or "main"
             gh_tok = os.environ.get("GH_TOKEN", "").strip()
             if not gh_tok:

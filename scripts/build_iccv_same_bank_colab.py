@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT_NB = ROOT / "colab" / "ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb"
 ASSETS_XZ = ROOT / "assets" / "crisismmd_contracts_json.tar.xz"
-DEFAULT_GIT_URL = "https://github.com/Thanh-000/mm-vlm-runner.git"
+DEFAULT_GIT_URL = ""
 
 CRISISMMA_HF_REV = "10a5626ba112ab9c50369c473a2062bcf205d708"
 
@@ -74,10 +74,10 @@ def build() -> None:
             RESUME_COMPLETED = True  # @param {{type:"boolean"}}
             SAVE_CHECKPOINT_TO_GDRIVE = False  # @param {{type:"boolean"}}
             A2Z_INPUTS_URL = ""  # @param {{type:"string"}}
-            CRISISMMA_TAR_URL = "https://drive.google.com/uc?id=1wOJzIezlrH-o2LmWHtcxv8KdAKL6a7K6&export=download"  # @param {{type:"string"}}
-            DMD_ARCHIVE_URL = "https://drive.google.com/uc?id=1_1Bn0dHKqZ7sk4r2mVcShoQlvgZXcPL0&export=download"  # @param {{type:"string"}}
-            INCIDENTS_VQA_ARCHIVE_URL = "https://drive.google.com/uc?id=1WUMyBQ68cMkhW3ONCzvPl2W1KpV1QPO5&export=download"  # @param {{type:"string"}}
-            DISASTER_M3_ARCHIVE_URL = "https://drive.google.com/uc?id=1oknnyMNKCXXK3tTrVVD4M7XAx3VzLmiO&export=download"  # @param {{type:"string"}}
+            CRISISMMA_TAR_URL = ""  # @param {{type:"string"}}
+            DMD_ARCHIVE_URL = ""  # @param {{type:"string"}}
+            INCIDENTS_VQA_ARCHIVE_URL = ""  # @param {{type:"string"}}
+            DISASTER_M3_ARCHIVE_URL = ""  # @param {{type:"string"}}
             AUTO_DOWNLOAD = True  # @param {{type:"boolean"}}
             """,
             cid="iccv-cell-1",
@@ -102,7 +102,7 @@ def build() -> None:
             for d in (WS, DATA_ROOT, IMG_DIR):
                 d.mkdir(parents=True, exist_ok=True)
 
-            git_url = str(REPO_GIT_URL).strip()
+            git_url = str(REPO_GIT_URL).strip() or os.environ.get("MNARM_REPO_URL", "").strip()
             git_branch = str(REPO_BRANCH).strip() or "main"
             gh_tok = os.environ.get("GH_TOKEN", "").strip()
             if not gh_tok:

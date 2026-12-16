@@ -284,13 +284,13 @@ class GramFisherConsolidator:
             return {}
         out: dict[str, torch.Tensor] = {}
         active_by_tw: dict[str, list[tuple[int, dict[str, Any]]]] = {"text": [], "image": []}
-        sample_key_by_tw = {tw: next((q for _, (btw, q, _) in self.blocks.items() if btw == tw), None) for tw in ("text", "image")}
+        tw_keys = {tw: [pk for _, (btw, qn, vn) in self.blocks.items() if btw == tw for pk in (qn, vn)] for tw in ("text", "image")}
         for idx, ent in enumerate(self.stages_info):
             if idx >= len(deltas):
                 break
             for tw in ("text", "image"):
-                sk = sample_key_by_tw[tw]
-                if ent["gamma"][tw] <= 0.0 or sk is None or sk not in deltas[idx] or float(deltas[idx][sk].float().norm().item()) <= 1e-10:
+                max_norm = max((float(deltas[idx][k].float().norm().item()) for k in tw_keys[tw] if k in deltas[idx]), default=0.0)
+                if ent["gamma"][tw] <= 0.0 or max_norm <= 1e-10:
                     continue
                 if ent["is_completion"] and active_by_tw[tw]:
                     active_by_tw[tw][-1] = (idx, ent)

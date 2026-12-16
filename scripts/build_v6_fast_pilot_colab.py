@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_NB = ROOT / "colab" / "ICCV_V6_ClosedLoop_FastPilot_ColabWeb.ipynb"
-DEFAULT_GIT_URL = "https://github.com/Thanh-000/mm-vlm-runner.git"
+DEFAULT_GIT_URL = ""
 
 # Verified 60-cell V5 (commit de16d90) CLIP-B/16 Paired Macro-F1 (%) reference ledger for Colab Free Turbo mode.
 V5_REF_B16: dict[str, dict[str, float]] = {
@@ -112,10 +112,10 @@ def build_v6_pilot_notebook(out_nb: Path = OUT_NB) -> Path:
             RESUME_COMPLETED = True  # @param {{type:"boolean"}}
             SAVE_CHECKPOINT_TO_GDRIVE = True  # @param {{type:"boolean"}}
             GDRIVE_CKPT_DIR = "MNARM_ICCV_v6_Pilot"  # @param {{type:"string"}}
-            CRISISMMA_TAR_URL = "https://drive.google.com/uc?id=1wOJzIezlrH-o2LmWHtcxv8KdAKL6a7K6&export=download"  # @param {{type:"string"}}
-            DMD_ARCHIVE_URL = "https://drive.google.com/uc?id=1_1Bn0dHKqZ7sk4r2mVcShoQlvgZXcPL0&export=download"  # @param {{type:"string"}}
-            INCIDENTS_VQA_ARCHIVE_URL = "https://drive.google.com/uc?id=1WUMyBQ68cMkhW3ONCzvPl2W1KpV1QPO5&export=download"  # @param {{type:"string"}}
-            DISASTER_M3_ARCHIVE_URL = "https://drive.google.com/uc?id=1oknnyMNKCXXK3tTrVVD4M7XAx3VzLmiO&export=download"  # @param {{type:"string"}}
+            CRISISMMA_TAR_URL = ""  # @param {{type:"string"}}
+            DMD_ARCHIVE_URL = ""  # @param {{type:"string"}}
+            INCIDENTS_VQA_ARCHIVE_URL = ""  # @param {{type:"string"}}
+            DISASTER_M3_ARCHIVE_URL = ""  # @param {{type:"string"}}
             AUTO_DOWNLOAD = True  # @param {{type:"boolean"}}
             """,
             cid="v6-cell-1",
@@ -152,7 +152,7 @@ def build_v6_pilot_notebook(out_nb: Path = OUT_NB) -> Path:
                     (_gd / "DRIVE_MOUNT_VERIFIED_V6.txt").write_text("ok\\n", encoding="utf8")
                     print(f"[DRIVE VERIFIED] Per-protocol checkpoints -> {_gd}", flush=True)
 
-            git_url = str(REPO_GIT_URL).strip()
+            git_url = str(REPO_GIT_URL).strip() or os.environ.get("MNARM_REPO_URL", "").strip()
             git_branch = str(REPO_BRANCH).strip() or "feat/closed-loop-v6"
             gh_tok = os.environ.get("GH_TOKEN", "").strip()
             if not gh_tok:

@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_NB = ROOT / "colab" / "Pilot_F1_ZeroMNAR_ColabWeb.ipynb"
-DEFAULT_GIT_URL = "https://github.com/Thanh-000/mm-vlm-runner.git"
+DEFAULT_GIT_URL = ""
 
 CRISISMMA_HF_REV = "10a5626ba112ab9c50369c473a2062bcf205d708"
 
@@ -75,7 +75,7 @@ def build() -> None:
             for d in (WS, OUT_DIR, IMG_DIR):
                 d.mkdir(parents=True, exist_ok=True)
 
-            git_url = str(REPO_GIT_URL).strip()
+            git_url = str(REPO_GIT_URL).strip() or os.environ.get("MNARM_REPO_URL", "").strip()
             git_branch = str(REPO_BRANCH).strip() or "main"
             gh_tok = os.environ.get("GH_TOKEN", "").strip()
             if not gh_tok:

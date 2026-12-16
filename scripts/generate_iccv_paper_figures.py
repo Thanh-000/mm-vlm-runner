@@ -58,19 +58,19 @@ def plot_fig1_positivity_cliff(pdf_dir: Path, png_dir: Path | None) -> None:
     rhos = [0.00, 0.25, 0.50, 0.75, 0.90, 1.00]
     data = {
         "(a) CLIP-B/16 (CrisisMMD, Seed 11, Z-Split)": {
-            "CS²-TF (Ours, 0% D_cal)": [43.61, 43.17, 42.53, 42.20, 40.17, 38.63],
+            "CS²-TF (Ours, 0% D_cal)": [43.53, 43.17, 42.57, 42.20, 40.31, 38.64],
             "GDA-CLIP* (KS, 100% D_cal)": [42.00, 42.41, 43.07, 40.72, 42.28, 6.08],
             "GDA-CLIP* (OAS, 100% D_cal)": [38.52, 38.32, 40.27, 38.24, 37.91, 4.84],
             "SimpleCIL / NCM (0% D_cal)": [34.73, 34.76, 34.74, 34.51, 34.72, 5.02],
-            "drop_ours": "-1.54 pp",
+            "drop_ours": "-1.67 pp",
             "drop_gda": "-36.20 pp cliff",
         },
         "(b) CLIP-L/14 (CrisisMMD, Seed 11, Z-Split)": {
-            "CS²-TF (Ours, 0% D_cal)": [44.43, 43.97, 43.80, 42.60, 41.11, 37.94],
+            "CS²-TF (Ours, 0% D_cal)": [44.38, 43.94, 43.69, 42.60, 41.08, 37.95],
             "GDA-CLIP* (KS, 100% D_cal)": [39.67, 39.67, 39.84, 39.54, 38.10, 5.57],
             "GDA-CLIP* (OAS, 100% D_cal)": [38.12, 37.74, 37.21, 36.52, 35.27, 11.57],
             "SimpleCIL / NCM (0% D_cal)": [35.23, 35.27, 35.25, 35.29, 34.81, 5.27],
-            "drop_ours": "-3.17 pp",
+            "drop_ours": "-3.13 pp",
             "drop_gda": "-32.53 pp cliff",
         },
     }
@@ -125,7 +125,7 @@ def plot_fig2_ablation_ladder(pdf_dir: Path, png_dir: Path | None) -> None:
         "2. +Prompt",
         "3. +Raw OAS",
         "4. +Floor",
-        "5. +MESD",
+        "5. +Norm-Eq",
         "6. CS² (no R)",
         "7. TSV-M+CS²",
         "8. CS²-TF",
@@ -166,7 +166,7 @@ def plot_fig2_ablation_ladder(pdf_dir: Path, png_dir: Path | None) -> None:
         arrowprops={"arrowstyle": "->", "color": OKABE_VERMIL, "lw": 0.9},
     )
     ax1.annotate(
-        "+21.93 pp MESD",
+        "+21.93 pp Floor+Eq",
         xy=(4 + w / 2, 73.41),
         xytext=(3.4, 89.5),
         fontsize=6.2,

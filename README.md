@@ -1,49 +1,58 @@
-# Canonical Spherical Sufficiency & Conjugate Transport (`CSS-CT` / `mnarm`)
+# Canonical Second-Order Sufficiency (`CS²` / `mnarm`)
 
-Official clean-room research repository for **`CSS-CT` (Canonical Spherical Sufficiency & Conjugate Transport)** — a zero-exemplar, zero-calibration-label plug-and-play framework for studying **Zero-Support Missing-Not-At-Random (`P_train(M | y) = 0`)** continual multimodal VLM merging and adaptation.
+Official clean-room research repository for **Canonical Second-Order Sufficiency (`CS²-TF`)** — a training-free, exemplar-free, calibration-label-free analytical Bayesian framework for **Continual Multimodal Learning under Zero-Support Structural Missingness (`P_train(m ∈ M | y) = 0`)**.
 
-For full mathematical contracts, see [docs/FRAMEWORK_SPECIFICATION.md](docs/FRAMEWORK_SPECIFICATION.md), [docs/METHOD_FREEZE_ICCV.md](docs/METHOD_FREEZE_ICCV.md), and [docs/AUTHOR_CODE_PARITY_ICCV.md](docs/AUTHOR_CODE_PARITY_ICCV.md).
+- **Manuscript & Overleaf LaTeX Package:** [paper_iccv/main.tex](paper_iccv/main.tex), [paper_iccv/references.bib](paper_iccv/references.bib), [docs/ICCV_MANUSCRIPT_DRAFT.md](docs/ICCV_MANUSCRIPT_DRAFT.md)
+- **Full Mathematical Proofs:** [docs/CS2_THEORETICAL_FOUNDATIONS_AND_PROOFS.md](docs/CS2_THEORETICAL_FOUNDATIONS_AND_PROOFS.md)
+- **Historical Protocol & Baseline Parity Contracts:** [docs/FRAMEWORK_SPECIFICATION.md](docs/FRAMEWORK_SPECIFICATION.md), [docs/METHOD_FREEZE_ICCV.md](docs/METHOD_FREEZE_ICCV.md), [docs/AUTHOR_CODE_PARITY_ICCV.md](docs/AUTHOR_CODE_PARITY_ICCV.md)
 
-## Core Architecture (`CSS-CT` v4)
+## Paper-to-Code Nomenclature Bijection
 
-1. **Canonical `O(|Y|d + d^2)` Sufficient Bank (`Pillar 1`):** Aligns each stage's newly observed modalities (`bank_new_mod`) and newly paired items (`bank_new_pair`) isometrically (`O(d)`) onto `theta_0` on `S^{d-1}`, maintaining exact Chan-Golub-LeVeque class centroids, pooled scatter, and `O(d^2)` paired cross-moments `(N_TI, s_T, s_I, C_TI)` with **`0` stored exemplars** and zero Stage-2 double-counting.
-2. **Single Isometric `O(d)` Frame Re-Anchoring (`Pillar 2`):** Solves one uncentered orthogonal Procrustes map `Q*_{m->0} in O(d)` from unlabeled anchors (`P U U_cal`, `0` labels) to map adapted/merged towers back to `theta_0` with isometric norm preservation, exact weight folding on CLIP text/image and SigLIP text (`0` extra parameters) plus a post-pool `d x d` orthogonal rotation on SigLIP image (`verify_projection_weight_fold`), and partial cross-modal `I->T R@1` recovery.
-3. **Conjugate Empirical-Bayes Transport & All-`|Y|` Stat-OOF `tau_m` (`Pillar 3`):** Synthesizes missing `(m, y)` centroids from unbiased cone-adjusted prompt and cross-modal moment bridges, applies spectral-floored (non-trace-preserving) epistemic covariance shrinkage `alpha_m` on partial towers plus unconditional spherical Mahalanobis norm equalization, and calibrates `tau_m` against all `|Y|` centroids purely from canonical bank sufficient statistics.
-4. **Cluster-Disjoint Hygiene & Decoupled Causal Controls (`v4`):** Enforces exact `0` `uid`/`image`/`text_sha256` overlap across `{fit, cal, dev, test}`, strict online replay (`UID(B_t) subseteq UID(B_{t-1}) union UID(D_t)`), isolated per-stage RNG, decoupled `seq_tower_ce` & `theta0_frozen` controls, unconfounded `css_raw_frame` ablation, and split-pure supplementary aggregation (`mnarm-iccv-protocol-v4`).
+To preserve bit-exact compatibility with locked V4/V5/V6 evaluation checkpoints, internal JSON/runner keys retain their historical identifiers while mapping 1-to-1 to the unified paper nomenclature:
+
+| Paper Symbol | Internal Code / Checkpoint Key | Meaning |
+|---|---|---|
+| **`CS²-TF`** | `theta0_frozen:zero_mnar` (`SelfNormalizedBayesTransportHead`) | Training-Free Canonical Second-Order Sufficiency on frozen `θ₀` (`0` backprop, `0` exemplars, `0` `D_cal` labels) |
+| **`OPCM†`** | `opcm:zero_mnar` | Corollary 1 Orthogonal Canonical Alignment `R_{m→0} ∈ O(d)` + `CS²` readout on merged `OPCM` weights |
+| **`CS²-CL`** | `cs2_cl:zero_mnar` (`closed_loop_v6.py`) | Closed-Loop `E→M` LoRA + Functional Gram consolidation diagnostic arm |
+| **`GDA-CLIP`** | `MultimodalGDACLIPClassifier` (`gda_clip_baseline.py`) | Verbatim ICLR'24 `GDA-CLIP` (`ks_verbatim` & `oas_norm`) extended symmetrically to two towers |
+| **`D-Split` (`D-Txt`, `D-Img`)** | `P1`, `P2` | Delayed-completion multimodal protocols |
+| **`Z-Split` (`Z-Txt`, `Z-Img`)** | `P3`, `P4` (`ρ = 1.0`) | Persistent Zero-Support MNAR protocols (`ℋ_obs` disconnected) |
+
+## Core Architecture (`CS²` Pillars)
+
+1. **Canonical `O(|Y|d + d²)` Streaming Bank (`StreamingClassBank`):** Accumulates exact Chan-Golub-LeVeque class centroids, pooled within-class scatter, and `O(d²)` paired cross-moments `(N_TI, s_T, s_I, C_TI)` in `θ₀` (`≈ 6 MB` in `float64` for `d = 512`), with `0` stored exemplars and zero Stage-2 double-counting (`bank_new_mod` / `bank_new_pair`).
+2. **Dual-Sensor `Sim(d)` Conjugate Transport & Spectral-Floored Epistemic Precision (`bayes_transport.py`, `spherical_stats.py`):** Synthesizes missing `(m, y)` centroids from cone-aperture-matched Prompt and Cross-Modal Moment sensors with Leave-One-Class-Out reliability weights `w_s = r_s / (1 - r_s²)`, clamps small eigenvalues of `Σ_OAS` at participation-ratio floor `λ_eff = max(Tr(Σ²)/Tr(Σ), Tr(Σ)/d)`, forms tower-shared marginal epistemic covariance `Σ_m^{ep} = (1 - α_m) Σ_floor + α_m λ_eff I_d + σ²_{trans,m} I_d`, equalizes spherical Mahalanobis norms, and calibrates multiplicative nat-scale `τ_m > 0` (`ℓ_paired = τ_T z_T + τ_I z_I`) via all-`|Y|` tangent-projected 5-fold Stat-OOF NLL.
+3. **Isometric `O(d)` Frame Re-Anchoring (`reanchor.py`, Corollary 1):** Maps drifted adapted/merged towers back into `θ₀` using unlabeled anchors `P ∪ U_cal` (`0` labels), folding with `0` extra runtime parameters into CLIP text/image projections and SigLIP text heads (plus post-pool `d × d` orthogonal rotation on SigLIP image).
+4. **Cluster-Disjoint Hygiene & Anonymity Gates:** Enforces `0` `uid`/`image_sha256`/`text_sha256` overlap across `{fit, cal, dev, test}`, strict online replay, and full-repo double-blind anonymity (`tests/test_anonymity_and_clean_code.py`).
 
 ## Quickstart (Local Verification)
 
 ```bash
 pip install --no-build-isolation --no-deps -e .
 pytest -v
+python scripts/generate_iccv_paper_figures.py --pdf-dir paper_iccv/figures
 ```
 
 ## Running Unified Same-Bank ICCV Evaluation (`dev`-Only)
 
 ```bash
 python -m mnarm.runners.iccv_same_bank \
-  --config configs/iccv_crisismmd_clip.yaml \
+  --config configs/iccv_crisismmd_clip_v5.yaml \
   --seq-inputs path/to/crisismmd_seq_inputs \
   --images path/to/CrisisMMD_v2.0 \
   --out outputs/iccv_same_bank_clip \
   --protocols P4 P3 P2 P1
-
-python -m mnarm.runners.iccv_same_bank \
-  --config configs/iccv_crisismmd_siglip.yaml \
-  --seq-inputs path/to/crisismmd_seq_inputs \
-  --images path/to/CrisisMMD_v2.0 \
-  --out outputs/iccv_same_bank_siglip \
-  --protocols P4 P3 P2 P1
 ```
-
-For Colab Web (A100 / G4 / L4), rebuild and open [colab/ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb](colab/ICCV_SameBank_ZeroMNAR_ColabWeb.ipynb) via `python scripts/build_iccv_same_bank_colab.py`. Cross-session resume and multi-shard aggregation enforce matching hardware signatures (`gpu_name`, `amp_dtype`, `svd_device`, `torch_version`), so resumed or sharded runs must stay on the same GPU type.
 
 ## Repository Layout
 
+- `paper_iccv/` — Self-contained 2-column ICCV LaTeX package (`main.tex`, `iccv_review.sty`, `references.bib`, vector `figures/*.pdf`).
+- `docs/` — Formal proofs (`CS2_THEORETICAL_FOUNDATIONS_AND_PROOFS.md`), manuscript draft (`ICCV_MANUSCRIPT_DRAFT.md`), and protocol/parity specifications.
 - `src/mnarm/core/` — Determinism, SHA-256 provenance (`RUN_LOCK.json`), atomic I/O.
-- `src/mnarm/data/` — Strict split-overlap guards (`0` uid/image/text leak), high-VRAM (`>= 36 GB`) GPU tensor cache, and 4 zero-overlap Multi-Altitude Disaster Benchmarks (`crisismmd`, `dmd`, `incidents_vqa`, `disaster_m3`).
-- `src/mnarm/models/` — LoRA Q/V VLM wrappers (`CLIP` / `SigLIP`, fast processors) and collision-free `blake2b` tower digests.
-- `src/mnarm/methods/` — Canonical `CSS-CT` (`StreamingClassBank`, `reanchor`, `spherical_stats`, `bayes_transport`), batched GPU/CPU `14` adapted 2023–2026 mergers (`subspace_merging`, `iterative_merging`), `GR-CLIP`, `MG-CLIP`, `PAL-RLS`, and counterfactual `L_MNAR`.
-- `src/mnarm/eval/` — Macro-F1, `ECE/NLL/Brier`, Sato `Excess Gini`, cone drift `theta_deg`, paired bootstrap CIs, profiler, and 4 publication diagnostic figures (`PNG` + `PDF`).
-- `src/mnarm/runners/` — Unified `iccv_same_bank`, `iccv_eval`, `iccv_report`, `crisismmd_p1_p4`, and `pilot_f1` runners.
-- `tests/` — Deterministic CPU test suite verifying numerical invariants, data partition checks, selected operator reference cases, and anonymization checks.
+- `src/mnarm/data/` — Strict split-overlap guards (`0` uid/image/text leak), GPU tensor cache, and 5 multimodal benchmarks (`crisismmd`, `disaster_m3`, `dmd`, `incidents_vqa`, `scienceqa_mm8`).
+- `src/mnarm/models/` — LoRA Q/V VLM wrappers (`CLIP` / `SigLIP`), `PromptedVilt` (`RebQ`), and `blake2b` tower digests.
+- `src/mnarm/methods/` — `CS²-TF` (`StreamingClassBank`, `reanchor`, `spherical_stats`, `bayes_transport`), `CS²-CL` (`closed_loop_v6`), verbatim `GDA-CLIP` (`gda_clip_baseline`), `RanPAC` / `FeCAM` (`author_analytic_cl`), `MG-CLIP`, `RebQ`, `GR-CLIP`, `14` task-vector mergers, and counterfactual `L_MNAR`.
+- `src/mnarm/eval/` & `src/mnarm/runners/` — Macro-F1, `ECE`/`bECE`, Sato Excess Gini, cone drift, paired bootstrap CIs, and unified runners.
+- `scripts/` & `colab/` — Publication figure generator and anonymized Colab notebook builders (pass repository/dataset URLs via form inputs or environment variables).
+- `tests/` — Deterministic CPU test suite (`162` tests covering numerical invariants, data hygiene, author parity, and full-repo double-blind anonymity).
