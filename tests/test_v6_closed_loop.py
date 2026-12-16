@@ -352,23 +352,11 @@ def test_inactive_tower_exact_zero_delta_and_e2e_v6_same_bank(tmp_path: Path, mo
     assert _is_v21_valid(out_turbo / "ICCV_PROTOCOL_RESULTS.json", cfg_turbo, fake_ds["hashes"], out_turbo / "RUN_LOCK.json", expected_split="dev") is not None
 
 
-def test_v6_configs_and_fast_pilot_notebook() -> None:
+def test_v6_configs_valid() -> None:
     repo = Path(__file__).resolve().parents[1]
     for ds in ("crisismmd", "disaster_m3", "dmd", "incidents_vqa", "scienceqa_mm8"):
         c = load_yaml(repo / "configs" / f"iccv_{ds}_clip_v6.yaml")
         assert c["recipe_version"] == "v6" and c["include_cs2_cl_v6"] is True and c["backbone"] == "clip_b16"
-    nb_p = repo / "colab" / "ICCV_V6_ClosedLoop_FastPilot_ColabWeb.ipynb"
-    raw = nb_p.read_text(encoding="utf8")
-    assert "$" not in raw
-    nb = json.loads(raw)
-    c1 = "".join(nb["cells"][1]["source"])
-    c4 = "".join(nb["cells"][4]["source"])
-    assert 'REPO_BRANCH = "main"' in c1
-    assert "COLAB_FREE_TURBO = True" in c1
-    assert "V5_REF_B16" in c4 and "per-protocol checkpoint" in c4
-    for idx, cell in enumerate(nb["cells"]):
-        if cell.get("cell_type") == "code":
-            compile("".join(cell["source"]), f"{nb_p.name}:cell_{idx}", "exec")
 
 
 def test_hw_bf16_excludes_sm75_t4_emulation(monkeypatch: pytest.MonkeyPatch) -> None:

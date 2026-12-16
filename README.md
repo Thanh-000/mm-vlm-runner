@@ -1,14 +1,13 @@
 # Canonical Second-Order Sufficiency (`CS²` / `mnarm`)
 
-Official clean-room research repository for **Canonical Second-Order Sufficiency (`CS²-TF`)** — a training-free, exemplar-free, calibration-label-free analytical Bayesian framework for **Continual Multimodal Learning under Zero-Support Structural Missingness (`P_train(m ∈ M | y) = 0`)**.
+Official anonymous code repository for **Canonical Second-Order Sufficiency (`CS²-TF`)** — a training-free, exemplar-free, calibration-label-free analytical Bayesian framework for **Continual Multimodal Learning under Zero-Support Structural Missingness (`P_train(m ∈ M | y) = 0`)**.
 
-- **Manuscript & Overleaf LaTeX Package:** [paper_iccv/main.tex](paper_iccv/main.tex), [paper_iccv/references.bib](paper_iccv/references.bib), [docs/ICCV_MANUSCRIPT_DRAFT.md](docs/ICCV_MANUSCRIPT_DRAFT.md)
 - **Full Mathematical Proofs:** [docs/CS2_THEORETICAL_FOUNDATIONS_AND_PROOFS.md](docs/CS2_THEORETICAL_FOUNDATIONS_AND_PROOFS.md)
-- **Historical Protocol & Baseline Parity Contracts:** [docs/FRAMEWORK_SPECIFICATION.md](docs/FRAMEWORK_SPECIFICATION.md), [docs/METHOD_FREEZE_ICCV.md](docs/METHOD_FREEZE_ICCV.md), [docs/AUTHOR_CODE_PARITY_ICCV.md](docs/AUTHOR_CODE_PARITY_ICCV.md)
+- **Baseline Implementation Parity:** [docs/AUTHOR_CODE_PARITY_ICCV.md](docs/AUTHOR_CODE_PARITY_ICCV.md)
 
 ## Paper-to-Code Nomenclature Bijection
 
-To preserve bit-exact compatibility with locked V4/V5/V6 evaluation checkpoints, internal JSON/runner keys retain their historical identifiers while mapping 1-to-1 to the unified paper nomenclature:
+To preserve exact compatibility with locked evaluation checkpoints, internal JSON/runner keys map 1-to-1 to the paper nomenclature:
 
 | Paper Symbol | Internal Code / Checkpoint Key | Meaning |
 |---|---|---|
@@ -31,10 +30,10 @@ To preserve bit-exact compatibility with locked V4/V5/V6 evaluation checkpoints,
 ```bash
 pip install --no-build-isolation --no-deps -e .
 pytest -v
-python scripts/generate_iccv_paper_figures.py --pdf-dir paper_iccv/figures
+python scripts/generate_iccv_paper_figures.py --pdf-dir figures
 ```
 
-## Running Unified Same-Bank ICCV Evaluation (`dev`-Only)
+## Running Unified Same-Bank Evaluation (`dev`-Only)
 
 ```bash
 python -m mnarm.runners.iccv_same_bank \
@@ -47,12 +46,12 @@ python -m mnarm.runners.iccv_same_bank \
 
 ## Repository Layout
 
-- `paper_iccv/` — Self-contained 2-column ICCV LaTeX package (`main.tex`, `iccv_review.sty`, `references.bib`, vector `figures/*.pdf`).
-- `docs/` — Formal proofs (`CS2_THEORETICAL_FOUNDATIONS_AND_PROOFS.md`), manuscript draft (`ICCV_MANUSCRIPT_DRAFT.md`), and protocol/parity specifications.
 - `src/mnarm/core/` — Determinism, SHA-256 provenance (`RUN_LOCK.json`), atomic I/O.
 - `src/mnarm/data/` — Strict split-overlap guards (`0` uid/image/text leak), GPU tensor cache, and 5 multimodal benchmarks (`crisismmd`, `disaster_m3`, `dmd`, `incidents_vqa`, `scienceqa_mm8`).
 - `src/mnarm/models/` — LoRA Q/V VLM wrappers (`CLIP` / `SigLIP`), `PromptedVilt` (`RebQ`), and `blake2b` tower digests.
 - `src/mnarm/methods/` — `CS²-TF` (`StreamingClassBank`, `reanchor`, `spherical_stats`, `bayes_transport`), `CS²-CL` (`closed_loop_v6`), verbatim `GDA-CLIP` (`gda_clip_baseline`), `RanPAC` / `FeCAM` (`author_analytic_cl`), `MG-CLIP`, `RebQ`, `GR-CLIP`, `14` task-vector mergers, and counterfactual `L_MNAR`.
 - `src/mnarm/eval/` & `src/mnarm/runners/` — Macro-F1, `ECE`/`bECE`, Sato Excess Gini, cone drift, paired bootstrap CIs, and unified runners.
-- `scripts/` & `colab/` — Publication figure generator and anonymized Colab notebook builders (pass repository/dataset URLs via form inputs or environment variables).
-- `tests/` — Deterministic CPU test suite (`162` tests covering numerical invariants, data hygiene, author parity, and full-repo double-blind anonymity).
+- `configs/` — Locked YAML experiment configs across 5 benchmarks × 4 dual-encoder backbones (`*_v5.yaml`) and closed-loop diagnostics (`*_v6.yaml`).
+- `scripts/` — Experiment suite runner (`run_v5_author_parity_suite.py`) and vector figure generator (`generate_iccv_paper_figures.py`).
+- `docs/` — Formal proofs (`CS2_THEORETICAL_FOUNDATIONS_AND_PROOFS.md`) and baseline parity specification (`AUTHOR_CODE_PARITY_ICCV.md`).
+- `tests/` — Deterministic CPU test suite verifying mathematical invariants, baseline parity, closed-loop diagnostics, and double-blind anonymity.
