@@ -109,6 +109,44 @@ def test_bayes_transport_solves_mnar_gap_and_is_partition_invariant() -> None:
     assert set(head_hybrid.diagnostics["towers"]["text"]["transported"]) == {0, 1, 2}
 
 
+def test_frozen_bank_ablation_preserves_head_when_banks_are_identical(monkeypatch) -> None:
+    """Replacing a bank by itself must preserve the fitted scores for both scale policies."""
+    from types import SimpleNamespace
+    from mnarm.runners import iccv_arm_fit as fit
+
+    d = _synthetic_zero_support_mnar_cones(seed=29, dim=32, n_tr=24)
+    bank = StreamingClassBank()
+    early = d["tr_iy"] < 3
+    bank.update_stage(
+        u_expert_t=None, u_base_t=None, y_t=None,
+        u_expert_i=d["tr_ix"][early], u_base_i=d["tr_ix"][early], y_i=d["tr_iy"][early],
+    )
+    bank.update_stage(
+        u_expert_t=d["tr_tx"], u_base_t=d["tr_tx"], y_t=d["tr_ty"],
+        u_expert_i=d["tr_ix"][~early], u_base_i=d["tr_ix"][~early], y_i=d["tr_iy"][~early],
+        paired_base_t=d["paired_t"], paired_base_i=d["paired_i"],
+    )
+    fx = {"text": d["paired_t"], "image": d["paired_i"]}
+    monkeypatch.setattr(fit, "encode_prompts_under_payload", lambda **kw: d["protos_full"])
+    monkeypatch.setattr(fit, "collect_masked_cal_bundle", lambda **kw: ({}, {}, fx))
+    for scale in (False, True):
+        bundle = fit.fit_arm_bundle(
+            arm_name="tsvm", kind="delta", payload={}, vlm=SimpleNamespace(logit_scale=10.0),
+            orig_prompts=[], protos_full=d["protos_full"], seen_classes=d["classes"],
+            cal_recs=[], train_recs=[], streaming_bank=bank, cal0_fx=fx, store=None,
+            eval_batch_size=16, use_amp=False, shrinkage=None, profiler=None,
+            include_ablations=True, theta0_bank=bank, scale_by_n=scale,
+        )
+        ref = bundle["zn_head"]
+        alt, reanchor = bundle["ablation_heads"]["theta0_exp_bank"]
+        assert reanchor
+        expected = ref.predict_views(d["dev_t"], d["dev_i"])
+        actual = alt.predict_views(d["dev_t"], d["dev_i"])
+        for view in ("text", "image", "paired"):
+            torch.testing.assert_close(actual[view], expected[view])
+        assert alt.scale_by_n == ref.scale_by_n == scale
+
+
 def test_streaming_bank_sufficient_stats_transport() -> None:
     d = _synthetic_zero_support_mnar_cones(seed=29)
     bank = StreamingClassBank()

@@ -249,10 +249,11 @@ def fit_arm_bundle(
                 ab_heads[ab_name] = (_fit_head_prepared(bridge_mode=bmode, partial_cov_mode=pcmode, use_reanchor=use_re, use_target_stats=False, **kw_fit), use_re)
         if theta0_bank is not None:
             t0_b = theta0_bank.canonical_stats(seen_classes)
+            # Swap only the bank. In particular, v5/v6 disable sample-count scaling.
             t0_h = _fit_head_prepared(
-                bridge_mode="conjugate_bayes", partial_cov_mode="marginal_epistemic", use_reanchor=True,
+                bridge_mode=bridge_mode, partial_cov_mode="marginal_epistemic", use_reanchor=True,
                 protos_full=protos_full, protos_m=protos_full, seen_classes=seen_classes, fallback_scale=vlm.logit_scale,
-                shrinkage=shrinkage, re_t=re_t, re_i=re_i, canon_bstats=t0_b, target_bstats=t0_b,
+                shrinkage=shrinkage, re_t=re_t, re_i=re_i, canon_bstats=t0_b, target_bstats=t0_b, scale_by_n=scale_by_n,
             )
             ab_heads["theta0_exp_bank"] = (t0_h, True)
 
