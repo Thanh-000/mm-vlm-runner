@@ -242,6 +242,8 @@ def evaluate_protocol_splits(
     if bool(base_cfg.get("include_author_sota_v5", False)) or bool(base_cfg.get("val_scale_mergers", False)) or bool(base_cfg.get("include_cs2_cl_v6", False)) or str(base_cfg.get("recipe_version", "")).lower() == "v6":
         from mnarm.runners.iccv_v5_helpers import run_v5_optin_arms
 
+        if v5_extras and v5_extras.get("v6") and want_arm("theta0_frozen") and want_arm("cs2_cl"):
+            v5_extras["v6"]["frozen_bank"] = theta0_bank
         run_v5_optin_arms(
             v5_extras=v5_extras or {}, base_cfg=base_cfg, ds=ds, seen=seen, exp_deltas=exp_deltas, bank=bank,
             cal_recs=cal_recs, vlm=vlm, protos_full=protos_full, unseen_protos_full=unseen_protos_full, store=store,

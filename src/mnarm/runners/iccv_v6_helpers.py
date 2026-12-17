@@ -17,6 +17,7 @@ from mnarm.methods.closed_loop_v6 import (
 from mnarm.methods.merging import merge_task_deltas
 from mnarm.methods.streaming_bank import StreamingClassBank
 from mnarm.models.vlm import MultimodalVLM
+from mnarm.runners.iccv_v6_controls import describe_swaps, matched_head
 from mnarm.runners.iccv_arm_fit import fit_arm_bundle, score_arm_on_split
 from mnarm.runners.stage_ops import collect_train_features_by_modality, encode_prompts_under_payload
 
@@ -176,11 +177,16 @@ def eval_v6_arms(
             bridge_mode="conjugate_bayes_v6", reanchor_loo_guard=True,
         )
         m_rec = fit_prof.records.get(f"merge:{aname}")
-        for st in sp_state.values():
+        for split, st in sp_state.items():
+            if split == "dev" and aname == "cs2_cl" and v6_state.get("frozen_bank") is not None:
+                head0 = matched_head(v6_state["frozen_bank"], protos_full, seen, vlm.logit_scale, base_cfg.get("shrinkage"))
+                split_fit = {**fitted, "control_head": head0, "gda_controls": st.get("gda_controls", {})}
+            else:
+                split_fit = fitted
             if m_rec is not None:
                 st["prof"].records[f"merge:{aname}"] = dict(m_rec)
             arec, blogits = score_arm_on_split(
-                fitted, arm_name=aname, kind="delta", payload=apayload, vlm=vlm, unseen_protos_full=unseen_protos_full,
+                split_fit, arm_name=aname, kind="delta", payload=apayload, vlm=vlm, unseen_protos_full=unseen_protos_full,
                 seen_classes=seen, early_classes=ds["early_classes"], late_classes=ds["late_classes"],
                 eval_rows=st["rows"], eval_cache=st["cache"], eval0_t=st["e0_t"], eval0_i=st["e0_i"],
                 store=store, eval_batch_size=eff_eval_bs, use_amp=use_amp, profiler=st["prof"], mg_heads=None,
@@ -188,6 +194,9 @@ def eval_v6_arms(
                 initial_incomplete_classes=init_inc_cls, collect_uid_preds=True,
                 sensitivity_excluded_class=sensitivity_excluded_class,
             )
+            if "control_head" in split_fit:
+                legacy = st["arms"]["theta0_frozen"]["regimes"]["zero_mnar"]["paired"]["macro_f1"]
+                arec["matched_controls"] = describe_swaps(arec["regimes"], legacy)
             for rg, vws in arec.pop("_uid_preds").items():
                 st["uid_preds"][f"{aname}:{rg}"] = vws
             st["arms"][aname], st["boot"][aname] = arec, blogits
@@ -208,5 +217,10 @@ def eval_v6_arms(
             ("cs2_cl_vs_ranpac", bmap.get("ranpac", {}).get("raw")),
             ("cs2_cl_vs_fecam", bmap.get("fecam", {}).get("raw")),
         ]
+        if "matched_controls" in st["arms"]["cs2_cl"]:
+            refs.extend((f"cs2_cl_vs_{key}", bmap.get(key, {}).get("raw"))
+                        for key in ("gda_clip_ks", "gda_clip_oas", "gda_clip_ks_val_a", "gda_clip_oas_val_a"))
+            refs.extend((f"cs2_cl_vs_{key}", bmap["cs2_cl"][key])
+                        for key in ("swap_b0t0i0", "swap_b1t0i0", "swap_b0t1i1"))
         b_raw = {lbl: paired_bootstrap_diff(anc, ref, st["y"], seen, seed=seed_i, cluster_ids=cl_ids) for lbl, ref in refs if ref is not None}
         st["arms"]["cs2_cl"]["v6_bootstrap"] = holm_bonferroni_adjust(b_raw)

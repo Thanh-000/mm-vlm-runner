@@ -316,6 +316,12 @@ def score_arm_on_split(
                 regimes["cal_bias"] = _score_reg("cal_bias", cal_l)
             re_t, re_i = fitted["re_t"], fitted["re_i"]
             dev_t_re, dev_i_re = apply_reanchor(dev_t, re_t), apply_reanchor(dev_i, re_i)
+            if "control_head" in fitted:
+                from mnarm.runners.iccv_v6_controls import control_logits
+                for name, views in control_logits(fitted["control_head"], fitted["zn_head"],
+                                                  (eval0_t, eval0_i), (dev_t_re, dev_i_re), (dev_t, dev_i),
+                                                  fitted["gda_controls"], protos_full, seen_classes):
+                    regimes[name] = _score_reg(name, views)
             regimes["zero_mnar"] = {
                 **_score_reg("zero_mnar", fitted["zn_head"].predict_views(dev_t_re, dev_i_re)),
                 "diagnostics": fitted["zn_head"].diagnostics,

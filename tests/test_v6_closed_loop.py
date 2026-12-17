@@ -344,9 +344,14 @@ def test_inactive_tower_exact_zero_delta_and_e2e_v6_same_bank(tmp_path: Path, mo
     assert valid_cached is not None
 
     # Verify COLAB_FREE_TURBO 5-arm subset skips V5 stage_expert completely and renders cleanly without tsvm
-    cfg_turbo = {**cfg, "arms_subset": ["theta0_frozen", "ranpac", "fecam", "cs2_cl", "cs2_cl_em_opcm"]}
+    cfg_turbo = {**cfg, "arms_subset": ["theta0_frozen", "gda_clip_ks", "gda_clip_oas_val_a", "ranpac", "fecam", "cs2_cl", "cs2_cl_em_opcm"]}
     out_turbo = tmp_path / "v6_turbo"
     res_turbo = run_single_protocol_same_bank(cfg_turbo, tmp_path, tmp_path, out_turbo, vlm, protos_full, unseen_protos, store, {}, base0_cache=b0_cache)  # type: ignore[arg-type]
+    assert "centered_dev" in res_turbo["arms"]["gda_clip_ks"]["regimes"]
+    assert "gda_clip_oas_val_a_aligned_centered" in res_turbo["arms"]["cs2_cl"]["regimes"]
+    controls = res_turbo["arms"]["cs2_cl"]["matched_controls"]
+    assert abs(controls["total_vs_legacy_frozen"] - controls["legacy_to_v6_readout_frozen"]
+               - controls["bank_effect"] - controls["aligned_text_effect"] - controls["aligned_image_effect"]) < 1e-8
     assert set(res_turbo["arms"].keys()) == set(cfg_turbo["arms_subset"])
     assert not any(u.get("arm") == "stage_expert" for u in res_turbo.get("training_updates", []))
     assert _is_v21_valid(out_turbo / "ICCV_PROTOCOL_RESULTS.json", cfg_turbo, fake_ds["hashes"], out_turbo / "RUN_LOCK.json", expected_split="dev") is not None

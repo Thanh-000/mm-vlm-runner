@@ -62,6 +62,26 @@ RebQ uses fixed 384 by 384 white placeholders for hidden images, including synth
 
 CS²-CL v6 locks now include the three loss coefficients, prior alpha and ridge fraction. The RebQ fingerprint includes its own optimizer, prompt and classifier settings. Keep older results separate. An older fingerprint alone cannot establish equality of these settings. Check the original configurations and logs before using historical runs in a controlled comparison.
 
+### Diagnosing v6 on dev
+
+Use `configs/iccv_crisismmd_clip_v6.yaml` and add the following flags to the same-bank command above in place of the v5 subset.
+
+```bash
+--skip-suite-summary --arms-subset theta0_frozen cs2_cl cs2_cl_em_opcm gda_clip_ks gda_clip_ks_val_a gda_clip_oas gda_clip_oas_val_a
+```
+
+When both Frozen and CS²-CL are selected, the dev evaluator reuses the same predictions and embeddings to run a 2 × 2 × 2 comparison. In `arms.cs2_cl.regimes.swap_b0t1i0`, the bits select the bank, text features, and image features, respectively. Zero uses frozen inputs and one uses adapted inputs mapped to the original frame. All eight cells use the v6 head recipe. The all-one result is `zero_mnar`. The old Frozen arm uses a different head recipe. The matched all-zero control makes that difference explicit.
+
+`arms.cs2_cl.matched_controls` decomposes paired Macro-F1 in percentage points. The change of readout, bank effect and aligned feature effect sum to the total change. The latter two average both intervention orders. Text and image split the feature effect by averaging both tower orders at both banks. Interaction, alignment and temperature are separate contrasts. Do not add them to the decomposition. Effects are conditional on one trained model and the evaluation distribution.
+
+GDA-CLIP dev diagnostics reuse each fixed or calibration-selected head on frozen and realigned features. `centered_dev` subtracts the shared discriminant offset on supported classes for an incomplete tower. This exploratory control leaves prompt scores untouched. No diagnostic uses dev labels for fitting. The standard test path excludes these interventions.
+
+For the archived seed-11 pilot, run the following from an installed checkout. This separate CPU analysis uses a complete frozen B/16 cache as a lookup table and reconstructs the new stage masks. It checks all four schedule and manifest hashes against pilot evidence. Only train and dev features are consumed. Local output contains per-sample predictions and should stay outside the repository.
+
+```bash
+python scripts/compare_frozen_v6.py --cache path/to/authorized_cache.zip --pilot path/to/pilot.zip --snapshot path/to/clip_b16_snapshot --out path/to/local_results
+```
+
 ## Repository Layout
 
 - `src/mnarm/core/` — Determinism, SHA-256 provenance (`RUN_LOCK.json`), atomic I/O.

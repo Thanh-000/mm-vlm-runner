@@ -25,6 +25,21 @@ def init_gda(embed_dim: int, subset: list[str] | None) -> dict[str, MultimodalGD
     }
 
 
+def supported_center(model, logits, xt, xi, protos, seen):
+    """Exploratory dev diagnostic. Keep prompts and remove the shared supported-class offset."""
+    result = {}
+    for tw, x in (("text", xt), ("image", xi)):
+        tower = model.towers[tw]
+        indices = [i for i, c in enumerate(seen) if c in tower.counts]
+        z = logits[tw].clone()
+        if 0 < len(indices) < len(seen):
+            zs = tower.score(x, protos, seen, alpha=0)
+            z[:, indices] -= (z - zs)[:, indices].mean(1, keepdim=True)
+        result[tw] = z
+    result["paired"] = result["text"] + result["image"]
+    return result
+
+
 def score_gda(
     extras: dict[str, Any], want: Callable[[str], bool], cal_fx, protos, seen, splits, ds, **groups,
 ) -> None:
@@ -58,7 +73,7 @@ def score_gda(
                 "fit_counts": {tw: dict(t.counts) for tw, t in model.towers.items()},
                 "cal_n": cal_n, "fallback_fixed": [tw for tw, n in cal_n.items() if tuned and not n],
             }
-            for st in splits.values():
+            for split, st in splits.items():
                 logits = model.predict_views(st["e0_t"], st["e0_i"], protos, seen)
                 raw = eval_view_suite(logits, st["y"], seen, ds["early_classes"], ds["late_classes"], **groups)
                 st["arms"][arm] = {"regimes": {"raw": raw}, "gda": info}
@@ -66,3 +81,11 @@ def score_gda(
                 st["uid_preds"][arm + ":raw"] = {
                     vw: [seen[j] for j in z.argmax(-1).tolist()] for vw, z in logits.items()
                 }
+                if split == "dev" and extras.get("v6") and want("cs2_cl") and want("theta0_frozen"):
+                    st.setdefault("gda_controls", {})[arm] = model
+                    centered = supported_center(model, logits, st["e0_t"], st["e0_i"], protos, seen)
+                    st["arms"][arm]["regimes"]["centered_dev"] = eval_view_suite(
+                        centered, st["y"], seen, ds["early_classes"], ds["late_classes"], **groups)
+                    st["uid_preds"][arm + ":centered_dev"] = {
+                        vw: [seen[j] for j in z.argmax(-1).tolist()] for vw, z in centered.items()
+                    }
