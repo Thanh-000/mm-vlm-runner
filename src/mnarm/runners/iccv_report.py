@@ -9,10 +9,12 @@ from mnarm.core import write_json_atomic
 from mnarm.core.determinism import comparison_mismatches
 from mnarm.eval import generate_iccv_suite_figures
 from mnarm.methods import ALL_MERGE_METHODS
+from mnarm.runners.iccv_gda import GDA_TAGS
 from mnarm.runners.iccv_master_table import write_ecosystem_master_summary
 
 SEQ_ORACLE_ARMS = ("theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "seq_replay256", "mg_clip", "pal_rls", "joint_oracle")
 ARM_REGIME_TAG = {
+    **GDA_TAGS,
     **{m: "Weight-Only -> Merge" for m in ALL_MERGE_METHODS},
     "magmax": "MaxAbs-Ind (s=0.5) -> Merge",
     "theta0_frozen": "Frozen Pretrained theta_0 + Bank (0-Epoch)",

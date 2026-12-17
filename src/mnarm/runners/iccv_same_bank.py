@@ -11,12 +11,14 @@ from typing import Any
 import torch
 
 from mnarm.core import _git_metadata, build_run_lock, compute_code_tree_sha256, current_hardware_signature, load_yaml, seed_everything, write_json_atomic
+from mnarm.core.recipe import method_freeze
 from mnarm.data import PreprocessedTensorStore, load_benchmark_contracts
 from mnarm.methods import PALRLSClassifier, StreamingClassBank, train_mg_clip_stage
 from mnarm.methods.pal_downdate import pal_replace_completion
 from mnarm.models import MultimodalVLM
 from mnarm.runners.iccv_eval import evaluate_protocol_splits
 from mnarm.runners.iccv_report import render_protocol_report, write_ecosystem_master_summary, write_same_bank_suite_outputs
+from mnarm.runners.iccv_gda import GDA_ARMS
 from mnarm.runners.iccv_resume import _is_v21_valid, _requested_arms
 from mnarm.runners.iccv_trajectory import record_stage_dev_snapshot, summarize_stage_trajectory
 from mnarm.runners.iccv_uid_and_ckpt import accumulate_stage_bank, cached_base0_features
@@ -57,7 +59,7 @@ def run_single_protocol_same_bank(
     if allow_test and not ds.get("test"):
         raise ValueError("Confirmatory evaluation requires a nonempty test split")
     repo_root = Path(__file__).resolve().parents[3]
-    lock_cfg = {**config, "use_amp": bool(config.get("use_amp", True)), "allow_test": allow_test, **({"method_freeze": "CSS-CT-v4"} if allow_test else {})}
+    lock_cfg = {**config, "use_amp": bool(config.get("use_amp", True)), "allow_test": allow_test, **({"method_freeze": method_freeze(config)} if allow_test else {})}
     out_dir.mkdir(parents=True, exist_ok=True)
     lock_start = build_run_lock(lock_cfg, repo_root=repo_root, dataset_hashes=ds["hashes"], status="in_progress")
     write_json_atomic(out_dir / "RUN_LOCK.json", lock_start)
@@ -135,7 +137,7 @@ def run_single_protocol_same_bank(
             st_dict=st, tf_b0_pair=tf_b0_pair, b0_cache=b0_cache,
         )
 
-        need_exp = (not is_v5) or arms_subset is None or bool(arms_subset - {"theta0_frozen", "ranpac", "fecam", "pal_rls", "cs2_cl", "cs2_cl_em_opcm", "seq_ft", "seq_magmax", "seq_replay256", "seq_tower_ce", "seq_lmnar", "mg_clip", "mg_clip_verbatim", "joint_oracle", "joint_oracle_lmnar"})
+        need_exp = (not is_v5) or arms_subset is None or bool(arms_subset - {*GDA_ARMS, "theta0_frozen", "ranpac", "fecam", "pal_rls", "cs2_cl", "cs2_cl_em_opcm", "seq_ft", "seq_magmax", "seq_replay256", "seq_tower_ce", "seq_lmnar", "mg_clip", "mg_clip_verbatim", "joint_oracle", "joint_oracle_lmnar"})
         if need_exp:
             exp_s = _tr("stage_expert", None, st["fit"], fit_cls, exp_obj, t, 0, grp=(st["fit"] if exp_obj == "l_mnar" else None), d_lam=distill_lam)
             exp_deltas.append(vlm.extract_lora_delta(exp_s))
@@ -214,11 +216,11 @@ def run_single_protocol_same_bank(
         joint_state = {}
     finish_v5_joint_lmnar(v5_extras, want=want, tr_fn=_tr, vlm=vlm, joint_recs=joint_recs, seen=seen, n_stages=len(ds["stages"]), tf_b0_jn=tf_b0_jn, store=store, eff_eval_bs=eff_eval_bs, use_amp=use_amp, is_v5=is_v5, protos_full=protos_full, orig_prompts=ds["orig_prompts"])
 
-    _, _, cal0_fx = collect_masked_cal_bundle(
+    _, cal0_labels, cal0_fx = collect_masked_cal_bundle(
         vlm=vlm, kind="lora", payload={}, cal_recs=st4["calibration_latest_views"], store=store,
         protos_full=protos_full, seen_classes=seen, batch_size=eff_eval_bs, use_amp=use_amp,
     )
-
+    v5_extras["cal0_labels"] = cal0_labels
     common_eval = dict(
         ds=ds, seen=seen, exp_deltas=exp_deltas, bank=bank, seq_ft_state=seq_ft_state, seq_bank=seq_bank,
         seq_mm_deltas=seq_mm_deltas, seq_mm_bank=seq_mm_bank, seq_lmnar_state=seq_lmnar_state, seq_lmnar_bank=seq_lmnar_bank,
@@ -290,7 +292,7 @@ def run_iccv_same_bank(
         pcfg = {**config, "protocol": p, "revision": eff_rev, "use_amp": bool(config.get("use_amp", True)), "experiment": f"iccv_same_bank_{ds_name}_{backbone}_{p.lower()}", **({"model_override": model_override} if model_override else {})}
         p_hashes = base_ds["hashes"] if p == "P4" else load_benchmark_contracts(ds_name, seq_inputs, images_dir, p, allow_test=allow_test, seed=seed_i, split_seed=config.get("split_seed"), class_order_seed=config.get("class_order_seed"), mnar_missing_rate=mnar_r, text_source_mode=txt_mode)["hashes"]
         c_dev = _is_v21_valid(p_out / "ICCV_PROTOCOL_RESULTS.json", pcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="dev", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha, expected_hw=exp_hw) if resume else None
-        tcfg = {**pcfg, "allow_test": True, "method_freeze": "CSS-CT-v4"}
+        tcfg = {**pcfg, "allow_test": True, "method_freeze": method_freeze(pcfg)}
         c_tst = _is_v21_valid(p_out / "ICCV_PROTOCOL_TEST_RESULTS.json", tcfg, p_hashes, p_out / "RUN_LOCK.json", expected_split="test", expected_git_commit=git_c, expected_turbo=turbo_b, expected_code_tree_sha256=code_sha, expected_hw=exp_hw) if (resume and allow_test) else None
         if c_dev is not None and ((not allow_test) or (c_tst is not None)):
             per_proto[p] = c_dev

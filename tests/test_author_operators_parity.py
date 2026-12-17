@@ -110,7 +110,8 @@ def test_logit_controls_and_retrieval_r1() -> None:
     assert r_perm["i2t_r1"] < 0.25
 
 
-def test_run_iccv_same_bank_end_to_end_mock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("gda_only", [False, True], ids=["default", "gda"])
+def test_run_iccv_same_bank_end_to_end_mock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gda_only: bool) -> None:
     from mnarm.runners import iccv_same_bank as sb_mod
 
     seq_dir, img_dir, out_dir = tmp_path / "seq", tmp_path / "imgs", tmp_path / "iccv_out" / "clip_same_bank"
@@ -260,33 +261,33 @@ def test_run_iccv_same_bank_end_to_end_mock(tmp_path: Path, monkeypatch: pytest.
         "weight_decay": 0.0, "max_cached_images": 100, "workers": 1, "shrinkage": None,
         "include_mg_clip": True,
     }
-    res = sb_mod.run_iccv_same_bank(cfg, seq_dir, img_dir, out_dir, protocols=["P4", "P3"])
-    assert len(init_calls) == 1
-    assert set(res["protocols"].keys()) == {"P4", "P3"}
-    for p in ("P4", "P3"):
-        p_res = json.loads((out_dir / f"clip_b16_{p.lower()}" / "ICCV_PROTOCOL_RESULTS.json").read_text(encoding="utf8"))
-        assert p_res["schema"] == "mnarm-iccv-protocol-v4"
-        assert len(p_res["arms"]) == len(ALL_MERGE_METHODS) + 9
-        for arm in list(ALL_MERGE_METHODS) + ["theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "seq_replay256", "mg_clip", "joint_oracle"]:
-            assert set(p_res["arms"][arm]["regimes"].keys()) == {"raw", "gr_clip", "unlab_center", "ncm", "oas_lda", "zero_mnar", "cal_bias"}
-            assert "i2t_r1" in p_res["arms"][arm]["encoder_preservation"]["retrieval"]
-            assert "i2t_r1" in p_res["arms"][arm]["encoder_preservation"]["retrieval_reanchored"]
-        assert "raw" in p_res["arms"]["pal_rls"]["regimes"]
-        assert {"cm_vmf", "css_raw_frame", "css_ct", "theta0_exp_bank"} <= set(p_res["ablation_tsvm"].keys())
-    assert (out_dir / "ICCV_SAME_BANK_clip_b16_TABLE.tex").is_file()
-    md_sum = (out_dir / "ICCV_SAME_BANK_clip_b16_SUMMARY.md").read_text(encoding="utf8")
-    assert "$" not in md_sum
-    fig_dir = out_dir / "figures"
-    for stem in ("fig1_same_bank_regimes_clip_b16", "fig2_mnar_pathology_hubness_clip_b16", "fig3_encoder_preservation_pareto_clip_b16", "fig4_ablation_bootstrap_clip_b16"):
-        assert (fig_dir / f"{stem}.png").stat().st_size > 1000
-        assert (fig_dir / f"{stem}.pdf").stat().st_size > 1000
-    assert len(res.get("figures", [])) == 8
+    if not gda_only:
+        res = sb_mod.run_iccv_same_bank(cfg, seq_dir, img_dir, out_dir, protocols=["P4", "P3"])
+        assert len(init_calls) == 1
+        assert set(res["protocols"].keys()) == {"P4", "P3"}
+        for p in ("P4", "P3"):
+            p_res = json.loads((out_dir / f"clip_b16_{p.lower()}" / "ICCV_PROTOCOL_RESULTS.json").read_text(encoding="utf8"))
+            assert p_res["schema"] == "mnarm-iccv-protocol-v4"
+            assert len(p_res["arms"]) == len(ALL_MERGE_METHODS) + 9
+            for arm in list(ALL_MERGE_METHODS) + ["theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "seq_replay256", "mg_clip", "joint_oracle"]:
+                assert set(p_res["arms"][arm]["regimes"].keys()) == {"raw", "gr_clip", "unlab_center", "ncm", "oas_lda", "zero_mnar", "cal_bias"}
+                assert "i2t_r1" in p_res["arms"][arm]["encoder_preservation"]["retrieval"]
+                assert "i2t_r1" in p_res["arms"][arm]["encoder_preservation"]["retrieval_reanchored"]
+            assert "raw" in p_res["arms"]["pal_rls"]["regimes"]
+            assert {"cm_vmf", "css_raw_frame", "css_ct", "theta0_exp_bank"} <= set(p_res["ablation_tsvm"].keys())
+        assert (out_dir / "ICCV_SAME_BANK_clip_b16_TABLE.tex").is_file()
+        md_sum = (out_dir / "ICCV_SAME_BANK_clip_b16_SUMMARY.md").read_text(encoding="utf8")
+        assert "$" not in md_sum
+        fig_dir = out_dir / "figures"
+        for stem in ("fig1_same_bank_regimes_clip_b16", "fig2_mnar_pathology_hubness_clip_b16", "fig3_encoder_preservation_pareto_clip_b16", "fig4_ablation_bootstrap_clip_b16"):
+            assert (fig_dir / f"{stem}.png").stat().st_size > 1000
+            assert (fig_dir / f"{stem}.pdf").stat().st_size > 1000
+        assert len(res.get("figures", [])) == 8
 
-    # Guardrail: allow_test=True without explicit confirm_freeze=True must raise
-    with pytest.raises(ValueError, match="forbids allow_test=True"):
-        sb_mod.run_iccv_same_bank({**cfg, "allow_test": True}, seq_dir, img_dir, out_dir, protocols=["P4"])
+        # Guardrail: allow_test=True without explicit confirm_freeze=True must raise
+        with pytest.raises(ValueError, match="forbids allow_test=True"):
+            sb_mod.run_iccv_same_bank({**cfg, "allow_test": True}, seq_dir, img_dir, out_dir, protocols=["P4"])
 
-    # Unlock confirmatory test with actual test images + TSV and verify dual dev+test + master summary
     for tr_r in test_rows:
         tp = img_dir / tr_r["image"]; tp.parent.mkdir(parents=True, exist_ok=True)
         c = int(tr_r["label"])
@@ -294,19 +295,80 @@ def test_run_iccv_same_bank_end_to_end_mock(tmp_path: Path, monkeypatch: pytest.
     with zipfile.ZipFile(seq_dir / "splits.zip", "w") as zf:
         for sp, rlist in (("train", train_rows), ("dev", dev_rows), ("test", test_rows)):
             zf.writestr(f"task_humanitarian_text_img_{sp}.tsv", "\n".join(["tweet_id\timage_id\ttweet_text"] + [f"{r['tweet_id']}\t{r['image_id']}\t{r['tweet_text']}" for r in rlist]))
-    res_cf = sb_mod.run_iccv_same_bank(cfg, seq_dir, img_dir, out_dir, protocols=["P4", "P3"], resume=True, confirm_freeze=True)
-    assert res_cf["allow_test"] is False  # returns dev suite summary while also writing test outputs
-    for p in ("P4", "P3"):
-        t_res = json.loads((out_dir / f"clip_b16_{p.lower()}" / "ICCV_PROTOCOL_TEST_RESULTS.json").read_text(encoding="utf8"))
-        assert t_res["split"] == "test" and t_res["config"]["allow_test"] is True
-        assert "$" not in (out_dir / f"clip_b16_{p.lower()}" / "ICCV_PROTOCOL_TEST_REPORT.md").read_text(encoding="utf8")
-    assert (out_dir / "ICCV_SAME_BANK_clip_b16_TEST_TABLE.tex").is_file()
-    assert "$" not in (out_dir / "ICCV_SAME_BANK_clip_b16_TEST_SUMMARY.md").read_text(encoding="utf8")
-    assert (out_dir / "figures_test" / "fig1_same_bank_regimes_clip_b16.pdf").is_file()
-    from mnarm.runners.iccv_report import write_ecosystem_master_summary
-    m_md = write_ecosystem_master_summary(out_dir.parent)
-    assert m_md.is_file() and "$" not in m_md.read_text(encoding="utf8")
-    assert (out_dir.parent / "ICCV_ECOSYSTEM_MASTER_TABLE.tex").is_file()
+    if not gda_only:
+        res_cf = sb_mod.run_iccv_same_bank(cfg, seq_dir, img_dir, out_dir, protocols=["P4", "P3"], resume=True, confirm_freeze=True)
+        assert res_cf["allow_test"] is False  # returns dev suite summary while also writing test outputs
+        for p in ("P4", "P3"):
+            t_res = json.loads((out_dir / f"clip_b16_{p.lower()}" / "ICCV_PROTOCOL_TEST_RESULTS.json").read_text(encoding="utf8"))
+            assert t_res["split"] == "test" and t_res["config"]["allow_test"] is True
+            assert "$" not in (out_dir / f"clip_b16_{p.lower()}" / "ICCV_PROTOCOL_TEST_REPORT.md").read_text(encoding="utf8")
+        assert (out_dir / "ICCV_SAME_BANK_clip_b16_TEST_TABLE.tex").is_file()
+        assert "$" not in (out_dir / "ICCV_SAME_BANK_clip_b16_TEST_SUMMARY.md").read_text(encoding="utf8")
+        assert (out_dir / "figures_test" / "fig1_same_bank_regimes_clip_b16.pdf").is_file()
+        from mnarm.runners.iccv_report import write_ecosystem_master_summary
+        m_md = write_ecosystem_master_summary(out_dir.parent)
+        assert m_md.is_file() and "$" not in m_md.read_text(encoding="utf8")
+        assert (out_dir.parent / "ICCV_ECOSYSTEM_MASTER_TABLE.tex").is_file()
+        return
+
+    from mnarm.runners.iccv_gda import GDA_ARMS
+
+    gda_cfg = {**cfg, "recipe_version": "v5", "include_author_sota_v5": True,
+               "ranpac_m_dim": 16, "arms_subset": ["theta0_frozen", *GDA_ARMS]}
+    protocols = ["P1", "P2", "P3", "P4"]
+    gda_root = tmp_path / "seed_11" / "clip_b16_v5"
+    sb_mod.run_iccv_same_bank(gda_cfg, seq_dir, img_dir, gda_root, protocols=protocols,
+                              confirm_freeze=True, write_suite=False)
+    for protocol in protocols:
+        root = gda_root / f"clip_b16_{protocol.lower()}"
+        dev = json.loads((root / "ICCV_PROTOCOL_RESULTS.json").read_text(encoding="utf8"))
+        test = json.loads((root / "ICCV_PROTOCOL_TEST_RESULTS.json").read_text(encoding="utf8"))
+        assert test["config"]["method_freeze"] == "same-bank-v5"
+        stats = dev["protocol_stats"]
+        assert not dev["training_updates"]
+        assert set(dev["arms"]) == set(gda_cfg["arms_subset"])
+        for arm in GDA_ARMS:
+            meta = dev["arms"][arm]["gda"]
+            assert meta == test["arms"][arm]["gda"]
+            for tw in ("text", "image"):
+                assert sum(meta["fit_counts"][tw].values()) == stats[f"bank_{tw}_uids"]
+                if arm.endswith("_val_a"):
+                    assert 0 <= meta["cal_n"][tw] <= stats["cal_count"]
+                    assert meta["alpha"][tw] in meta["alpha_grid"]
+                else:
+                    assert meta["alpha"][tw] == 1 and meta["cal_n"][tw] == 0
+            for split, doc in (("dev", dev), ("test", test)):
+                data = json.loads((root / f"UID_PREDICTIONS_{split}.json").read_text(encoding="utf8"))
+                preds = data["predictions"][arm + ":raw"]
+                assert set(preds) == {"text", "image", "paired"}
+                for view, ids in preds.items():
+                    assert len(ids) == len(data["labels"])
+                    acc = sum(a == b for a, b in zip(ids, data["labels"])) / len(ids)
+                    assert acc == pytest.approx(doc["arms"][arm]["regimes"]["raw"][view]["accuracy"])
+
+
+    from scripts.run_v5_author_parity_suite import write_v5_parity_summary
+
+    stale = tmp_path / "seed_11" / "rebq_vilt_p1" / "ICCV_REBQ_RESULTS.json"
+    stale.parent.mkdir()
+    stale.write_text("unrequested file", encoding="utf8")
+    summary = write_v5_parity_summary(tmp_path, "crisismmd", [11], protocols)
+    assert "rebq_vilt:raw" not in summary["aggregate"]
+    for arm in GDA_ARMS:
+        assert summary["aggregate"][arm + ":raw"]["complete"]
+    with pytest.raises(ValueError, match="incompatible RebQ"):
+        write_v5_parity_summary(tmp_path, "crisismmd", [11], protocols, include_rebq=True)
+    with pytest.raises(ValueError, match="duplicate"):
+        write_v5_parity_summary(tmp_path, "crisismmd", [11, 11], protocols)
+    (gda_root / "clip_b16_p1" / "ICCV_PROTOCOL_RESULTS.json").unlink()
+    summary = write_v5_parity_summary(tmp_path, "crisismmd", [11], protocols)
+    assert summary["aggregate"]["gda_clip_ks:raw"]["mean_paired_f1_pct"] is None
+    path = gda_root / "clip_b16_p2" / "ICCV_PROTOCOL_RESULTS.json"
+    doc = json.loads(path.read_text(encoding="utf8"))
+    doc["config"]["seed"] = 42
+    path.write_text(json.dumps(doc), encoding="utf8")
+    with pytest.raises(ValueError, match="seed_mismatch"):
+        write_v5_parity_summary(tmp_path, "crisismmd", [11], protocols)
 
 
 def test_dc_lora_small_n_knots_global_opcm_tower_and_mg_clip_p4_cal() -> None:

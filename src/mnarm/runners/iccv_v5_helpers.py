@@ -8,6 +8,7 @@ import torch
 from torch.nn import functional as F
 
 from mnarm.data import PreprocessedTensorStore
+from mnarm.runners.iccv_gda import init_gda, score_gda
 from mnarm.eval import eval_retrieval_r1, eval_view_suite
 from mnarm.methods.author_analytic_cl import (
     MultimodalFeCAMClassifier,
@@ -185,8 +186,13 @@ def run_v5_optin_arms(
     want_arm: Callable[[str], bool], zs_by_tw: dict[str, list[int]], init_inc_cls: list[int],
     sensitivity_excluded_class: int | None, cal0_fx: dict[str, torch.Tensor] | None = None,
 ) -> None:
-    """Evaluate opt-in verbatim v5 baselines (RanPAC, FeCAM, MG-CLIP verbatim, DC-strict, val-scaled)."""
+    """Evaluate opt-in v5 baselines (GDA-CLIP, RanPAC, FeCAM, MG-CLIP verbatim, DC-strict, val-scaled)."""
     if bool(base_cfg.get("include_author_sota_v5", False)):
+        score_gda(
+            v5_extras, want_arm, cal0_fx or {}, protos_full, seen, sp_state, ds,
+            missing_mod_classes=init_inc_cls, zero_support_by_tower=zs_by_tw,
+            sensitivity_excluded_class=sensitivity_excluded_class,
+        )
         if want_arm("dc_lora_strict"):
             run_arm_fn("dc_lora_strict", "delta", merge_dc_lora_strict(exp_deltas, rank_per_task=lora_rank_eff), bank, None)
         if want_arm("joint_oracle_lmnar") and v5_extras.get("joint_lmnar_state") is not None:
@@ -240,15 +246,19 @@ def run_v5_optin_arms(
 
 
 def init_v5_extras(config: dict[str, Any], vlm: MultimodalVLM, num_classes: int, seed: int) -> dict[str, Any]:
-    """Initialize opt-in v5 verbatim author baselines and v6 closed-loop state."""
+    """Initialize opt-in v5 baseline adaptations and v6 closed-loop state."""
     from mnarm.runners.iccv_v6_helpers import init_v6_state, v6_enabled
 
     extras: dict[str, Any] = {}
     if bool(config.get("include_author_sota_v5", False)):
         m_dim = int(config.get("ranpac_m_dim", 10000))
+        subset = config.get("arms_subset")
+        if not subset or "ranpac" in subset:
+            extras["ranpac"] = MultimodalRanPACClassifier(vlm.embed_dim, num_classes, m_dim=m_dim, seed=seed, use_input_norm=True)
+        if not subset or "fecam" in subset:
+            extras["fecam"] = MultimodalFeCAMClassifier(vlm.embed_dim, alpha1=1.0, alpha2=0.0, shrink=True, norm_cov=True)
         extras.update({
-            "ranpac": MultimodalRanPACClassifier(vlm.embed_dim, num_classes, m_dim=m_dim, seed=seed, use_input_norm=True),
-            "fecam": MultimodalFeCAMClassifier(vlm.embed_dim, alpha1=1.0, alpha2=0.0, shrink=True, norm_cov=True),
+            "gda": init_gda(vlm.embed_dim, subset),
             "mgv_state": None, "mgv_heads": {}, "joint_lmnar_state": None, "joint_lmnar_bank": StreamingClassBank(),
         })
     if v6_enabled(config):
@@ -267,6 +277,8 @@ def step_v5_extras(
     """Update RanPAC, FeCAM (from bank_new_mod only), verbatim MG-CLIP, and V6 closed-loop stage."""
     if not extras:
         return
+    for model in extras.get("gda", {}).values():
+        model.update_stage(tf_b0_mod["text_x"], tf_b0_mod["text_y"], tf_b0_mod["image_x"], tf_b0_mod["image_y"])
     if want("ranpac") and "ranpac" in extras:
         extras["ranpac"].update_stage(tf_b0_mod["text_x"], tf_b0_mod["text_y"], tf_b0_mod["image_x"], tf_b0_mod["image_y"])
     if want("fecam") and "fecam" in extras:

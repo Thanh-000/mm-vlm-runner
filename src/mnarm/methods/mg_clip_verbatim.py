@@ -13,7 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from mnarm.core.determinism import hw_bf16_supported
+from mnarm.core.determinism import apply_scaled_update, hw_bf16_supported
 from mnarm.data.tensor_store import PreprocessedTensorStore, optimizer_batches
 from mnarm.methods.vlm_cl_sota import (
     IntraModalCosineClassifier,
@@ -160,6 +160,7 @@ def train_mg_clip_verbatim_stage(
         start_feats: dict[str, Any] = {}
         neg0 = _measure_mean_neg_by_mask(vlm, eval_specs, tensor_store, p_start, cls_lut, len(cls_ord), amp_dtype, amp_on, feats_out=start_feats)
         best_lora, best_feats = _dump_lora(wrapped), start_feats
+        amp_retries = 0
         stopped_ep, best_drift, opt_steps = 0, 0.0, 0
 
         if params and int(max_epochs) > 0:
@@ -169,20 +170,19 @@ def train_mg_clip_verbatim_stage(
                 vlm.clip.train()
                 for group in optimizer_batches(records, eff_bs, micro_bs, rng, tensor_store):
                     group_n = float(max(sum(len(c) for _, c in group), 1))
-                    opt.zero_grad(set_to_none=True)
-                    for views, chunk in group:
-                        batch = tensor_store.collate_chunk(views, chunk)
-                        dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
-                        y_loc = cls_lut.index_select(0, batch["label"].to(vlm.device, non_blocking=True))
-                        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
-                            p_cur = l2_normalize(vlm.encode_text(tok_p_dev)) if tok_p_dev is not None else p_ord
-                            feats = {m: (vlm.encode_text(dev_inp) if m == "text" else vlm.encode_image(dev_inp)) for m in views}
-                            z = _mean_proto_logits(feats, p_cur, vlm.logit_scale)
-                            loss_c = F.cross_entropy(z, y_loc) if (stage_idx == 1 or not old_ord) else _intra_cls_loss(z, y_loc, len(old_ord))
-                            loss = loss_c * (float(len(chunk)) / group_n)
-                        scaler.scale(loss).backward()
-                    scaler.step(opt)
-                    scaler.update()
+                    def backward() -> None:
+                        for views, chunk in group:
+                            batch = tensor_store.collate_chunk(views, chunk)
+                            dev_inp = {k: v.to(vlm.device, non_blocking=True) for k, v in batch.items() if k not in ("label", "sample_id")}
+                            y_loc = cls_lut.index_select(0, batch["label"].to(vlm.device, non_blocking=True))
+                            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
+                                p_cur = l2_normalize(vlm.encode_text(tok_p_dev)) if tok_p_dev is not None else p_ord
+                                feats = {m: (vlm.encode_text(dev_inp) if m == "text" else vlm.encode_image(dev_inp)) for m in views}
+                                z = _mean_proto_logits(feats, p_cur, vlm.logit_scale)
+                                loss_c = F.cross_entropy(z, y_loc) if (stage_idx == 1 or not old_ord) else _intra_cls_loss(z, y_loc, len(old_ord))
+                                loss = loss_c * (float(len(chunk)) / group_n)
+                            scaler.scale(loss).backward()
+                    amp_retries += apply_scaled_update(opt, scaler, backward)
                     opt_steps += 1
                 with torch.no_grad():
                     p_ep = l2_normalize(vlm.encode_prompts_current([orig_prompts[c] for c in cls_ord])) if orig_prompts is not None else p_ord
@@ -197,7 +197,7 @@ def train_mg_clip_verbatim_stage(
                 best_lora, best_feats, stopped_ep, best_drift = _dump_lora(wrapped), ep_feats, ep_i + 1, rel_drift
 
         mg_heads["text"].mgp_trace[int(stage_idx)] = {
-            "optimizer_steps": opt_steps,
+            "optimizer_steps": opt_steps, "amp_overflow_retries": amp_retries,
             "rel_drift": round(float(best_drift), 5),
             "stopped_epoch": int(stopped_ep),
             "lora_modules": len(wrapped),

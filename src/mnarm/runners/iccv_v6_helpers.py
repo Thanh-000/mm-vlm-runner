@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 import torch
 
+from mnarm.core.recipe import v6_enabled, v6_parameters
 from mnarm.data import PreprocessedTensorStore
 from mnarm.eval import holm_bonferroni_adjust, paired_bootstrap_diff
 from mnarm.methods.closed_loop_v6 import (
@@ -20,11 +21,6 @@ from mnarm.runners.iccv_arm_fit import fit_arm_bundle, score_arm_on_split
 from mnarm.runners.stage_ops import collect_train_features_by_modality, encode_prompts_under_payload
 
 CS2_CL_V6_ARMS = ("cs2_cl", "cs2_cl_em_opcm", "cs2_cl_gram_only")
-
-
-def v6_enabled(config: dict[str, Any]) -> bool:
-    """Return True when V6 Closed-Loop CS2-CL arms are enabled in config."""
-    return bool(config.get("include_cs2_cl_v6", False)) or str(config.get("recipe_version", "")).lower() == "v6"
 
 
 def init_v6_state(config: dict[str, Any], vlm: MultimodalVLM) -> dict[str, Any]:
@@ -81,15 +77,16 @@ def step_v6_stage(
         records=st["fit"], protos_full=protos_full, seen_so_far=seen_so_far,
         fallback_scale=vlm.logit_scale, shrinkage=config.get("shrinkage"),
     )
+    params = v6_parameters(config)
     v6_s, meta = train_closed_loop_v6_stage(
         vlm=vlm, records=st["fit"], posterior_targets=targets, base0_cache=b0_cache,
         stage_idx=stage_idx, epochs=int(config["epochs"]),
         effective_batch_size=eff_bs_cfg, micro_batch_size=eff_micro_bs,
         lr=float(config["lr"]), weight_decay=float(config["weight_decay"]),
         seed=int(seed) + 5000, use_amp=use_amp, tensor_store=store,
-        lam_par=float(config.get("v6_lam_par", 0.04)),
-        lam_perp=float(config.get("v6_lam_perp", 0.60)),
-        lam_bridge=float(config.get("v6_lam_bridge", 0.20)),
+        lam_par=params["v6_lam_par"],
+        lam_perp=params["v6_lam_perp"],
+        lam_bridge=params["v6_lam_bridge"],
     )
     v6_state["v6_updates"].append(meta)
     v6_state["v6_deltas"].append(vlm.extract_lora_delta(v6_s))
@@ -145,8 +142,8 @@ def eval_v6_arms(
     if not v6_state or not any(want_arm(a) for a in CS2_CL_V6_ARMS):
         return
     consolidator: GramFisherConsolidator = v6_state["consolidator"]
-    prior_a = float(base_cfg.get("v6_prior_alpha", 0.25))
-    ridge_f = float(base_cfg.get("v6_ridge_frac", 0.05))
+    params = v6_parameters(base_cfg)
+    prior_a, ridge_f = params["v6_prior_alpha"], params["v6_ridge_frac"]
     fit_prof = sp_state[next(iter(sp_state))]["prof"]
     cal_cache: dict[tuple[str, ...], torch.Tensor] = {}
     shared_zn_cache: dict[Any, Any] = {}

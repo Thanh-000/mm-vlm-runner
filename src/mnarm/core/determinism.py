@@ -17,6 +17,7 @@ import torch
 import transformers
 
 from mnarm.core.io import sha256_bytes
+from mnarm.core.recipe import rebq_parameters, v6_enabled, v6_parameters
 
 
 OPTIMIZER_BATCH_POLICY = "shuffle_rows_then_split_by_mask_amp_retry_v2"
@@ -167,6 +168,10 @@ def _run_identity_fields(
         "stage_contract_sha256": dh.get("stage_contract_sha256"),
         **({"arms_subset": sorted(str(a) for a in config["arms_subset"])} if config.get("arms_subset") else {}),
     }
+    if v6_enabled(config):
+        out.update(include_cs2_cl_v6=True, **v6_parameters(config))
+    if config.get("backbone") == "vilt_b32_rebq":
+        out["rebq"] = rebq_parameters(config)
     if v5_active:
         out.update(
             {

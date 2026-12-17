@@ -1,4 +1,4 @@
-"""Verbatim RebQ training loop, data collation, and 3-view evaluation helpers."""
+"""Adapted RebQ training loop, data collation, and 3-view evaluation helpers."""
 
 from __future__ import annotations
 
@@ -10,38 +10,37 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from mnarm.core.determinism import hw_bf16_supported
+from mnarm.core.determinism import apply_scaled_update, hw_bf16_supported
 
 
-_DUMMY_RGB_CACHE: dict[tuple[int, int], Image.Image] = {}
-
-
-def make_rebq_dummy_image(ref_image: Image.Image) -> Image.Image:
-    """Verbatim base_dataset.py:72 all-ones white dummy RGB image matching reference dimensions."""
-    size = ref_image.size
-    cached = _DUMMY_RGB_CACHE.get(size)
-    if cached is None:
-        cached = Image.new("RGB", size, color=(255, 255, 255))
-        if len(_DUMMY_RGB_CACHE) < 512:
-            _DUMMY_RGB_CACHE[size] = cached
-    return cached
+def make_rebq_dummy_image(ref_image: Image.Image | None = None) -> Image.Image:
+    """Use a fixed ViLT placeholder so hidden image geometry cannot affect the pixel mask."""
+    return Image.new("RGB", (384, 384), color=(255, 255, 255))
 
 
 def rebq_collate_fn(items: list[dict[str, Any]], processor: Any, training: bool, max_length: int = 40) -> dict[str, Any]:
-    """Verbatim Tree-Shu-Zhao/RebQ.pytorch our_collate_fn with synthetic missing_types 3 & 4."""
+    """Adapted Tree-Shu-Zhao/RebQ.pytorch our_collate_fn with synthetic missing_types 3 & 4."""
     images, texts, labels, missing_types, rec_gts = [], [], [], [], []
     aug_imgs, aug_txts, aug_mts = [], [], []
     for idx, it in enumerate(items):
-        img: Image.Image = it["image"]
-        txt: str = str(it["text"])
         mt = int(it["missing_type"])
-        images.append(make_rebq_dummy_image(img) if mt == 2 else img)
-        texts.append("" if mt == 1 else txt)
+        if mt not in (0, 1, 2):
+            raise ValueError(f"Invalid input missing_type: {mt}")
+        txt = "" if mt == 1 else str(it["text"])
+        if mt == 2:
+            img = make_rebq_dummy_image()
+        elif "image" in it:
+            img = it["image"]
+        else:
+            with Image.open(it["image_path"]) as original:
+                img = original.convert("RGB")
+        images.append(img)
+        texts.append(txt)
         labels.append(int(it["label"]))
         missing_types.append(mt)
         if training and mt == 0:
             aug_imgs.append(img); aug_txts.append(""); aug_mts.append(3); rec_gts.append(idx)
-            aug_imgs.append(make_rebq_dummy_image(img)); aug_txts.append(txt); aug_mts.append(4); rec_gts.append(idx)
+            aug_imgs.append(make_rebq_dummy_image()); aug_txts.append(txt); aug_mts.append(4); rec_gts.append(idx)
     images.extend(aug_imgs); texts.extend(aug_txts); missing_types.extend(aug_mts)
     inputs = processor(text=texts, images=images, return_tensors="pt", padding=True, truncation=True, max_length=int(max_length))
     return {"inputs": inputs, "labels": torch.tensor(labels, dtype=torch.long), "missing_types": missing_types, "rec_gts": rec_gts, "num_aug": len(aug_mts)}
@@ -73,29 +72,28 @@ def train_rebq_stage(
     rng = random.Random(int(seed) + int(task_id) * 131 + 7)
     lo, hi = int(valid_class_range[0]), int(valid_class_range[1])
     model.train()
-    steps = 0
+    steps = amp_retries = 0
     for _ in range(int(epochs)):
         order = list(range(len(items)))
         rng.shuffle(order)
         for st in range(0, len(order), max(1, int(batch_size))):
             chunk = [items[i] for i in order[st : st + max(1, int(batch_size))]]
             batch = rebq_collate_fn(chunk, model.vilt_processor, training=True, max_length=model.cfg.max_length)
-            opt.zero_grad(set_to_none=True)
-            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
-                out = model(batch)
-                logits = out["logits"][:, :hi].clone()
-                if model.cfg.freeze_logits and lo > 0:
-                    logits[:, :lo] = -100.0
-                loss = F.cross_entropy(logits, out["labels"])
-                if out.get("reconstruction_loss") is not None:
-                    loss = loss + float(model.cfg.alpha) * out["reconstruction_loss"]
-            scaler.scale(loss).backward()
-            scaler.step(opt)
-            scaler.update()
+            def backward() -> None:
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_on):
+                    out = model(batch)
+                    logits = out["logits"][:, :hi].clone()
+                    if model.cfg.freeze_logits and lo > 0:
+                        logits[:, :lo] = -100.0
+                    loss = F.cross_entropy(logits, out["labels"])
+                    if out.get("reconstruction_loss") is not None:
+                        loss = loss + float(model.cfg.alpha) * out["reconstruction_loss"]
+                scaler.scale(loss).backward()
+            amp_retries += apply_scaled_update(opt, scaler, backward)
             sched.step()
             steps += 1
     model.eval()
-    return {"task_id": int(task_id), "valid_class_range": [lo, hi], "optimizer_steps": steps, "n_items": len(items)}
+    return {"task_id": int(task_id), "valid_class_range": [lo, hi], "optimizer_steps": steps, "amp_overflow_retries": amp_retries, "n_items": len(items)}
 
 
 @torch.inference_mode()

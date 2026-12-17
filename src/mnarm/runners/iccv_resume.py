@@ -9,11 +9,12 @@ from typing import Any
 
 from mnarm.data.replay_and_hashes import is_resume_config_and_lock_valid
 from mnarm.methods import ALL_MERGE_METHODS
+from mnarm.runners.iccv_gda import GDA_ARMS
 from mnarm.runners.iccv_report import SEQ_ORACLE_ARMS
 from mnarm.runners.iccv_v6_helpers import CS2_CL_V6_ARMS, v6_enabled
 
 
-AUTHOR_SOTA_V5_ARMS = ("ranpac", "fecam", "mg_clip_verbatim", "dc_lora_strict", "joint_oracle_lmnar")
+AUTHOR_SOTA_V5_ARMS = (*GDA_ARMS, "ranpac", "fecam", "mg_clip_verbatim", "dc_lora_strict", "joint_oracle_lmnar")
 VAL_SCALED_MERGE_ARMS = ("opcm_val_a", "tsvm_val_a", "iso_cts_val_a", "dc_lora_val_a", "ta_sum_val_a")
 
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from mnarm.core.determinism import compute_run_fingerprint
 from mnarm.core.io import sha256_bytes
+from mnarm.core.recipe import v6_enabled, v6_parameters
 
 
 def cluster_by_identity(records: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -242,6 +243,10 @@ def is_resume_config_and_lock_valid(
 ) -> bool:
     """Strictly validate cached run config, completed RUN_LOCK status, run_id, and run_fingerprint provenance."""
     if expected_cfg is not None:
+        if v6_enabled(cached_cfg) != v6_enabled(expected_cfg):
+            return False
+        if v6_enabled(expected_cfg) and v6_parameters(cached_cfg) != v6_parameters(expected_cfg):
+            return False
         if str(cached_cfg.get("dataset", "crisismmd")) != str(expected_cfg.get("dataset", "crisismmd")):
             return False
         if str(cached_cfg.get("protocol", "")).upper() != str(expected_cfg.get("protocol", "")).upper():

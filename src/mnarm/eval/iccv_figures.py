@@ -10,8 +10,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from mnarm.methods import ALL_MERGE_METHODS
-
 SEQ_ARMS = ("theta0_frozen", "seq_ft", "seq_magmax", "seq_tower_ce", "seq_lmnar", "mg_clip", "pal_rls", "seq_replay256", "joint_oracle", "cs2_cl", "cs2_cl_em_opcm", "cs2_cl_gram_only")
 
 
@@ -47,6 +45,9 @@ def _anchor_proto(per_proto: dict[str, dict[str, Any]]) -> tuple[str, dict[str, 
 
 
 def _plot_regimes(backbone: str, per_proto: dict[str, dict[str, Any]], fig_dir: Path) -> list[Path]:
+    # Figure generation is optional. Do not initialize methods while importing metrics.
+    from mnarm.methods.merging import ALL_MERGE_METHODS
+
     protos = list(per_proto.keys())
     order = [a for a in (list(ALL_MERGE_METHODS) + list(SEQ_ARMS)) if any(a in per_proto[p]["arms"] for p in protos)]
     y_pos = list(range(len(order)))

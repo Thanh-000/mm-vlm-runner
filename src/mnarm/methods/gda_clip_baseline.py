@@ -1,4 +1,4 @@
-"""Verbatim GDA-CLIP (Wang et al., ICLR 2024, mrflogs/ICLR24) streaming baseline for multimodal VLMs."""
+"""Adapted GDA-CLIP (Wang et al., ICLR 2024, mrflogs/ICLR24) streaming baseline for multimodal VLMs."""
 
 from __future__ import annotations
 

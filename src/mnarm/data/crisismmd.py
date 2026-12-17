@@ -53,7 +53,10 @@ def uid_hash(*parts: Any) -> str:
     return sha256_bytes(raw)
 
 
-def _read_crisismmd_tsv_texts(splits_zip: Path, split_name: str) -> dict[str, str]:
+def _read_crisismmd_tsv_texts(splits_zip: Path, split_name: str, rows: list[dict[str, Any]]) -> dict[str, str]:
+    expected = {r["sample_id"]: r for r in rows}
+    if len(expected) != len(rows):
+        raise ValueError(f"Duplicate manifest UID in {split_name}")
     texts: dict[str, str] = {}
     with zipfile.ZipFile(splits_zip) as zf:
         matches = [
@@ -65,7 +68,20 @@ def _read_crisismmd_tsv_texts(splits_zip: Path, split_name: str) -> dict[str, st
             raise ValueError(f"Expected 1 TSV for split={split_name} in {splits_zip}, found {matches}")
         with zf.open(matches[0]) as stream:
             for row in csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig"), delimiter="\t"):
-                texts[uid_hash(row["tweet_id"], row["image_id"])] = row["tweet_text"]
+                uid = uid_hash(row["tweet_id"], row["image_id"])
+                if uid in texts or uid not in expected:
+                    raise ValueError(f"Duplicate or unexpected TSV UID in {split_name}: {uid}")
+                ref = expected[uid]
+                if "image" in row and row["image"] != ref["image"]:
+                    raise ValueError(f"Image path mismatch in {split_name}: {uid}")
+                for field in ("label", "label_text", "label_image"):
+                    if field in row and field in ref:
+                        idx = int(ref[field])
+                        if not 0 <= idx < len(CRISISMMD_CLASSES) or CRISISMMD_CLASSES[idx] != row[field]:
+                            raise ValueError(f"Manifest/TSV {field} mismatch in {split_name}: {uid}")
+                texts[uid] = row["tweet_text"]
+    if texts.keys() != expected.keys():
+        raise ValueError(f"Missing TSV UIDs in {split_name}")
     return texts
 
 
@@ -148,12 +164,15 @@ def load_crisismmd_contracts(
     pc_bytes = pc_path.read_bytes()
 
     manifest = json.loads(manifest_bytes)
-    plans = json.loads(plans_bytes)[protocol]
     pc = json.loads(pc_bytes)
 
     splits_zip = seq_inputs_dir / "splits.zip"
+    if manifest.get("classes", CRISISMMD_CLASSES) != CRISISMMD_CLASSES or manifest.get("primary_target", "label_for_all_modes") != "label_for_all_modes":
+        raise ValueError("CrisisMMD requires canonical class order and a common label for all views")
+    if "annotation_sha256" in manifest and manifest["annotation_sha256"] != sha256_file(splits_zip):
+        raise ValueError("CrisisMMD splits.zip differs from manifest annotation_sha256")
     active_splits = ("train", "dev", "test") if allow_test else ("train", "dev")
-    texts_by_split = {sp: _read_crisismmd_tsv_texts(splits_zip, sp) for sp in active_splits}
+    texts_by_split = {sp: _read_crisismmd_tsv_texts(splits_zip, sp, manifest["rows"][sp]) for sp in active_splits}
 
     lookup: dict[str, dict[str, Any]] = {}
     earlier_images: set[str] = set()
@@ -254,6 +273,7 @@ def load_crisismmd_contracts(
             for r_t in dyn["test"]:
                 r_t["group_id"] = sha_by_uid.get(r_t["uid"], r_t["uid"])
         return dyn
+    plans = json.loads(plans_bytes)[protocol]
     stage_plans: list[dict[str, Any]] = []
     joint_so_far: dict[str, dict[str, Any]] = {}
     obs_mods: dict[str, set[str]] = {}
@@ -322,13 +342,7 @@ def load_crisismmd_contracts(
 
 
 __all__ = [
-    "CRISISMMD_CLASSES",
-    "MaskedRowsDataset",
-    "ORIGINAL_PROMPTS",
-    "PreprocessedTensorStore",
-    "UNSEEN_PROMPTS",
-    "assert_zero_split_overlap",
-    "extract_contracts_from_a2z_zip",
-    "load_crisismmd_contracts",
-    "uid_hash",
+    "CRISISMMD_CLASSES", "ORIGINAL_PROMPTS", "UNSEEN_PROMPTS",
+    "MaskedRowsDataset", "PreprocessedTensorStore", "assert_zero_split_overlap",
+    "extract_contracts_from_a2z_zip", "load_crisismmd_contracts", "uid_hash",
 ]

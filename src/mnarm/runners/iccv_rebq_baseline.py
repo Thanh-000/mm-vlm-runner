@@ -1,4 +1,4 @@
-"""Native-architecture official RebQ (PromptedVilt) runner on P1-P4 MNAR protocols."""
+"""Native-architecture adapted RebQ (PromptedVilt) runner on P1-P4 MNAR protocols."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import torch
 from PIL import Image
 
 from mnarm.core import _git_metadata, build_run_lock, compute_code_tree_sha256, load_yaml, seed_everything, write_json_atomic
+from mnarm.core.recipe import rebq_parameters
 from mnarm.data import load_benchmark_contracts
 from mnarm.eval import eval_view_suite
 from mnarm.methods.rebq_official import (
@@ -26,36 +27,38 @@ from mnarm.runners.iccv_uid_and_ckpt import build_uid_predictions_artifact
 
 def _mask_to_missing_type(mask: list[str] | tuple[str, ...]) -> int:
     s = set(mask)
-    if "text" in s and "image" in s:
-        return 0
-    if "image" in s:
-        return 1
-    return 2
+    if not s or not s <= {"text", "image"}:
+        raise ValueError(f"Invalid RebQ observation mask: {mask!r}")
+    return 0 if len(s) == 2 else (1 if "image" in s else 2)
 
 
 def _build_rebq_items(
     records: list[dict[str, Any]],
     lookup: dict[str, dict[str, Any]],
     cls_to_slot: dict[int, int],
-    img_cache: dict[str, Image.Image],
+    img_cache: dict[str, Image.Image] | None = None,
 ) -> list[dict[str, Any]]:
+    """Only expose permitted fields. Decode observed images lazily unless explicitly cached."""
     items: list[dict[str, Any]] = []
     for rec in records:
         uid = str(rec["uid"])
         info = lookup[uid]
-        im_path = str(info.get("image") or info.get("image_path"))
-        if im_path not in img_cache:
-            with Image.open(im_path) as im:
-                img_cache[im_path] = im.convert("RGB")
-        items.append(
-            {
-                "uid": uid,
-                "image": img_cache[im_path],
-                "text": str(info.get("text", "")),
-                "label": int(cls_to_slot[int(rec["label"])]),
-                "missing_type": _mask_to_missing_type(rec.get("mask", ("text", "image"))),
-            }
-        )
+        mt = _mask_to_missing_type(rec.get("mask", ("text", "image")))
+        item = {"uid": uid, "label": int(cls_to_slot[int(rec["label"])]), "missing_type": mt}
+        if mt != 1:
+            item["text"] = str(info["text"])
+        if mt != 2:
+            path = info.get("image") or info.get("image_path")
+            if not path:
+                raise ValueError(f"Missing observed image for {uid}")
+            if img_cache is None:
+                item["image_path"] = str(path)
+            else:
+                if str(path) not in img_cache:
+                    with Image.open(path) as im:
+                        img_cache[str(path)] = im.convert("RGB")
+                item["image"] = img_cache[str(path)]
+        items.append(item)
     return items
 
 
@@ -104,37 +107,30 @@ def run_iccv_rebq_protocol(
 
     device = str(config.get("device", "cuda" if torch.cuda.is_available() else "cpu"))
     use_amp = bool(config.get("use_amp", True)) and device == "cuda"
-    rebq_model_id = str(config.get("rebq_model_id", "dandelin/vilt-b32-mlm"))
+    recipe = rebq_parameters(config)
     if model_override is not None:
         model = model_override.to(device)
     else:
-        rcfg = RebQConfig(
-            total_labels=len(discovery_order), num_tasks=max(1, n_distinct_tasks), model_id=rebq_model_id,
-            max_length=int(config.get("rebq_max_length", 40)), pool_size=int(config.get("rebq_pool_size", 128)),
-            alpha=float(config.get("rebq_alpha", 0.01)), epochs=int(config.get("rebq_epochs", 10)),
-            batch_size=int(config.get("rebq_batch_size", 4)), lr=float(config.get("rebq_lr", 1e-4)),
-            freeze_logits=bool(config.get("rebq_freeze_logits", True)),
-        )
+        rcfg = RebQConfig(total_labels=len(discovery_order), num_tasks=max(1, n_distinct_tasks), **recipe)
         model = RebQModel(rcfg).to(device)
 
     repo_root = Path(__file__).resolve().parents[3]
     out_dir.mkdir(parents=True, exist_ok=True)
     lock_cfg = {
         **config, "dataset": ds_name, "protocol": proto, "backbone": "vilt_b32_rebq",
-        "model_id": rebq_model_id, "revision": None, "seed": seed, "split_seed": split_seed,
+        "model_id": recipe["model_id"], "revision": None, "seed": seed, "split_seed": split_seed,
         "class_order_seed": cls_seed, "mnar_missing_rate": mnar_r, "text_source_mode": txt_mode,
         "allow_test": allow_test,
     }
     lock_start = build_run_lock(lock_cfg, repo_root=repo_root, dataset_hashes=ds["hashes"], status="in_progress")
     write_json_atomic(out_dir / "RUN_LOCK.json", lock_start)
 
-    cache = img_cache if img_cache is not None else {}
     stage_traces: list[dict[str, Any]] = []
     next_task_id = seen_cnt = stage1_cnt = 0
     t0 = time.perf_counter()
     for st in stages:
         new_c = [int(c) for c in st["new_classes"]]
-        items = _build_rebq_items(st["fit"], ds["lookup"], cls_to_slot, cache)
+        items = _build_rebq_items(st["fit"], ds["lookup"], cls_to_slot, img_cache)
         if st.get("is_completion") and not new_c:
             tid, v_range = 0, (0, max(1, stage1_cnt))
         else:
@@ -161,7 +157,7 @@ def run_iccv_rebq_protocol(
         splits.append(("test", [r for r in ds["test"] if int(r["label"]) in set(seen_final)]))
 
     for sp_name, rows in splits:
-        ev_items = _build_rebq_items(rows, ds["lookup"], cls_to_slot, cache)
+        ev_items = _build_rebq_items(rows, ds["lookup"], cls_to_slot, img_cache)
         logits = eval_rebq_views(
             model, ev_items, num_seen=len(seen_final), slot_order_for_seen=slot_order_for_seen, batch_size=ev_bs, use_amp=use_amp,
         )
@@ -210,6 +206,10 @@ def is_rebq_protocol_valid(
     if not lk.get("run_id") or pv.get("run_id") != lk.get("run_id") or "rebq_vilt" not in (doc.get("arms") or {}):
         return None
     cfg_d = doc.get("config") if isinstance(doc.get("config"), dict) else (pv.get("config") if isinstance(pv.get("config"), dict) else {})
+    if cfg_d.get("backbone") != "vilt_b32_rebq" or rebq_parameters(cfg_d) != rebq_parameters(expected_cfg):
+        return None
+    if pv.get("run_fingerprint") != lk.get("run_fingerprint") or not lk.get("run_fingerprint"):
+        return None
     exp_seed = int(expected_cfg.get("seed", 11))
     exp_cos = 11 if expected_cfg.get("class_order_seed") is None else int(expected_cfg["class_order_seed"])
     got_cos = 11 if cfg_d.get("class_order_seed") is None else int(cfg_d["class_order_seed"])
@@ -235,7 +235,7 @@ def run_iccv_rebq_suite(
     protocols: list[str] | tuple[str, ...] | None = None, resume: bool = False,
     confirm_freeze: bool = False, model_factory: Callable[[dict[str, Any]], RebQModel] | None = None,
 ) -> dict[str, Any]:
-    """Run native PromptedVilt RebQ across protocols sharing one PIL cache with fast lock-verified resume."""
+    """Run native PromptedVilt RebQ across protocols with batch-local image decoding and fast lock-verified resume."""
     allow_test = bool(confirm_freeze or config.get("confirm_freeze", False))
     protos = [str(p).upper() for p in (protocols or ("P4", "P3", "P2", "P1"))]
     ds_name, seed_i = str(config.get("dataset", "crisismmd")), int(config.get("seed", 11))
@@ -243,7 +243,6 @@ def run_iccv_rebq_suite(
     repo_root = Path(__file__).resolve().parents[3]
     git_c, code_sha = _git_metadata(repo_root)["git_commit"], compute_code_tree_sha256(repo_root)
     out_dir.mkdir(parents=True, exist_ok=True)
-    shared_img_cache: dict[str, Image.Image] = {}
     per_proto: dict[str, dict[str, Any]] = {}
     for p in protos:
         p_out = out_dir / f"vilt_b32_rebq_{p.lower()}"
@@ -261,7 +260,7 @@ def run_iccv_rebq_suite(
                 per_proto[p] = c_dev
                 continue
         mdl_ov = model_factory(pcfg) if model_factory is not None else None
-        per_proto[p] = run_iccv_rebq_protocol(pcfg, seq_inputs, images_dir, p_out, confirm_freeze=allow_test, model_override=mdl_ov, img_cache=shared_img_cache)
+        per_proto[p] = run_iccv_rebq_protocol(pcfg, seq_inputs, images_dir, p_out, confirm_freeze=allow_test, model_override=mdl_ov)
     return {"schema": "mnarm-iccv-rebq-suite-v1", "backbone": "vilt_b32_rebq", "allow_test": allow_test, "protocols": list(per_proto.keys())}
 
 
