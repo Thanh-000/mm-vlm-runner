@@ -12,8 +12,6 @@ from mnarm.data.archive_ops import aria2_download_file, extract_archive_safe
 from mnarm.data.dataset_inventory import valid_image_file
 
 DMD_UCI_URL = "https://archive.ics.uci.edu/static/public/456/multimodal+damage+identification+for+humanitarian+computing.zip"
-# SHA-256 of sorted "relative_path\tbyte_count\n" entries for the .jpg/.txt
-# files in UCI dataset 456's published directory listing (11,711 entries).
 DMD_UCI_LISTING_SHA256 = "04ccad05d000d2087333386ef73dd3838f2d340e8a0262f1e8c24344d39e002c"
 _DMD_DIR_MAP = {
     "fires": 0, "fire": 0,

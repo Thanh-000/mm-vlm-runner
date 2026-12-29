@@ -28,7 +28,6 @@ def analyze_co_observation_graph(records: list[dict[str, Any]], seen_classes: li
             if tw in tower_cls_counts:
                 tower_cls_counts[tw][cls] += 1
 
-    # Connected components of G_obs under exact co-observed mask patterns M
     adj: dict[int, set[int]] = {c: set() for c in seen}
     mask_supports: dict[str, list[int]] = {}
     for views, cls_map in sorted(mask_cls_counts.items()):

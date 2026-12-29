@@ -191,14 +191,12 @@ def test_gram_fisher_consolidation_beats_mergers_and_is_mnar_immune() -> None:
     assert mse_gf < _func_mse(d_opcm) * 0.7
     assert mse_gf < _func_mse(d_tsvm) * 0.7
 
-    # Zero-support MNAR dead stage (gamma = 0) leaves d_gf bit-identical
     zero_d = {k: torch.zeros_like(v) for k, v in deltas[0].items()}
     cons.stages_info.append({"stage": 5, "is_completion": False, "gamma": {"text": 0.0, "image": 0.0}, "fit_grams": {blk: torch.eye(16, dtype=torch.float64) for blk in cons.blocks}})
     d_gf_mnar = cons.consolidate([*deltas, zero_d], prior_alpha=0.10, ridge_frac=0.01)
     for k in d_gf:
         assert torch.allclose(d_gf[k], d_gf_mnar[k], atol=1e-6)
 
-    # Completion stage replaces previous stage cleanly without double counting
     cons2 = GramFisherConsolidator(vlm)
     cons2.stages_info = [
         {"stage": 1, "is_completion": False, "gamma": {"text": 2.0, "image": 2.0}, "fit_grams": {blk: cons.stages_info[0]["fit_grams"][blk] for blk in cons.blocks}},
@@ -220,13 +218,11 @@ def test_loo_guarded_reanchor_and_conjugate_bayes_v6() -> None:
     g = torch.Generator().manual_seed(9)
     n, d = 40, 32
     u0 = l2_normalize(torch.randn(n, d, generator=g))
-    # Pure zero-drift small finite-sample noise -> loo_guard should stay inactive (exact identity)
     um_noise = l2_normalize(u0 + 0.03 * torch.randn(n, d, generator=g))
     res_noise = fit_canonical_reanchor(u0, um_noise, anchor_weight=0.05, loo_guard=True)
     assert res_noise["active"] is False
     assert torch.allclose(res_noise["q_mat"], torch.eye(d), atol=1e-6)
 
-    # Genuine 25-degree orthogonal rotation -> loo_guard activates and recovers alignment
     theta = math.radians(25.0)
     rot = torch.eye(d)
     for k in range(0, 8, 2):
@@ -237,7 +233,6 @@ def test_loo_guarded_reanchor_and_conjugate_bayes_v6() -> None:
     assert res_rot["active"] is True
     assert res_rot["cos_after"] > res_rot["cos_before"] + 0.02
 
-    # conjugate_bayes stays backward-compatible while conjugate_bayes_v6 fits cleanly with adaptive n0_eb
     bank = StreamingClassBank()
     protos = l2_normalize(torch.randn(4, d, generator=g))
     tx = l2_normalize(torch.cat([protos[c].unsqueeze(0) + 0.1 * torch.randn(12, d, generator=g) for c in range(4)], 0))
@@ -259,7 +254,7 @@ def test_inactive_tower_exact_zero_delta_and_e2e_v6_same_bank(tmp_path: Path, mo
     g = torch.Generator().manual_seed(77)
     class_mu_t = l2_normalize(torch.randn(4, d, generator=g))
     class_mu_i = l2_normalize(torch.randn(4, d, generator=g))
-    protos_full = l2_normalize(torch.randn(4, d, generator=g))  # intentionally misaligned static prompts
+    protos_full = l2_normalize(torch.randn(4, d, generator=g))
     unseen_protos = l2_normalize(torch.randn(4, d, generator=g))
 
     tensors: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
@@ -270,7 +265,6 @@ def test_inactive_tower_exact_zero_delta_and_e2e_v6_same_bank(tmp_path: Path, mo
             tensors[uid] = (class_mu_t[c].unsqueeze(0).repeat(2, 1) + 0.12 * torch.randn(2, d, generator=g),
                             class_mu_i[c].unsqueeze(0).repeat(2, 1) + 0.12 * torch.randn(2, d, generator=g))
             if c in (0, 1):
-                # Stage 1: class 0 paired, class 1 text-only -> image has ONLY 1 class (must freeze!)
                 recs_s1.append({"uid": uid, "label": c, "mask": ["text", "image"] if c == 0 else ["text"], "group_id": uid})
             else:
                 recs_s2.append({"uid": uid, "label": c, "mask": ["text", "image"], "group_id": uid})
@@ -288,7 +282,6 @@ def test_inactive_tower_exact_zero_delta_and_e2e_v6_same_bank(tmp_path: Path, mo
             b0_cache["text"][uid] = vlm.encode_text({"input_ids": xt.unsqueeze(0)})[0]
             b0_cache["image"][uid] = vlm.encode_image({"pixel_values": xi.unsqueeze(0)})[0]
 
-    # Verify Stage-1 inactive image tower freezes bit-exact to 0.0
     tx1 = torch.stack([b0_cache["text"][r["uid"]] for r in recs_s1], 0)
     ty1 = torch.tensor([r["label"] for r in recs_s1], dtype=torch.long)
     ix1 = torch.stack([b0_cache["image"][r["uid"]] for r in recs_s1 if "image" in r["mask"]], 0)
@@ -311,7 +304,6 @@ def test_inactive_tower_exact_zero_delta_and_e2e_v6_same_bank(tmp_path: Path, mo
         if k.startswith("vision_model."):
             assert float(v.abs().max().item()) == 0.0
 
-    # End-to-end run_single_protocol_same_bank with V6 arms_subset
     fake_ds = {
         "name": "disaster_m3", "protocol": "P4", "orig_prompts": [f"p{i}" for i in range(4)],
         "unseen_prompts": [f"u{i}" for i in range(4)], "early_classes": [0, 1], "late_classes": [2, 3],
@@ -343,7 +335,6 @@ def test_inactive_tower_exact_zero_delta_and_e2e_v6_same_bank(tmp_path: Path, mo
     valid_cached = _is_v21_valid(out_dir / "ICCV_PROTOCOL_RESULTS.json", cfg, fake_ds["hashes"], out_dir / "RUN_LOCK.json", expected_split="dev")
     assert valid_cached is not None
 
-    # Verify COLAB_FREE_TURBO 5-arm subset skips V5 stage_expert completely and renders cleanly without tsvm
     cfg_turbo = {**cfg, "arms_subset": ["theta0_frozen", "gda_clip_ks", "gda_clip_oas_val_a", "ranpac", "fecam", "cs2_cl", "cs2_cl_em_opcm"]}
     out_turbo = tmp_path / "v6_turbo"
     res_turbo = run_single_protocol_same_bank(cfg_turbo, tmp_path, tmp_path, out_turbo, vlm, protos_full, unseen_protos, store, {}, base0_cache=b0_cache)  # type: ignore[arg-type]
@@ -385,7 +376,6 @@ def test_gram_hook_no_fp16_autocast_overflow() -> None:
     d = 8
     vlm = _MiniVLM(d=d, seed=5)
     cons = GramFisherConsolidator(vlm)
-    # 100,000 tokens of ~1.0 magnitude -> diagonal sum ~100,000 > FP16_MAX (65,504); must not overflow under autocast!
     x_big = torch.ones((500, 200, d), dtype=torch.float32)
     store = _MiniStore({"u0": (x_big[0], x_big[0])})
 

@@ -59,13 +59,23 @@ def merge_task_deltas(
     deltas: list[dict[str, torch.Tensor]],
     method: str,
     rank_per_task: int = 8,
+    **pgm_kwargs,
 ) -> dict[str, torch.Tensor]:
-    """Merge chronologically ordered per-stage dense LoRA delta dicts."""
+    """Merge chronologically ordered per-stage dense LoRA delta dicts.
+
+    ``method='pgm'`` (Platonic Gauge Merging, mnarm.methods.pgm) is not part of ALL_MERGE_METHODS; it accepts
+    ``pgm_kwargs`` and equals OPCM when none are given.
+    """
     if not deltas:
         raise ValueError("Cannot merge an empty list of task deltas")
     keys = sorted(deltas[0])
     if len(deltas) == 1:
         return {k: deltas[0][k].float().cpu().clone() for k in keys}
+    if method == "pgm":
+        from mnarm.methods.pgm import pgm_merge
+        return pgm_merge(deltas, keys, **pgm_kwargs)
+    if pgm_kwargs:
+        raise TypeError(f"unexpected keyword arguments for method {method!r}: {sorted(pgm_kwargs)}")
     if method == "mean":
         return {k: torch.stack([d[k].float().cpu() for d in deltas]).mean(dim=0) for k in keys}
     if method == "exposure":

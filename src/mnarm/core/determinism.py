@@ -217,7 +217,6 @@ def comparison_mismatches(records: Iterable[dict[str, Any]], *, across_rates: bo
         order = config.get("class_order_seed")
         fields["class_order_seed"] = 11 if order is None else int(order)
         if axis == "fixed_order_seed":
-            # Fractional missingness can change the observed masks even at a fixed class order.
             fields["fit_cal_schedule"] = prov.get("observed_schedule_sha256") or prov.get("stage_contract_sha256")
         fields["optimizer_batch_policy"] = prov.get("optimizer_batch_policy")
         if axis == "backbone" and fields["optimizer_batch_policy"] == OPTIMIZER_BATCH_POLICY:

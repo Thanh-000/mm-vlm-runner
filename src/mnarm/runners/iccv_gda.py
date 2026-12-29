@@ -52,7 +52,6 @@ def score_gda(
             model = stream
             cal_n = {tw: 0 for tw in stream.towers}
             if tuned:
-                # Share read-only fit statistics but isolate the selected coefficients.
                 model = copy(stream)
                 model.towers = {tw: copy(tower) for tw, tower in stream.towers.items()}
                 labels = extras["cal0_labels"]

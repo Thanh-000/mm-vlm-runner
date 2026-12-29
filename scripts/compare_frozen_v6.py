@@ -58,8 +58,6 @@ def load_inputs(cache, snapshot):
                              image_sha256=inventory[sp][r["sample_id"]] if sp != "test" else "") for r in records]
         data = {}
         for sp, keys in (("train", [f"P1/stage{i}" for i in range(1, 5)]), ("dev", ["evaluator/dev"])):
-            # The old delayed-completion P1 cache covers all frozen views. Its original stage
-            # schedule is NOT used. Index by UID and project to the pilot masks before fitting.
             idx = {r["uid"]: i for i, r in enumerate(rows[sp])}
             x = {tw: torch.full((len(idx), 512), torch.nan) for tw in TOWERS}
             for key in keys:
@@ -154,7 +152,6 @@ def evaluate(out, p, ds, data, prompts, scale, doc, pred):
     score_gda(dict(gda=gda, cal0_labels=cal_y), lambda _: True, cal_fx, prompts, CLASSES, {"dev": st}, ds)
     meta = {a: rec["gda"] for a, rec in st["arms"].items()}
     predictions = {key.split(":")[0]: views for key, views in st["uid_preds"].items()}
-    # Post-hoc diagnostics. Never use these predictions to choose reported alpha.
     for base, model in gda.items():
         for suffix in ("", "_val_a"):
             name = base + suffix

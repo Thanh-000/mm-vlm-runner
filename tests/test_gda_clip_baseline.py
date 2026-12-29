@@ -21,7 +21,6 @@ def test_gda_clip_streaming_matches_author_batch_formula() -> None:
     labels = torch.arange(80) % k
     protos = F.normalize(torch.randn((k, d), generator=gen, dtype=torch.float64), dim=-1)
 
-    # Exact verbatim mrflogs/ICLR24/main_few_shots.py:49-57 formula on full batch
     mus = torch.cat([vecs[labels == c].mean(dim=0, keepdim=True) for c in range(k)], dim=0)
     center_vecs = torch.cat([vecs[labels == c] - mus[c].unsqueeze(0) for c in range(k)], dim=0)
     cov_batch = center_vecs.T.cov()
@@ -29,7 +28,6 @@ def test_gda_clip_streaming_matches_author_batch_formula() -> None:
     w_ref = mus @ cov_inv_ref
     b_ref = math.log(1.0 / k) - 0.5 * (mus * w_ref).sum(dim=-1)
 
-    # Streaming update across 3 uneven stages with repeated classes
     tw = GDACLIPTower(embed_dim=d, cov_mode="ks_verbatim", missing_class_mode="zero_gda", zs_scale=100.0, alpha=1.0)
     tw.update(vecs[:23], labels[:23])
     tw.update(vecs[23:55], labels[23:55])
@@ -49,19 +47,16 @@ def test_gda_clip_zero_support_pathology_vs_cs2_tf() -> None:
     """Under zero-support MNAR on a narrow low-rank VLM cone, CS2-TF beats GDA-CLIP on ZS-Uni & Paired F1."""
     gen = torch.Generator().manual_seed(42)
     d, k = 64, 6
-    # Shared low-rank latent class directions in an 8D active subspace + orthogonal cone axes (modality gap)
     q_orth, _ = torch.linalg.qr(torch.randn((d, d), generator=gen, dtype=torch.float64))
     axis_t, axis_i, axis_p = q_orth[:, 0], q_orth[:, 1], q_orth[:, 2]
-    basis_sem = q_orth[:, 3:11]  # 8D semantic subspace
+    basis_sem = q_orth[:, 3:11]
     rot_ti, _ = torch.linalg.qr(torch.randn((8, 8), generator=gen, dtype=torch.float64))
 
     sem_coords = F.normalize(torch.randn((k, 8), generator=gen, dtype=torch.float64), dim=-1)
-    # Prompts sit in a shifted cone with smaller alignment to raw image/text
     protos = F.normalize(0.85 * axis_p.unsqueeze(0) + 0.52 * (sem_coords @ basis_sem.T), dim=-1)
     true_mu_i = F.normalize(0.82 * axis_i.unsqueeze(0) + 0.57 * (sem_coords @ basis_sem.T), dim=-1)
     true_mu_t = F.normalize(0.82 * axis_t.unsqueeze(0) + 0.57 * ((sem_coords @ rot_ti) @ basis_sem.T), dim=-1)
 
-    # P4-style zero-support: classes 0, 1, 2 have Image-only in training; classes 3, 4, 5 are paired
     n_tr = 120
     tr_t_list, tr_yt_list, tr_i_list, tr_yi_list, pt_list, pi_list = [], [], [], [], [], []
     ev_t_list, ev_i_list, ev_y_list = [], [], []
@@ -77,7 +72,6 @@ def test_gda_clip_zero_support_pathology_vs_cs2_tf() -> None:
             tr_yt_list.append(torch.full((n_tr,), c, dtype=torch.long))
             pt_list.append(xt)
             pi_list.append(xi)
-        # Eval paired samples across all 6 classes
         e_i = F.normalize(true_mu_i[c].unsqueeze(0) + 0.08 * (torch.randn((40, 8), generator=gen, dtype=torch.float64) @ basis_sem.T), dim=-1)
         e_t = F.normalize(true_mu_t[c].unsqueeze(0) + 0.08 * (torch.randn((40, 8), generator=gen, dtype=torch.float64) @ basis_sem.T), dim=-1)
         ev_i_list.append(e_i); ev_t_list.append(e_t); ev_y_list.append(torch.full((40,), c, dtype=torch.long))
@@ -89,7 +83,6 @@ def test_gda_clip_zero_support_pathology_vs_cs2_tf() -> None:
     seen = list(range(k))
     zs_tw = {"text": [0, 1, 2], "image": []}
 
-    # CS2-TF
     bank = StreamingClassBank()
     bank.update_stage(u_expert_t=tr_t, u_base_t=tr_t, y_t=tr_yt, u_expert_i=tr_i, u_base_i=tr_i, y_i=tr_yi, paired_base_t=pt, paired_base_i=pi)
     canon = bank.canonical_stats(seen)

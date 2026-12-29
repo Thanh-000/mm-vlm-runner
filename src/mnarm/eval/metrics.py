@@ -334,7 +334,6 @@ def eval_retrieval_r1(
     diag_idx = torch.arange(sim.shape[0])
     top_t = sim.argmax(dim=1)
     top_i = sim.argmax(dim=0)
-    # Any caption paired with an identical reference image embedding (cos >= 1 - 1e-6) is a valid I->T positive (and vice versa).
     same_i = (ri @ ri.T) >= (1.0 - 1e-6)
     same_t = (rt @ rt.T) >= (1.0 - 1e-6)
     valid = same_i | same_t

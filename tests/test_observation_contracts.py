@@ -96,7 +96,6 @@ def test_rebq_retries_overflow_before_advancing_schedule(monkeypatch):
 
 
 def test_runner_imports_in_fresh_interpreter():
-    # Pytest collection may preload mnarm.eval and conceal circular package imports.
     import subprocess
     import sys
     from pathlib import Path

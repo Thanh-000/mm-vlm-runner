@@ -27,7 +27,6 @@ from mnarm.models.vlm import attach_qv_lora, tower_digest
 
 def test_all_nine_author_mergers_and_mnar_zero_towers() -> None:
     torch.manual_seed(17)
-    # 4 stages with MNAR pattern: text_model zero in stages 1-2, both active in stages 3-4
     deltas = []
     for st in range(4):
         d_txt = torch.zeros(32, 32) if st < 2 else torch.randn(32, 32) * 0.05
@@ -41,19 +40,16 @@ def test_all_nine_author_mergers_and_mnar_zero_towers() -> None:
             assert ten.shape == (32, 32)
             assert torch.isfinite(ten).all(), f"{m} produced nonfinite values on {k}"
 
-    # Verify exact exposure denominator (2 active stages for text, 4 for vision)
     m_exp = merge_task_deltas(deltas, "exposure")
     exp_txt = 0.5 * (deltas[2]["text_model.l0.q_proj"] + deltas[3]["text_model.l0.q_proj"])
     assert float((m_exp["text_model.l0.q_proj"] - exp_txt).abs().max().item()) < 1e-6
 
-    # Verify exact magmax scale (0.5 vs 1.0) and >= tie-break
     m_half = merge_task_deltas(deltas, "magmax")
     m_full = merge_task_deltas(deltas, "magmax_s1")
     assert float((m_full["vision_model.l0.q_proj"] - 2.0 * m_half["vision_model.l0.q_proj"]).abs().max().item()) < 1e-6
     tie_deltas = [{"k": torch.tensor([[2.0, -3.0]])}, {"k": torch.tensor([[-2.0, 3.0]])}]
     assert torch.equal(merge_task_deltas(tie_deltas, "magmax_s1")["k"], torch.tensor([[-2.0, 3.0]]))
 
-    # Verify dc_lora single-active-stage bypass preserves exact tensor without SVD pruning
     d_single_txt = [
         {"t": torch.zeros(32, 32), "v": torch.randn(32, 32) * 0.05},
         {"t": torch.zeros(32, 32), "v": torch.randn(32, 32) * 0.05},
@@ -86,14 +82,12 @@ def test_batched_wudi_and_sync_free_dop_exact_parity() -> None:
 
 def test_logit_controls_and_retrieval_r1() -> None:
     torch.manual_seed(23)
-    # Unlabeled centering zeroes class column means cleanly
     scores = torch.randn(100, 6) + torch.tensor([3.0, -2.0, 1.0, 0.0, -1.5, 4.0])
     uc = fit_unlabeled_center(scores)
     assert uc["labels_used"] is False
     centered = apply_bias(scores, uc["bias"])
     assert float(centered.mean(dim=0).abs().max().item()) < 1e-5
 
-    # Calibration bias converges to convex optimum and recovers shifted early class accuracy
     feats = torch.eye(4).repeat(25, 1) * 4.0 + 0.1 * torch.randn(100, 4)
     labels = torch.arange(4).repeat(25)
     shifted = feats + torch.tensor([-6.0, -6.0, 2.0, 2.0])
@@ -102,7 +96,6 @@ def test_logit_controls_and_retrieval_r1() -> None:
     fixed = apply_bias(shifted, cb["bias"])
     assert float((fixed.argmax(dim=-1) == labels).float().mean().item()) > 0.98
 
-    # Retrieval R@1 is 1.0 for exact pairs and low when permuted
     emb = torch.nn.functional.normalize(torch.randn(64, 32), dim=-1)
     r_exact = eval_retrieval_r1(emb, emb)
     assert r_exact["i2t_r1"] == 1.0 and r_exact["t2i_r1"] == 1.0
@@ -284,7 +277,6 @@ def test_run_iccv_same_bank_end_to_end_mock(tmp_path: Path, monkeypatch: pytest.
             assert (fig_dir / f"{stem}.pdf").stat().st_size > 1000
         assert len(res.get("figures", [])) == 8
 
-        # Guardrail: allow_test=True without explicit confirm_freeze=True must raise
         with pytest.raises(ValueError, match="forbids allow_test=True"):
             sb_mod.run_iccv_same_bank({**cfg, "allow_test": True}, seq_dir, img_dir, out_dir, protocols=["P4"])
 
@@ -297,7 +289,7 @@ def test_run_iccv_same_bank_end_to_end_mock(tmp_path: Path, monkeypatch: pytest.
             zf.writestr(f"task_humanitarian_text_img_{sp}.tsv", "\n".join(["tweet_id\timage_id\ttweet_text"] + [f"{r['tweet_id']}\t{r['image_id']}\t{r['tweet_text']}" for r in rlist]))
     if not gda_only:
         res_cf = sb_mod.run_iccv_same_bank(cfg, seq_dir, img_dir, out_dir, protocols=["P4", "P3"], resume=True, confirm_freeze=True)
-        assert res_cf["allow_test"] is False  # returns dev suite summary while also writing test outputs
+        assert res_cf["allow_test"] is False
         for p in ("P4", "P3"):
             t_res = json.loads((out_dir / f"clip_b16_{p.lower()}" / "ICCV_PROTOCOL_TEST_RESULTS.json").read_text(encoding="utf8"))
             assert t_res["split"] == "test" and t_res["config"]["allow_test"] is True
@@ -377,18 +369,15 @@ def test_dc_lora_small_n_knots_global_opcm_tower_and_mg_clip_p4_cal() -> None:
     from mnarm.methods.subspace_merging import _knots_merge
 
     torch.manual_seed(29)
-    # 1. Verbatim DC-Merge LoRA (N=3, r=8) without artificial _norm_cap keeps >= 8 active components and rank <= 24
     d3 = [(torch.randn(64, 8) @ torch.randn(8, 64)) * 0.05 for _ in range(3)]
     out_dc = merge_task_deltas([{"vision_model.l0": m} for m in d3], "dc_lora", rank_per_task=8)["vision_model.l0"]
     s_dc = torch.linalg.svdvals(out_dc)
     assert int((s_dc > 1e-4).sum().item()) >= 8
     assert float(s_dc[24:].max().item()) < 1e-5
-    # Verify relative Frobenius scaling across two distinct-norm layers is NOT equalized by artificial _norm_cap
     d3_scaled = [{"v_big": 3.0 * m, "v_small": m} for m in d3]
     out_scaled = merge_task_deltas(d3_scaled, "dc_lora", rank_per_task=8)
     assert float((out_scaled["v_big"] - 3.0 * out_scaled["v_small"]).abs().max().item()) < 1e-4
 
-    # 2. KnOTS global cross-layer TIES pruning per active tower
     kd = [
         {"vision_model.l0": (torch.randn(32, 4) @ torch.randn(4, 32)) * 0.04, "vision_model.l1": (torch.randn(32, 4) @ torch.randn(4, 32)) * 0.04}
         for _ in range(3)
@@ -409,7 +398,6 @@ def test_dc_lora_small_n_knots_global_opcm_tower_and_mg_clip_p4_cal() -> None:
         u_k, rk = u_ref[key]
         assert float((k_merged[key] - 0.6 * (u_k @ chunk.reshape(rk, 32))).abs().max().item()) < 1e-5
 
-    # 3. OPCM & TIES-20 tower independence under P3/P4 MNAR zero-delta text stages
     deltas_mnar = [
         {"text_model.q": torch.zeros(24, 24), "vision_model.q": (torch.randn(24, 4) @ torch.randn(4, 24)) * 0.05},
         {"text_model.q": torch.zeros(24, 24), "vision_model.q": (torch.randn(24, 4) @ torch.randn(4, 24)) * 0.05},
@@ -422,7 +410,6 @@ def test_dc_lora_small_n_knots_global_opcm_tower_and_mg_clip_p4_cal() -> None:
         m_alone = merge_task_deltas(vis_only, m_name)["vision_model.q"]
         assert float((m_both - m_alone).abs().max().item()) < 1e-6
 
-    # 4. MG-CLIP partial-modality paired log-probs on P3/P4 calibration chunks
     class _Head(nn.Module):
         def __init__(self) -> None:
             super().__init__()
@@ -434,7 +421,6 @@ def test_dc_lora_small_n_knots_global_opcm_tower_and_mg_clip_p4_cal() -> None:
     mg_p = mg_clip_eval_logits(None, torch.randn(5, 8), {"image": torch.randn(5, 4), "paired": torch.randn(5, 4)}, {"text": _Head(), "image": _Head()}, [0, 1, 2, 3], 10.0)
     assert mg_p["paired"].shape == (5, 4) and float(mg_p["paired"].min().item()) >= -30.0 and float(mg_p["paired"].max().item()) <= 0.0
 
-    # 5. PAL-RLS GCV automatic lambda matches closed-form ridge solution
     pal = PALRLSClassifier(embed_dim=8, num_classes=4, lam=1.0, expand_dim=32, seed=29, auto_lam=True)
     xt, xi, y = torch.randn(24, 8), torch.randn(24, 8), torch.arange(4).repeat(6)
     pal.update(xt, xi, y, ("text", "image"))

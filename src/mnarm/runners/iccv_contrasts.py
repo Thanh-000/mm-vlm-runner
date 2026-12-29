@@ -6,7 +6,6 @@ import math
 from collections import defaultdict
 from typing import Any
 
-# Two-sided 95% Student-t critical values for df = 1..30 (normal 1.96 above df=30).
 _T_CRIT_95 = {
     1: 12.7062, 2: 4.3027, 3: 3.1824, 4: 2.7764, 5: 2.5706, 6: 2.4469, 7: 2.3646,
     8: 2.3060, 9: 2.2622, 10: 2.2281, 11: 2.2010, 12: 2.1788, 13: 2.1604, 14: 2.1448,
@@ -85,6 +84,11 @@ def aggregate_within_stream_contrasts(
         ("css_tsvm_minus_mean", "tsvm", "zero_mnar", "mean", "zero_mnar", None),
         ("ncm_tsvm_minus_mean", "tsvm", "ncm", "mean", "ncm", None),
         ("tsvm_css_minus_theta0_frozen", "tsvm", "zero_mnar", "theta0_frozen", "zero_mnar", None),
+        ("pgm_full_minus_opcm", "pgm_full", "zero_mnar", "opcm", "zero_mnar", None),
+        ("pgm_full_minus_pgm_no_eps", "pgm_full", "zero_mnar", "pgm_no_eps", "zero_mnar", None),
+        ("pgm_full_minus_pgm_no_gamma", "pgm_full", "zero_mnar", "pgm_no_gamma", "zero_mnar", None),
+        ("pgm_full_minus_pgm_tower", "pgm_full", "zero_mnar", "pgm_tower", "zero_mnar", None),
+        ("pgm_full_minus_pgm_tensor", "pgm_full", "zero_mnar", "pgm_tensor", "zero_mnar", None),
         ("did_tsvm_vs_mean_css_minus_ncm", "tsvm", "zero_mnar", "tsvm", "ncm", ("mean", "zero_mnar", "mean", "ncm")),
     )
     eligible = _filter_complete_prefix_cells(common_cells, required_protos) if require_complete_protos else sorted(common_cells)

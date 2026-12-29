@@ -86,8 +86,6 @@ class GDACLIPTower:
             return eye
         n_m = self.total_samples
         if self.cov_mode == "ks_verbatim":
-            # Exact match to main_few_shots.py:53:
-            # center_vecs.T.cov() == M / (N - 1), so (N - 1) * cov == M and cov.trace() == Tr(M) / (N - 1).
             tr_cov = max(float(torch.trace(self.scatter).item()) / float(max(n_m - 1, 1)), 1e-8)
             mat = self.scatter + tr_cov * eye
             prec = float(d) * torch.linalg.pinv(mat)

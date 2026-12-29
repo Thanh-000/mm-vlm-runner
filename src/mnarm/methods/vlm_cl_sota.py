@@ -321,7 +321,6 @@ def mg_clip_eval_logits(
             return F.softmax(part, dim=-1)
         if not bool(init_mask.any()):
             return p_cross
-        # Condition MGC intra-modal distribution on observed classes without stealing mass from zero-support classes.
         p_out = p_cross.clone()
         mass_init = p_cross[:, init_mask].sum(dim=-1, keepdim=True)
         p_out[:, init_mask] = mass_init * F.softmax(part[:, init_mask], dim=-1)

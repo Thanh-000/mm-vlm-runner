@@ -28,6 +28,7 @@ from mnarm.methods import (
     merge_task_deltas,
 )
 from mnarm.models import MultimodalVLM, proto_logits
+from mnarm.runners.pgm_arms import pgm_variants, run_pgm_arms
 from mnarm.runners.iccv_arm_fit import (
     ABLATION_SPECS,
     fit_arm_bundle,
@@ -223,6 +224,14 @@ def evaluate_protocol_splits(
             st["prof"].records[f"merge:{m}"] = dict(m_rec)
         _run_arm(m, "delta", delta_m, bank, None)
         del delta_m
+
+    pgm_specs = pgm_variants(base_cfg)
+    if pgm_specs:
+        run_pgm_arms(
+            variants=pgm_specs, ds=ds, exp_deltas=exp_deltas, bank=bank, cal_recs=cal_recs, vlm=vlm, store=store,
+            eff_eval_bs=eff_eval_bs, lora_rank_eff=lora_rank_eff, zs_by_tw=zs_by_tw, fit_prof=fit_prof,
+            sp_state=sp_state, run_arm_fn=_run_arm, want_arm=lambda a: arms_subset is None or a in arms_subset,
+        )
 
     want_arm = lambda a: arms_subset is None or a in arms_subset
     seq_mm_merged = merge_task_deltas(seq_mm_deltas, "magmax", rank_per_task=lora_rank_eff) if (want_arm("seq_magmax") and seq_mm_deltas) else {}

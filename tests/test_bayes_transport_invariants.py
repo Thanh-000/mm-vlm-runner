@@ -24,18 +24,15 @@ def _synthetic_zero_support_mnar_cones(seed: int = 19, dim: int = 64, n_tr: int 
     g = torch.Generator().manual_seed(seed)
     classes = list(range(6))
 
-    # Semantic unit directions per class in orthogonal subspace dims [6:]
     sem = F.normalize(torch.randn(6, dim - 6, generator=g), dim=-1)
     p_sem = torch.cat([torch.zeros(6, 6), sem], dim=-1)
 
-    # Separate cone centers: pretrained prompts, image cone, text cone (orthogonal modality gap!)
     mu_p = torch.zeros(dim); mu_p[0] = 1.0
     mu_i = torch.zeros(dim); mu_i[1] = 1.0
     mu_t = torch.zeros(dim); mu_t[2] = 0.9; mu_t[3] = math.sqrt(1.0 - 0.81)
 
     protos_full = F.normalize(0.75 * mu_p.unsqueeze(0) + 0.66 * p_sem, dim=-1)
 
-    # Rotate class semantics cleanly between pretrained prompt space and tower feature spaces (unique positive-diag QR)
     q_i = _pos_qr(torch.eye(dim) + 0.08 * torch.randn(dim, dim, generator=g))
     q_t = _pos_qr(torch.eye(dim) + 0.08 * torch.randn(dim, dim, generator=g))
 
@@ -48,14 +45,12 @@ def _synthetic_zero_support_mnar_cones(seed: int = 19, dim: int = 64, n_tr: int 
             ys.append(torch.full((n_per,), c, dtype=torch.long))
         return torch.cat(xs, dim=0), torch.cat(ys, dim=0)
 
-    # Train MNAR contract: early {0,1,2} Image-only, late {3,4,5} Paired (zero text observed for {0,1,2}!)
     tr_ix, tr_iy = _sample_tower(classes, n_tr, mu_i, q_i, spread_noise=0.14)
     tr_tx, tr_ty = _sample_tower([3, 4, 5], n_tr, mu_t, q_t, spread_noise=0.06)
     paired_mask = tr_iy >= 3
     paired_i_train = tr_ix[paired_mask]
     paired_t_train = tr_tx
 
-    # Dev set has paired samples for ALL 6 classes
     dev_ix, dev_y = _sample_tower(classes, n_dev, mu_i, q_i, spread_noise=0.14)
     dev_tx, _ = _sample_tower(classes, n_dev, mu_t, q_t, spread_noise=0.06)
     return {
@@ -87,24 +82,19 @@ def test_bayes_transport_solves_mnar_gap_and_is_partition_invariant() -> None:
     ev_cm = eval_view_suite(out_cm, d["dev_y"], d["classes"], [0, 1, 2], [3, 4, 5])
     ev_notr = eval_view_suite(out_notr, d["dev_y"], d["classes"], [0, 1, 2], [3, 4, 5])
 
-    # Transport must recover missing early text classes {0,1,2} strongly whereas no-transport collapses due to modality gap
     assert ev_hyb["text"]["macro_f1"] > 0.85
     assert ev_cm["text"]["macro_f1"] > 0.85
     assert ev_hyb["paired"]["macro_f1"] > 0.90
     assert ev_hyb["paired"]["early_recall"] > 0.85 and ev_hyb["paired"]["late_recall"] > 0.85
     assert ev_hyb["text"]["macro_f1"] - ev_notr["text"]["macro_f1"] > 0.40
 
-    # Gauge invariance check: shifting component-1 discriminative logits breaks nothing in SelfNormalizedBayesTransportHead
-    # (adding huge inter-component offset +8.0 across C_1={0,1,2} vs C_2={3,4,5} breaks naive logits, while generative Bayes is invariant)
     dev_t_2, dev_i_2 = d["dev_t"].clone(), d["dev_i"].clone()
     out_repeat = head_hybrid.predict_views(dev_t_2, dev_i_2)
     assert float((out_repeat["paired"] - out_hyb["paired"]).abs().max().item()) < 1e-6
 
-    # Partition invariance: perturbing text inputs leaves image logits strictly unchanged (diff == 0.0)
     out_perturbed_t = head_hybrid.predict_views(-d["dev_t"], d["dev_i"])
     assert float((out_perturbed_t["image"] - out_hyb["image"]).abs().max().item()) == 0.0
 
-    # Zero-D_cal label guarantee: predictions do not depend on external discriminative biases
     assert set(head_hybrid.diagnostics["towers"]["text"]["observed"]) == {3, 4, 5}
     assert set(head_hybrid.diagnostics["towers"]["text"]["transported"]) == {0, 1, 2}
 
@@ -151,13 +141,11 @@ def test_streaming_bank_sufficient_stats_transport() -> None:
     d = _synthetic_zero_support_mnar_cones(seed=29)
     bank = StreamingClassBank()
 
-    # Simulate Stage 1: classes {0,1,2} Image only
     early_mask = d["tr_iy"] < 3
     bank.update_stage(
         u_expert_t=None, u_base_t=None, y_t=None,
         u_expert_i=d["tr_ix"][early_mask], u_base_i=d["tr_ix"][early_mask], y_i=d["tr_iy"][early_mask],
     )
-    # Simulate Stage 2: classes {3,4,5} Paired
     late_mask = d["tr_iy"] >= 3
     bank.update_stage(
         u_expert_t=d["tr_tx"], u_base_t=d["tr_tx"], y_t=d["tr_ty"],
@@ -300,7 +288,6 @@ def test_bank_probe_oof_tau_immune_to_rare_noisy_tail_class() -> None:
     g = torch.Generator().manual_seed(97)
     dim, classes = 256, list(range(8))
     sem = torch.cat([torch.zeros(8, 3), F.normalize(torch.randn(8, dim - 3, generator=g), dim=-1)], dim=-1)
-    # Give noisy tail class 7 strong overlap with earlier classes {0, 4, 5}
     sem_img = sem.clone()
     sem_img[7] = F.normalize(0.45 * sem[0] + 0.45 * sem[4] + 0.35 * sem[5] + 0.25 * sem[7], dim=-1)
     mu_p, mu_i, mu_t = torch.zeros(dim), torch.zeros(dim), torch.zeros(dim)
@@ -358,7 +345,6 @@ def test_canonical_stats_unimodal_stage4_p1_no_tau_collapse() -> None:
     g = torch.Generator().manual_seed(113)
     dim, classes = 128, list(range(8))
     early, late = [0, 1, 4, 5], [2, 3, 6, 7]
-    # P1/P2 style: Stage 4 has Image-only (0 text samples in Stage 4!) while Stage 3 is paired.
     stages = [([0, 5], ("text",)), ([1, 4], ("image",)), ([2, 6], ("text", "image")), ([3, 7], ("image",))]
     sem = torch.cat([torch.zeros(8, 3), F.normalize(torch.randn(8, dim - 3, generator=g), dim=-1)], dim=-1)
     mu_p, mu_i, mu_t = torch.zeros(dim), torch.zeros(dim), torch.zeros(dim)
@@ -400,6 +386,5 @@ def test_canonical_stats_unimodal_stage4_p1_no_tau_collapse() -> None:
     assert ev["paired"]["macro_f1"] > 0.90
     assert ev["text"]["early_recall"] > 0.80
     assert ev["paired"]["ece"] < 0.15
-
 
 

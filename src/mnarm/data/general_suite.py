@@ -16,7 +16,6 @@ from mnarm.data.dataset_inventory import audit_scienceqa_mm8_inventory, is_scien
 
 SCIENCEQA_HF_REPO = "derek-thomas/ScienceQA"
 SCIENCEQA_HF_SHA = "f18b0a70359ebfb41f658fd564208d0355b013f4"
-# LFS object IDs from the pinned Hub revision above.
 SCIENCEQA_PARQUETS = {
     "data/train-00000-of-00001-1028f23e353fbe3e.parquet": "62c90a28e3fb1bc0ad7bbcab1ac62b483ae6758291a655944d8f494bf6445745",
     "data/validation-00000-of-00001-6c7328ff6c84284c.parquet": "e66b5215ce71e748ade4ee629bc14fbf86762071d355a4fcd831581cc04d72d8",

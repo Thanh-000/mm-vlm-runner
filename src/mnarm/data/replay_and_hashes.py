@@ -205,7 +205,6 @@ def compute_contract_hashes(
         for s in stage_plans
     ]
     stage_sig = sha256_bytes(json.dumps({"stages": stages_payload, "meta": meta_contract or {}}, sort_keys=True).encode("utf8"))
-    # Keep stage, class, UID, label, order and multiplicity fixed while allowing masks to vary.
     schedule = [
         {**{k: st[k] for k in ("stage", "new_classes", "seen_classes", "is_completion")},
          **{k: [(uid, label) for uid, label, _ in st[k]] for k in ("fit", "cal")}}
@@ -213,7 +212,6 @@ def compute_contract_hashes(
     ]
     exposure = {"stages": schedule, "meta": {k: v for k, v in (meta_contract or {}).items() if k != "mnar_missing_rate"}}
     exposure_sig = sha256_bytes(json.dumps(exposure, sort_keys=True).encode("utf8"))
-    # Preserve the masks for fixed-order seed comparisons, excluding stochastic replay choices.
     observed = [{key: st[key] for key in ("stage", "new_classes", "seen_classes", "is_completion", "fit", "cal")}
                 for st in stages_payload]
     observed_sig = sha256_bytes(json.dumps({"stages": observed, "meta": meta_contract or {}}, sort_keys=True).encode("utf8"))

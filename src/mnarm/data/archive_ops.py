@@ -207,7 +207,6 @@ def _matches_hub_file(path: Path, size: int, digest: str, is_lfs: bool) -> bool:
         return False
     if is_lfs:
         return _digest_file(path, "sha256") == digest
-    # The Git object ID includes the blob type and byte count in the digest.
     h = hashlib.sha1(f"blob {size}\0".encode("ascii"))
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
@@ -271,7 +270,6 @@ def hf_lfs_batch_download(
     try:
         actions = _lfs_batch_resolve(repo_id, lfs_requests, hf_token=tok) if lfs_requests else {}
     except (urllib.error.URLError, TimeoutError):
-        # Public resolve URLs can remain available when the LFS batch POST is unavailable.
         actions = {}
     dest_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest_dir) as staging:

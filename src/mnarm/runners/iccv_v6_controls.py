@@ -35,11 +35,10 @@ def control_logits(head0, head1, frozen, adapted, unaligned, gda_controls, proto
         for t in (0, 1):
             for i in (0, 1):
                 if b == t == i == 1:
-                    continue  # already scored as zero_mnar
+                    continue
                 text, image = (base, cur)[t]["text"], (base, cur)[i]["image"]
                 yield f"swap_b{b}t{t}i{i}", {"text": text, "image": image, "paired": text + image}
     yield "v6_no_alignment", head1.predict_views(*unaligned)
-    # Keep the adapted discriminants and restore only the frozen readout's per-tower scale.
     z = head1.predict_views(*adapted)
     restored = {v: z[v] * (head0.taus[v] / head1.taus[v]) for v in ("text", "image")}
     yield "v6_frozen_tau", {**restored, "paired": restored["text"] + restored["image"]}
@@ -53,7 +52,6 @@ def describe_swaps(regimes: dict[str, Any], legacy: float) -> dict[str, Any]:
 
     z, end = score(0, 0, 0), score(1, 1, 1)
     bank, features = score(1, 0, 0), score(0, 1, 1)
-    # Average the two possible intervention orders for each pair of factors.
     d_bank = ((bank - z) + (end - features)) / 2
     d_feat = ((features - z) + (end - bank)) / 2
     d_text = sum((score(b, 1, i) - score(b, 0, i)) for b in (0, 1) for i in (0, 1)) / 4

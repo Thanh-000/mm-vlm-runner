@@ -45,7 +45,6 @@ def _anchor_proto(per_proto: dict[str, dict[str, Any]]) -> tuple[str, dict[str, 
 
 
 def _plot_regimes(backbone: str, per_proto: dict[str, dict[str, Any]], fig_dir: Path) -> list[Path]:
-    # Figure generation is optional. Do not initialize methods while importing metrics.
     from mnarm.methods.merging import ALL_MERGE_METHODS
 
     protos = list(per_proto.keys())
@@ -116,7 +115,6 @@ def _plot_mnar_hubness(backbone: str, anchor_name: str, anchor: dict[str, Any], 
             ax1.annotate(lbl, (x, y), xytext=(4, 3), textcoords="offset points", fontsize=7.5)
         gini = pr.get("excess_gini")
         ece = pr.get("ece")
-        # Exclude pal_rls:raw from temperature-1 softmax ECE panel (uncalibrated [0,1] ridge regression output).
         if gini is not None and ece is not None and not (arm == "pal_rls" and reg == "raw"):
             ax2.scatter([gini], [ece], marker=mk, s=95 if reg == "zero_mnar" else 65, color=col, edgecolors="white", linewidths=0.6, zorder=4)
             ax2.annotate(lbl, (gini, ece), xytext=(4, 3), textcoords="offset points", fontsize=7.5)
