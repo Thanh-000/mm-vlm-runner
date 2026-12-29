@@ -1,0 +1,54 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-8.4.2, pluggy-1.7.0
+rootdir: /content/work/mnarm-pgm
+configfile: pyproject.toml
+plugins: platformdirs-4.16.0, langsmith-0.17.0, anyio-4.16.0, typeguard-4.7.0
+collected 21 items
+
+tests/test_pgm.py ..F.........                                           [ 57%]
+tests/test_pgm_pipeline.py ...                                           [ 71%]
+tests/test_h0_diagnostic.py ......                                       [100%]
+
+=================================== FAILURES ===================================
+____________ test_zero_coefficients_keep_the_first_stage_direction _____________
+
+    def test_zero_coefficients_keep_the_first_stage_direction():
+        ds, keys = _deltas()
+        tw = [k for k in keys if k.startswith("vision_model")]
+        calls = []
+    
+        def eps_fn(cand):
+            calls.append(1)
+            ref = ds[0]
+            return float(sum(((cand[k] - ref[k]) ** 2).sum() for k in tw).sqrt())
+    
+        tr: list = []
+>       out = pgm_merge_tower(ds, tw, eps_fn=eps_fn, lam=1e-9, group_by="tower", trace=tr)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_pgm.py:66: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/mnarm/methods/pgm.py:136: in pgm_merge_tower
+    j = float(eps_fn(cand)) ** 2 + float(lam) * (1.0 - float(a)) ** 2
+              ^^^^^^^^^^^^
+tests/test_pgm.py:63: in eps_fn
+    return float(sum(((cand[k] - ref[k]) ** 2).sum() for k in tw).sqrt())
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+.0 = <list_iterator object at 0x7e8fb8ef0b50>
+
+>   return float(sum(((cand[k] - ref[k]) ** 2).sum() for k in tw).sqrt())
+                       ^^^^^^^^^^^^^^^^
+E   RuntimeError: Expected all tensors to be on the same device, but found at least two devices, cuda:0 and cpu!
+
+tests/test_pgm.py:63: RuntimeError
+=============================== warnings summary ===============================
+../../mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63
+  /content/mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63: UserWarning: Pandas requires version '1.5.0' or newer of 'bottleneck' (version '1.4.2' currently installed).
+    from pandas.core import (
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_pgm.py::test_zero_coefficients_keep_the_first_stage_direction
+=================== 1 failed, 20 passed, 1 warning in 40.96s ===================

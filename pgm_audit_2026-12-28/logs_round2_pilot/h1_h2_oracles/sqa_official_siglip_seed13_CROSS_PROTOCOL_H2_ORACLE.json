@@ -1,0 +1,48 @@
+{
+  "dataset": "scienceqa_mm8",
+  "backbone": "siglip_b16",
+  "seed": 13,
+  "allow_test": false,
+  "oracle": {
+    "P3_txt_to_vis_zs_dev_vs_P4_img_obs_oracle": {
+      "zs_classes": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "fit_classes": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "cal_selected_sign": -1.0,
+      "pred_cos_mean": 0.087935448473274,
+      "mean_fill_cos_mean": 0.10659498156427297,
+      "identity_copy_cos_mean": 0.12221844502001457,
+      "negative_sum_cos_mean": -0.10659498156427297,
+      "cal_sign_fill_cos_mean": -0.10659498156427297
+    },
+    "P4_vis_to_txt_zs_dev_vs_P3_txt_obs_oracle": {
+      "zs_classes": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "fit_classes": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "cal_selected_sign": 1.0,
+      "pred_cos_mean": -0.06249957708156738,
+      "mean_fill_cos_mean": -0.21066262060335697,
+      "identity_copy_cos_mean": 0.12221844502001457,
+      "negative_sum_cos_mean": 0.21066262060335697,
+      "cal_sign_fill_cos_mean": -0.21066262060335697
+    }
+  }
+}

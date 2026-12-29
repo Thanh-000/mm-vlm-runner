@@ -1,0 +1,28 @@
+/content/mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63: UserWarning: Pandas requires version '1.5.0' or newer of 'bottleneck' (version '1.4.2' currently installed).
+  from pandas.core import (
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1798384297.558563    1303 cpu_feature_guard.cc:227] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+/usr/local/lib/python3.13/dist-packages/torch/autograd/graph.py:1072: UserWarning: Memory Efficient attention defaults to a non-deterministic algorithm. To explicitly enable determinism call torch.use_deterministic_algorithms(True, warn_only=False). (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/transformers/cuda/attention_backward.cu:910.)
+  return Variable._execution_engine.run_backward(  # Calls into the C++ engine to run the backward pass
+[crisismmd clip_b16 s11 P4] trained stage 1/4 (441.4s)
+[crisismmd clip_b16 s11 P4] trained stage 2/4 (668.5s)
+[crisismmd clip_b16 s11 P4] trained stage 3/4 (713.6s)
+[crisismmd clip_b16 s11 P4] trained stage 4/4 (724.3s)
+[PARITY cached_eps_fn text] cached=0.74497402 ref=0.74497402 diff=0.00e+00
+[crisismmd clip_b16 s11 P4] Phase 1 done: d_cal_opcm(text)=0.044991 pgm_all_one=True
+[crisismmd clip_b16 s11 P3] trained stage 1/4 (83.5s)
+[crisismmd clip_b16 s11 P3] trained stage 2/4 (125.2s)
+[crisismmd clip_b16 s11 P3] trained stage 3/4 (162.3s)
+[crisismmd clip_b16 s11 P3] trained stage 4/4 (171.1s)
+[PARITY cached_eps_fn vision] cached=0.20397559 ref=0.20397559 diff=0.00e+00
+[crisismmd clip_b16 s11 P3] Phase 1 done: d_cal_opcm(image)=0.024493 pgm_all_one=True
+[crisismmd clip_b16 s11 P4] Phase 2 drift_match: tw=text s=0.69352 0.044991 -> 0.024493 (tgt=0.024493)
+[crisismmd clip_b16 s11 P3] Phase 2 drift_match: tw=image s=1.00000 0.024493 -> 0.024493 (tgt=0.024493)
+[crisismmd clip_b16 s11 P4] SAVED t0@b0=0.3904 t0@exp=0.3744 | ZS@exp: t0=0.2916 opcm=0.2617 pgm=0.2543
+[crisismmd clip_b16 s11 P4] H1/H2 saved
+[crisismmd clip_b16 s11 P3] SAVED t0@b0=0.3824 t0@exp=0.3786 | ZS@exp: t0=0.3198 opcm=0.3429 pgm=0.3396
+[W1227 15:39:17.100417435 CUDACachingAllocator.cpp:3934] memory allocation failed with OOM on device 0 while trying to allocate 1239416832 bytes (free: 268238848, total: 15637086208).
+[crisismmd clip_b16 s11 P3] H1/H2 saved
+[crisismmd clip_b16 s11] Cross-protocol H2 oracle saved
+PILOT_SEED_DONE crisismmd clip_b16 seed=11 elapsed=1775.5s

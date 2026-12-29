@@ -1,0 +1,46 @@
+/content/mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63: UserWarning: Pandas requires version '1.5.0' or newer of 'bottleneck' (version '1.4.2' currently installed).
+  from pandas.core import (
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1798322301.399585   63801 cpu_feature_guard.cc:227] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+
+=== [siglip_b16 P4] LOADING CHECKPOINT ===
+[siglip_b16 P4] stage_classes=[[0, 1], [2, 3], [4, 5], [6, 7]] stage_counts=[7539, 3737, 587, 141] zs_by_tw={'text': [0, 1, 2, 3], 'image': []} cal_recs=1604 cal_img_batches=4 cal_txt_batches=1 dev_rows=2237
+[PARITY cached_eps_fn text] cached=1.44834936 ref=1.44834936 diff=0.00e+00
+[siglip_b16 P4] pgm_full alpha parity vs runner: {'match': True, 'n_mismatches': 0, 'sample': []}
+[siglip_b16 P4] pgm_no_gamma done in 4.4s
+[siglip_b16 P4] H0 stage1 done in 77.6s
+[siglip_b16 P4] H0 stage2 done in 77.2s
+[siglip_b16 P4] H0 stage3 done in 100.9s
+[siglip_b16 P4] H0 stage4 done in 100.8s
+[siglip_b16 P4] H0 opcm done in 101.1s
+[siglip_b16 P4] H0 tsvm done in 98.2s
+[siglip_b16 P4] H0 magmax done in 99.8s
+[siglip_b16 P4] H0 mean done in 98.8s
+[siglip_b16 P4] H0 ties20 done in 98.9s
+[siglip_b16 P4] H0 dc_lora done in 100.6s
+[siglip_b16 P4] H0 pgm_full done in 98.3s
+[siglip_b16 P4] H0 pgm_no_eps done in 100.6s
+[siglip_b16 P4] H0 pgm_no_gamma done in 98.0s
+[siglip_b16 P4] H0/H1/H2 saved in 1677.4s
+
+=== [siglip_b16 P3] LOADING CHECKPOINT ===
+[siglip_b16 P3] stage_classes=[[0, 1], [2, 3], [4, 5], [6, 7]] stage_counts=[7539, 3737, 587, 141] zs_by_tw={'text': [], 'image': [0, 1, 2, 3]} cal_recs=1604 cal_img_batches=1 cal_txt_batches=4 dev_rows=2237
+[PARITY cached_eps_fn vision] cached=0.25826207 ref=0.25826207 diff=0.00e+00
+[siglip_b16 P3] pgm_full alpha parity vs runner: {'match': True, 'n_mismatches': 0, 'sample': []}
+[siglip_b16 P3] pgm_no_gamma done in 73.0s
+[siglip_b16 P3] H0 stage1 done in 62.1s
+[siglip_b16 P3] H0 stage2 done in 63.6s
+[siglip_b16 P3] H0 stage3 done in 87.8s
+[siglip_b16 P3] H0 stage4 done in 85.7s
+[siglip_b16 P3] H0 opcm done in 86.1s
+[siglip_b16 P3] H0 tsvm done in 84.6s
+[siglip_b16 P3] H0 magmax done in 87.0s
+[siglip_b16 P3] H0 mean done in 84.2s
+[siglip_b16 P3] H0 ties20 done in 86.7s
+[siglip_b16 P3] H0 dc_lora done in 84.2s
+[siglip_b16 P3] H0 pgm_full done in 86.5s
+[siglip_b16 P3] H0 pgm_no_eps done in 83.0s
+[siglip_b16 P3] H0 pgm_no_gamma done in 85.6s
+[siglip_b16 P3] H0/H1/H2 saved in 1415.7s
+GATES_AND_PROBES_DONE (siglip_b16) -> /content/out/diagnostics

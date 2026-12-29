@@ -1,0 +1,27 @@
+/content/mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63: UserWarning: Pandas requires version '1.5.0' or newer of 'bottleneck' (version '1.4.2' currently installed).
+  from pandas.core import (
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1798396282.538998   43568 cpu_feature_guard.cc:227] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+/usr/local/lib/python3.13/dist-packages/torch/autograd/graph.py:1072: UserWarning: Memory Efficient attention defaults to a non-deterministic algorithm. To explicitly enable determinism call torch.use_deterministic_algorithms(True, warn_only=False). (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/transformers/cuda/attention_backward.cu:910.)
+  return Variable._execution_engine.run_backward(  # Calls into the C++ engine to run the backward pass
+[scienceqa_mm8 siglip_b16 s13 P4] trained stage 1/4 (145.5s)
+[scienceqa_mm8 siglip_b16 s13 P4] trained stage 2/4 (224.7s)
+[scienceqa_mm8 siglip_b16 s13 P4] trained stage 3/4 (280.1s)
+[scienceqa_mm8 siglip_b16 s13 P4] trained stage 4/4 (313.1s)
+[PARITY cached_eps_fn text] cached=0.54311609 ref=0.54311609 diff=0.00e+00
+[scienceqa_mm8 siglip_b16 s13 P4] Phase 1 done: d_cal_opcm(text)=0.003276 pgm_all_one=True
+[scienceqa_mm8 siglip_b16 s13 P3] trained stage 1/4 (37.1s)
+[scienceqa_mm8 siglip_b16 s13 P3] trained stage 2/4 (58.7s)
+[scienceqa_mm8 siglip_b16 s13 P3] trained stage 3/4 (107.4s)
+[scienceqa_mm8 siglip_b16 s13 P3] trained stage 4/4 (136.0s)
+[PARITY cached_eps_fn vision] cached=0.12518805 ref=0.12518805 diff=0.00e+00
+[scienceqa_mm8 siglip_b16 s13 P3] Phase 1 done: d_cal_opcm(image)=0.002169 pgm_all_one=True
+[scienceqa_mm8 siglip_b16 s13 P4] Phase 2 drift_match: tw=text s=0.80375 0.003276 -> 0.002169 (tgt=0.002169)
+[scienceqa_mm8 siglip_b16 s13 P3] Phase 2 drift_match: tw=image s=1.00000 0.002169 -> 0.002169 (tgt=0.002169)
+[scienceqa_mm8 siglip_b16 s13 P4] SAVED t0@b0=0.9890 t0@exp=0.9822 | ZS@exp: t0=0.5461 opcm=0.5741 pgm=0.5694
+[scienceqa_mm8 siglip_b16 s13 P4] H1/H2 saved
+[scienceqa_mm8 siglip_b16 s13 P3] SAVED t0@b0=0.9771 t0@exp=0.9750 | ZS@exp: t0=0.3384 opcm=0.3186 pgm=0.3221
+[scienceqa_mm8 siglip_b16 s13 P3] H1/H2 saved
+[scienceqa_mm8 siglip_b16 s13] Cross-protocol H2 oracle saved
+PILOT_SEED_DONE scienceqa_mm8 siglip_b16 seed=13 elapsed=1420.8s

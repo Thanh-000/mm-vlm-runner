@@ -1,0 +1,24 @@
+/content/mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63: UserWarning: Pandas requires version '1.5.0' or newer of 'bottleneck' (version '1.4.2' currently installed).
+  from pandas.core import (
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1798273365.380307    5968 cpu_feature_guard.cc:227] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+/usr/local/lib/python3.13/dist-packages/torch/autograd/graph.py:1072: UserWarning: Memory Efficient attention defaults to a non-deterministic algorithm. To explicitly enable determinism call torch.use_deterministic_algorithms(True, warn_only=False). (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/transformers/cuda/attention_backward.cu:910.)
+  return Variable._execution_engine.run_backward(  # Calls into the C++ engine to run the backward pass
+[clip_b16 P4] trained stage 1/4 (482.2s)
+[clip_b16 P4] trained stage 2/4 (733.2s)
+[clip_b16 P4] trained stage 3/4 (804.3s)
+[clip_b16 P4] trained stage 4/4 (840.6s)
+[clip_b16 P3] trained stage 1/4 (95.0s)
+[clip_b16 P3] trained stage 2/4 (150.9s)
+[clip_b16 P3] trained stage 3/4 (203.2s)
+[clip_b16 P3] trained stage 4/4 (228.8s)
+[clip_b16 P2] trained stage 1/4 (454.3s)
+[clip_b16 P2] trained stage 2/4 (1019.8s)
+[clip_b16 P2] trained stage 3/4 (1184.0s)
+[clip_b16 P2] trained stage 4/4 (1221.2s)
+[clip_b16 P1] trained stage 1/4 (111.6s)
+[clip_b16 P1] trained stage 2/4 (704.9s)
+[clip_b16 P1] trained stage 3/4 (869.4s)
+[clip_b16 P1] trained stage 4/4 (906.5s)
+[ICCV SAME-BANK DONE] clip_b16 -> ['P4', 'P3', 'P2', 'P1']

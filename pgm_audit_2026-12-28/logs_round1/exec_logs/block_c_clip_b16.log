@@ -1,0 +1,154 @@
+/content/mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63: UserWarning: Pandas requires version '1.5.0' or newer of 'bottleneck' (version '1.4.2' currently installed).
+  from pandas.core import (
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1798310210.914122   14593 cpu_feature_guard.cc:227] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+
+=== [clip_b16 P4] LOADING CHECKPOINT ===
+[clip_b16 P4] stage_classes=[[0, 1], [2, 3], [4, 5], [6, 7]] stage_counts=[7539, 3737, 587, 141] zs_by_tw={'text': [0, 1, 2, 3], 'image': []} cal_recs=1604 cal_img_batches=4 cal_txt_batches=1 dev_rows=2237
+[PARITY cached_eps_fn text] cached=0.74359792 ref=0.74359792 diff=0.00e+00
+[clip_b16 P4] pgm_full alpha parity vs runner: {'match': True, 'n_mismatches': 0, 'sample': []}
+[clip_b16 P4] pgm_no_gamma done in 2.9s
+[clip_b16 P4] H0 stage1 done in 55.4s
+[clip_b16 P4] H0 stage2 done in 56.8s
+[clip_b16 P4] H0 stage3 done in 67.3s
+[clip_b16 P4] H0 stage4 done in 64.6s
+[clip_b16 P4] H0 opcm done in 67.5s
+[clip_b16 P4] H0 tsvm done in 66.0s
+[clip_b16 P4] H0 magmax done in 65.6s
+[clip_b16 P4] H0 mean done in 65.6s
+[clip_b16 P4] H0 ties20 done in 65.1s
+[clip_b16 P4] H0 dc_lora done in 65.7s
+[clip_b16 P4] H0 pgm_full done in 67.9s
+[clip_b16 P4] H0 pgm_no_eps done in 68.2s
+[clip_b16 P4] H0 pgm_no_gamma done in 66.0s
+[clip_b16 P4] H0/H1/H2 saved in 1221.5s
+[clip_b16 P4] Building bank from exp_deltas for root-cause & UTD/PTA probes...
+[clip_b16 P4] Bank parity check: probe_opcm=0.367415 ref=0.365152 diff=2.263453e-03 tol=0.005
+  pgm_tower_g1_r1_lam0               f1_8=0.3675 f1_7=0.4200 zs=0.2538 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.0001          f1_8=0.3675 f1_7=0.4200 zs=0.2538 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.001           f1_8=0.3675 f1_7=0.4200 zs=0.2538 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.01            f1_8=0.3687 f1_7=0.4214 zs=0.2540 alphas={'text': [{'text': 0.75}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.05            f1_8=0.3688 f1_7=0.4215 zs=0.2546 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.1             f1_8=0.3688 f1_7=0.4215 zs=0.2546 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r1_lam1               f1_8=0.3688 f1_7=0.4215 zs=0.2546 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r1_lam10              f1_8=0.3688 f1_7=0.4215 zs=0.2546 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0               f1_8=0.3728 f1_7=0.4260 zs=0.2471 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.0001          f1_8=0.3728 f1_7=0.4260 zs=0.2471 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.001           f1_8=0.3728 f1_7=0.4260 zs=0.2471 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.01            f1_8=0.3745 f1_7=0.4279 zs=0.2490 alphas={'text': [{'text': 0.5}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.05            f1_8=0.3739 f1_7=0.4273 zs=0.2497 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.1             f1_8=0.3739 f1_7=0.4273 zs=0.2497 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r0_lam1               f1_8=0.3739 f1_7=0.4273 zs=0.2497 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g1_r0_lam10              f1_8=0.3739 f1_7=0.4273 zs=0.2497 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0               f1_8=0.3719 f1_7=0.4250 zs=0.2538 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.0001          f1_8=0.3719 f1_7=0.4250 zs=0.2538 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.001           f1_8=0.3719 f1_7=0.4250 zs=0.2538 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.01            f1_8=0.3719 f1_7=0.4250 zs=0.2538 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.05            f1_8=0.3676 f1_7=0.4202 zs=0.2592 alphas={'text': [{'text': 0.75}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.1             f1_8=0.3676 f1_7=0.4202 zs=0.2592 alphas={'text': [{'text': 0.75}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r1_lam1               f1_8=0.3674 f1_7=0.4199 zs=0.2617 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r1_lam10              f1_8=0.3674 f1_7=0.4199 zs=0.2617 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0               f1_8=0.3564 f1_7=0.4073 zs=0.2471 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.0001          f1_8=0.3564 f1_7=0.4073 zs=0.2471 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.001           f1_8=0.3564 f1_7=0.4073 zs=0.2471 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.01            f1_8=0.3564 f1_7=0.4073 zs=0.2471 alphas={'text': [{'text': 0.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.05            f1_8=0.3570 f1_7=0.4080 zs=0.2546 alphas={'text': [{'text': 0.5}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.1             f1_8=0.3561 f1_7=0.4070 zs=0.2567 alphas={'text': [{'text': 0.75}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r0_lam1               f1_8=0.3592 f1_7=0.4105 zs=0.2638 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+  pgm_tower_g0_r0_lam10              f1_8=0.3592 f1_7=0.4105 zs=0.2638 alphas={'text': [{'text': 1.0}], 'vision': [{'vision': 1.0}, {'vision': 1.0}, {'vision': 1.0}]}
+[clip_b16 P4] Running EXPLORATORY arXiv:2610.00929 UTD/PTA probe (paper ridge + alpha=0.5 primary)...
+
+=== [clip_b16 P3] LOADING CHECKPOINT ===
+[clip_b16 P3] stage_classes=[[0, 1], [2, 3], [4, 5], [6, 7]] stage_counts=[7539, 3737, 587, 141] zs_by_tw={'text': [], 'image': [0, 1, 2, 3]} cal_recs=1604 cal_img_batches=1 cal_txt_batches=4 dev_rows=2237
+[PARITY cached_eps_fn vision] cached=0.20423944 ref=0.20423944 diff=0.00e+00
+[clip_b16 P3] pgm_full alpha parity vs runner: {'match': True, 'n_mismatches': 0, 'sample': []}
+[clip_b16 P3] pgm_no_gamma done in 68.7s
+[clip_b16 P3] H0 stage1 done in 44.9s
+[clip_b16 P3] H0 stage2 done in 44.8s
+[clip_b16 P3] H0 stage3 done in 54.5s
+[clip_b16 P3] H0 stage4 done in 53.8s
+[clip_b16 P3] H0 opcm done in 51.6s
+[clip_b16 P3] H0 tsvm done in 51.9s
+[clip_b16 P3] H0 magmax done in 52.8s
+[clip_b16 P3] H0 mean done in 52.3s
+[clip_b16 P3] H0 ties20 done in 51.6s
+[clip_b16 P3] H0 dc_lora done in 51.8s
+[clip_b16 P3] H0 pgm_full done in 52.4s
+[clip_b16 P3] H0 pgm_no_eps done in 51.7s
+[clip_b16 P3] H0 pgm_no_gamma done in 51.8s
+[clip_b16 P3] H0/H1/H2 saved in 950.7s
+[clip_b16 P3] Building bank from exp_deltas for root-cause & UTD/PTA probes...
+[clip_b16 P3] Bank parity check: probe_opcm=0.371461 ref=0.371007 diff=4.537938e-04 tol=0.005
+  pgm_tower_g1_r1_lam0               f1_8=0.3703 f1_7=0.4064 zs=0.3393 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.0001          f1_8=0.3703 f1_7=0.4064 zs=0.3393 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.001           f1_8=0.3703 f1_7=0.4064 zs=0.3393 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.01            f1_8=0.3703 f1_7=0.4064 zs=0.3393 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.05            f1_8=0.3703 f1_7=0.4064 zs=0.3393 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r1_lam0.1             f1_8=0.3703 f1_7=0.4064 zs=0.3393 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r1_lam1               f1_8=0.3703 f1_7=0.4064 zs=0.3393 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r1_lam10              f1_8=0.3703 f1_7=0.4064 zs=0.3393 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0               f1_8=0.3752 f1_7=0.4084 zs=0.3339 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.0001          f1_8=0.3752 f1_7=0.4084 zs=0.3339 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.001           f1_8=0.3752 f1_7=0.4084 zs=0.3339 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.01            f1_8=0.3752 f1_7=0.4084 zs=0.3339 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.05            f1_8=0.3752 f1_7=0.4084 zs=0.3339 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r0_lam0.1             f1_8=0.3752 f1_7=0.4084 zs=0.3339 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r0_lam1               f1_8=0.3752 f1_7=0.4084 zs=0.3339 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g1_r0_lam10              f1_8=0.3752 f1_7=0.4084 zs=0.3339 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0               f1_8=0.3717 f1_7=0.4079 zs=0.3430 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.0001          f1_8=0.3717 f1_7=0.4079 zs=0.3430 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.001           f1_8=0.3717 f1_7=0.4079 zs=0.3430 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.01            f1_8=0.3717 f1_7=0.4079 zs=0.3430 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.05            f1_8=0.3717 f1_7=0.4079 zs=0.3430 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r1_lam0.1             f1_8=0.3717 f1_7=0.4079 zs=0.3430 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r1_lam1               f1_8=0.3717 f1_7=0.4079 zs=0.3430 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r1_lam10              f1_8=0.3717 f1_7=0.4079 zs=0.3430 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0               f1_8=0.3584 f1_7=0.4095 zs=0.3329 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.0001          f1_8=0.3584 f1_7=0.4095 zs=0.3329 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.001           f1_8=0.3584 f1_7=0.4095 zs=0.3329 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.01            f1_8=0.3584 f1_7=0.4095 zs=0.3329 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.05            f1_8=0.3584 f1_7=0.4095 zs=0.3329 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r0_lam0.1             f1_8=0.3584 f1_7=0.4095 zs=0.3329 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r0_lam1               f1_8=0.3584 f1_7=0.4095 zs=0.3329 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+  pgm_tower_g0_r0_lam10              f1_8=0.3584 f1_7=0.4095 zs=0.3329 alphas={'text': [{'text': 1.0}, {'text': 1.0}, {'text': 1.0}], 'vision': [{'vision': 1.0}]}
+[clip_b16 P3] Running EXPLORATORY arXiv:2610.00929 UTD/PTA probe (paper ridge + alpha=0.5 primary)...
+
+=== [clip_b16 P2] LOADING CHECKPOINT ===
+[clip_b16 P2] stage_classes=[[0, 1, 2], [], [3, 4, 5], [6, 7]] stage_counts=[9589, 9589, 2274, 141] zs_by_tw={'text': [], 'image': []} cal_recs=1604 cal_img_batches=4 cal_txt_batches=4 dev_rows=2237
+[clip_b16 P2] pgm_full alpha parity vs runner: {'match': True, 'n_mismatches': 0, 'sample': []}
+[clip_b16 P2] pgm_no_gamma done in 0.5s
+[clip_b16 P2] H0 stage1 done in 61.1s
+[clip_b16 P2] H0 stage2 done in 68.5s
+[clip_b16 P2] H0 stage3 done in 68.7s
+[clip_b16 P2] H0 stage4 done in 69.3s
+[clip_b16 P2] H0 opcm done in 71.4s
+[clip_b16 P2] H0 tsvm done in 69.9s
+[clip_b16 P2] H0 magmax done in 73.0s
+[clip_b16 P2] H0 mean done in 72.8s
+[clip_b16 P2] H0 ties20 done in 70.5s
+[clip_b16 P2] H0 dc_lora done in 73.1s
+[clip_b16 P2] H0 pgm_full done in 70.8s
+[clip_b16 P2] H0 pgm_no_eps done in 73.0s
+[clip_b16 P2] H0 pgm_no_gamma done in 70.9s
+[clip_b16 P2] H0/H1/H2 saved in 1232.4s
+
+=== [clip_b16 P1] LOADING CHECKPOINT ===
+[clip_b16 P1] stage_classes=[[0, 1, 2], [], [3, 4, 5], [6, 7]] stage_counts=[9589, 9589, 2274, 141] zs_by_tw={'text': [], 'image': []} cal_recs=1604 cal_img_batches=4 cal_txt_batches=4 dev_rows=2237
+[clip_b16 P1] pgm_full alpha parity vs runner: {'match': True, 'n_mismatches': 0, 'sample': []}
+[clip_b16 P1] pgm_no_gamma done in 0.5s
+[clip_b16 P1] H0 stage1 done in 61.6s
+[clip_b16 P1] H0 stage2 done in 71.5s
+[clip_b16 P1] H0 stage3 done in 71.5s
+[clip_b16 P1] H0 stage4 done in 72.1s
+[clip_b16 P1] H0 opcm done in 72.2s
+[clip_b16 P1] H0 tsvm done in 73.9s
+[clip_b16 P1] H0 magmax done in 70.6s
+[clip_b16 P1] H0 mean done in 73.1s
+[clip_b16 P1] H0 ties20 done in 70.6s
+[clip_b16 P1] H0 dc_lora done in 73.2s
+[clip_b16 P1] H0 pgm_full done in 70.2s
+[clip_b16 P1] H0 pgm_no_eps done in 72.9s
+[clip_b16 P1] H0 pgm_no_gamma done in 71.1s
+[clip_b16 P1] H0/H1/H2 saved in 1204.6s
+GATES_AND_PROBES_DONE (clip_b16) -> /content/out/diagnostics

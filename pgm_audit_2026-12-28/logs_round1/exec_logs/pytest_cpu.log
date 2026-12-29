@@ -1,0 +1,26 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-8.4.2, pluggy-1.7.0
+rootdir: /content/work/mnarm-pgm
+configfile: pyproject.toml
+testpaths: tests
+plugins: platformdirs-4.16.0, langsmith-0.17.0, anyio-4.16.0, typeguard-4.7.0
+collected 51 items
+
+tests/test_anonymity_and_clean_code.py .                                 [  1%]
+tests/test_author_operators_parity.py .......                            [ 15%]
+tests/test_bayes_transport_invariants.py .......                         [ 29%]
+tests/test_gda_clip_baseline.py ..                                       [ 33%]
+tests/test_h0_diagnostic.py ......                                       [ 45%]
+tests/test_metrics_and_stats.py ..                                       [ 49%]
+tests/test_observation_contracts.py .....                                [ 58%]
+tests/test_pgm.py ............                                           [ 82%]
+tests/test_pgm_pipeline.py ...                                           [ 88%]
+tests/test_v6_closed_loop.py ......                                      [100%]
+
+=============================== warnings summary ===============================
+../../mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63
+  /content/mnarm-venv/lib/python3.13/site-packages/pandas/core/arrays/masked.py:63: UserWarning: Pandas requires version '1.5.0' or newer of 'bottleneck' (version '1.4.2' currently installed).
+    from pandas.core import (
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================== 51 passed, 1 warning in 168.28s (0:02:48) ===================

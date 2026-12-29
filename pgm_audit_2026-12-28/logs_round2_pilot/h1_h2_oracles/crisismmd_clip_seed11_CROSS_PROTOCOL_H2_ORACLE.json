@@ -1,0 +1,48 @@
+{
+  "dataset": "crisismmd",
+  "backbone": "clip_b16",
+  "seed": 11,
+  "allow_test": false,
+  "oracle": {
+    "P3_txt_to_vis_zs_dev_vs_P4_img_obs_oracle": {
+      "zs_classes": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "fit_classes": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "cal_selected_sign": 1.0,
+      "pred_cos_mean": 0.21234355643041297,
+      "mean_fill_cos_mean": -0.28946422299976315,
+      "identity_copy_cos_mean": -0.15842514903047328,
+      "negative_sum_cos_mean": 0.28946422299976315,
+      "cal_sign_fill_cos_mean": -0.28946422299976315
+    },
+    "P4_vis_to_txt_zs_dev_vs_P3_txt_obs_oracle": {
+      "zs_classes": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "fit_classes": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "cal_selected_sign": 1.0,
+      "pred_cos_mean": -0.12190393239971656,
+      "mean_fill_cos_mean": -0.2380422509418712,
+      "identity_copy_cos_mean": -0.15842514903047328,
+      "negative_sum_cos_mean": 0.2380422509418712,
+      "cal_sign_fill_cos_mean": -0.2380422509418712
+    }
+  }
+}
